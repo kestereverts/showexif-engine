@@ -1,0 +1,1201 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! JPEG XL. The header of the picture and of each frame are made anew, with a new colour profile. Only the data of the
+//! pixels stays, in the parts that the picture has them in.
+
+use crate::about::{self, About};
+use crate::fail::{Read, fail};
+use crate::{exif, xmp};
+use base::bytes::{part, tail};
+use base::write::{add, add8, add_size};
+
+/// What a copy is made from.
+#[derive(Drop)]
+pub struct Jxl {
+    /// How much a decoder has to be able to do: 5 or 10.
+    pub level: u8,
+    pub head: Head,
+    pub frames: Vec<Frame>,
+}
+/// What all frames share.
+#[derive(Drop)]
+pub struct Head {
+    pub width: u32,
+    pub height: u32,
+    /// One less than the orientation of EXIF.
+    pub turned: u8,
+    /// The size to show it in, if that is another.
+    pub shown: Option<(u32, u32)>,
+    /// Of an animation: how many units of time a second has, as a fraction, and how many times it plays.
+    pub moves: Option<(u32, u32, u32)>,
+    pub depth: Depth,
+    /// Whether numbers of 16 bits are enough while unpacking.
+    pub narrow: bool,
+    pub layers: Vec<Layer>,
+    /// Whether the pixels are in the colours that the format has for photos.
+    pub mixed: bool,
+    pub colours: Colours,
+    /// How bright white is, as half of a float, and whether that is relative to the display.
+    pub light: Option<(u16, bool)>,
+    /// How to make a picture larger by 2, 4 and 8: 0 for the usual way, 1 for squares and 2 for squares without corners.
+    pub twice: u8,
+    pub fourfold: u8,
+    pub eightfold: u8,
+}
+/// How precise each number of a pixel is.
+#[derive(Clone, Copy)]
+pub struct Depth {
+    pub float: bool,
+    pub bits: u8,
+    pub exponent: u8,
+}
+/// Coordinates that programs write for the profiles Adobe RGB, ProPhoto RGB and Apple's Generic RGB, as they are in a file.
+/// Rounded they would change some pixels a little.
+pub const EXACT: [u32; 20] = [
+    252, 73300, 120008, 153960, 299996, 309984, 319170, 420010, 530596, 590088, 659994, 679978, 691338, 717004, 1209852, 1260006,
+    1279994, 1420010, 1469396, 1680864,
+];
+/// Exponents that programs write for those profiles, and for 2.2, 1.8, 2.4, 2.6 and 2.8, in units of 1/10,000,000.
+pub const EXPONENTS: [u32; 8] = [4547069, 5553146, 5555547, 4545455, 5555556, 4166667, 3846154, 3571429];
+/// A layer besides the colours.
+#[derive(Drop)]
+pub struct Layer {
+    /// 0 for how clear a pixel is, 1 depth, 2 another ink, 3 a selection, 4 black, 5 the filter of a camera, 6 warmth, 16 other.
+    pub kind: u8,
+    pub depth: Depth,
+    /// How many times it is halved.
+    pub shift: u8,
+    /// Whether the colours are multiplied by it already.
+    pub joined: bool,
+    /// The other ink: its colour and how much it covers, as halves of a float, divided by 16.
+    pub ink: (u16, u16, u16, u16),
+    pub filter: u8,
+}
+#[derive(Drop)]
+pub enum Colours {
+    Known(Registered),
+    /// Which kind of colours, and the profile.
+    Special(u8, profile::Profile),
+}
+/// Colours by registered numbers. Where such a number is 2, points follow that say which colours they are: 1/10,000 each,
+/// with their sign in the lowest bit. From 20,001 on they are those of `EXACT`.
+#[derive(Drop)]
+pub struct Registered {
+    /// 0 for RGB, 1 for grey and 2 for the one of the format.
+    pub space: u8,
+    pub white: u8,
+    pub white_at: (u16, u16),
+    pub primaries: u8,
+    pub red: (u16, u16),
+    pub green: (u16, u16),
+    pub blue: (u16, u16),
+    /// How light values are: an exponent in units of 1/100,000, or from 100,001 on one of `EXPONENTS`, or a registered number.
+    pub gamma: Option<u32>,
+    pub light: u8,
+    pub intent: u8,
+}
+/// A frame, or a part of one that others are made from. What isn't there in its header is None.
+#[derive(Drop)]
+pub struct Frame {
+    /// 0 for a frame, 1 for one eight times smaller, 2 for one that others refer to, 3 for one that isn't shown while loading.
+    pub kind: u8,
+    /// Whether it is stored in the way that can lose nothing.
+    pub modular: bool,
+    /// 1 for noise, 2 for patches, 16 for lines, 32 if it uses a smaller frame, and 128 if that isn't smoothed.
+    pub flags: u8,
+    /// Whether the colours are those of JPEG, and how much smaller each is.
+    pub jpeg: Option<bool>,
+    pub sampling: Option<(u8, u8, u8)>,
+    /// How much larger it and all of its layers have to be made: 1, 2, 4 or 8 times.
+    pub larger: Option<Larger>,
+    /// How large the parts are.
+    pub groups: Option<u8>,
+    pub scales: Option<(u8, u8)>,
+    pub passes: Option<Passes>,
+    /// How many times it is eight times smaller, less one.
+    pub smaller: Option<u8>,
+    pub place: Option<Place>,
+    /// How it is put on what was there: its colours, and all of its layers in the same way.
+    pub blend: Option<Blend>,
+    pub layers: Option<Blend>,
+    pub time: Option<u32>,
+    pub last: Option<bool>,
+    /// Where it is kept for others, and whether before its colours are made.
+    pub saves: Option<u8>,
+    pub early: Option<bool>,
+    /// How it is smoothed: whether at first, how many times later, and how much.
+    pub smooth: bool,
+    pub rounds: u8,
+    pub strength: u16,
+    pub parts: Vec<Part>,
+}
+#[derive(Drop)]
+pub struct Larger {
+    pub colours: u8,
+    pub layers: u8,
+}
+/// The turns in which more and more of a picture is there.
+#[derive(Drop)]
+pub struct Passes {
+    /// By how many bits the numbers of each but the last are shifted.
+    pub shifts: Vec<u8>,
+    /// How much smaller it is after some of them: 1, 2, 4 or 8 times, and after which.
+    pub sizes: Vec<u8>,
+    pub after: Vec<u8>,
+}
+/// Where a frame is. One that is shown lies inside of the picture.
+#[derive(Drop)]
+pub struct Place {
+    pub at: Option<(u32, u32)>,
+    pub width: u32,
+    pub height: u32,
+}
+#[derive(Drop)]
+pub struct Blend {
+    pub how: u8,
+    /// Which layer says how clear it is, whether that is cut off at 1, and which frame is below.
+    pub clear: Option<u8>,
+    pub cut: Option<bool>,
+    pub below: Option<u8>,
+}
+#[derive(Drop)]
+pub struct Part {
+    pub pixels: Vec<u8>,
+}
+
+// ---------------------------------------------------------------- whether it is sound
+
+/// The largest picture that is not absurd.
+const LARGE: u32 = 0x4_0000;
+
+fn is_size(n: u32) -> bool
+    ensures { result ≡ true → specs.jxl.IsSize n }
+{
+    n >= 1 && n <= LARGE
+}
+fn is_depth(it: &Depth) -> bool
+    ensures { result ≡ true → specs.jxl.IsDepth it.now }
+{
+    it.bits >= 1 && it.bits <= 32 && it.exponent <= 8 && (!it.float || it.exponent >= 2)
+}
+fn is_layer(it: &Layer) -> bool
+    ensures { result ≡ true → specs.jxl.IsLayer it.now }
+{
+    let (a, b, c, d) = it.ink;
+    (it.kind <= 6 || it.kind == 16) && is_depth(&it.depth) && it.shift <= 3 && it.filter <= 3
+        && a <= ONE && b <= ONE && c <= ONE && d <= ONE
+}
+/// The number 1 as half of a float, divided by 16. Those between 0 and it are smaller numbers.
+const ONE: u16 = 0x3c0;
+
+fn are_layers(list: &[Layer]) -> bool
+    ensures { result ≡ true → specs.jxl.AreLayers list.now }
+{
+    // inv: specs.jxl.AreLayers .it-iterator → specs.jxl.AreLayers .list.now
+    for it in list {
+        if !is_layer(it) {
+            return false;
+        }
+    }
+    true
+}
+fn is_point(it: (u16, u16)) -> bool
+    ensures { result ≡ true → specs.jxl.IsPoint it }
+{
+    it.0 <= 20_020 && it.1 <= 20_020
+}
+fn is_registered(it: &Registered) -> bool
+    ensures { result ≡ true → specs.jxl.IsRegistered it.now }
+{
+    let exponent = match it.gamma {
+        Some(n) => n <= 100_008,
+        None => true,
+    };
+    it.space <= 2 && it.white <= 11 && it.primaries <= 11 && it.light <= 18 && it.intent <= 3 && exponent
+        && is_point(it.white_at) && is_point(it.red) && is_point(it.green) && is_point(it.blue)
+}
+fn are_colours(it: &Colours) -> bool
+    ensures { result ≡ true → specs.jxl.AreColours it.now }
+{
+    match it {
+        Colours::Known(it) => is_registered(it),
+        Colours::Special(space, it) => *space <= 3 && profile::is_sound(it),
+    }
+}
+fn are_up_to(most: u8, list: &[u8]) -> bool
+    ensures { result ≡ true → specs.AreUpTo most list.now }
+{
+    // inv: specs.AreUpTo .most .n-iterator → specs.AreUpTo .most .list.now
+    for &n in list {
+        if n > most {
+            return false;
+        }
+    }
+    true
+}
+fn is_shown(it: Option<(u32, u32)>) -> bool
+    ensures { result ≡ true → specs.jxl.IsShown it }
+{
+    match it {
+        Some((width, height)) => is_size(width) && is_size(height),
+        None => true,
+    }
+}
+fn is_moving(it: Option<(u32, u32, u32)>) -> bool
+    ensures { result ≡ true → specs.jxl.IsMoving it }
+{
+    match it {
+        Some((units, seconds, plays)) => units >= 1 && units <= 100_000 && seconds >= 1 && seconds <= 1024 && plays <= 1000,
+        None => true,
+    }
+}
+fn is_light(it: Option<(u16, bool)>) -> bool
+    ensures { result ≡ true → specs.jxl.IsLight it }
+{
+    match it {
+        // Up to 10,000, the most that any screen can be asked for.
+        Some((white, _)) => white <= 0x70e2,
+        None => true,
+    }
+}
+fn is_head(it: &Head) -> bool
+    ensures { result ≡ true → specs.jxl.IsHead it.now }
+{
+    if !is_size(it.width) || !is_size(it.height) || it.turned > 7 || !is_shown(it.shown) || !is_moving(it.moves) {
+        return false;
+    }
+    if !is_depth(&it.depth) || it.layers.len() > 16 || !are_layers(&it.layers) || !are_colours(&it.colours) {
+        return false;
+    }
+    is_light(it.light) && it.twice <= 1 && it.fourfold <= 2 && it.eightfold <= 2
+}
+fn is_at_most(most: u8, it: Option<u8>) -> bool
+    ensures { result ≡ true → specs.jxl.IsAtMost most it }
+{
+    match it {
+        Some(n) => n <= most,
+        None => true,
+    }
+}
+fn is_blend(it: &Blend) -> bool
+    ensures { result ≡ true → specs.jxl.IsBlend it.now }
+{
+    it.how <= 4 && is_at_most(10, it.clear) && is_at_most(3, it.below)
+}
+fn is_some_blend(it: &Option<Blend>) -> bool
+    ensures { result ≡ true → specs.jxl.IsSomeBlend it.now }
+{
+    match it {
+        Some(it) => is_blend(it),
+        None => true,
+    }
+}
+fn are_passes(it: &Option<Passes>) -> bool
+    ensures { result ≡ true → specs.jxl.ArePasses it.now }
+{
+    match it {
+        Some(it) => it.shifts.len() <= 6 && it.sizes.len() <= 4 && it.after.len() <= 4
+            && are_up_to(3, &it.shifts) && are_up_to(3, &it.sizes) && are_up_to(7, &it.after),
+        None => true,
+    }
+}
+fn is_place(it: &Option<Place>, width: u32, height: u32) -> bool
+    ensures { result ≡ true → specs.jxl.IsPlace width height it.now }
+{
+    let Some(it) = it else { return true };
+    if !is_size(it.width) || !is_size(it.height) {
+        return false;
+    }
+    match it.at {
+        Some((x, y)) => x <= LARGE && y <= LARGE && x + it.width <= width && y + it.height <= height,
+        None => true,
+    }
+}
+fn is_larger(it: &Option<Larger>) -> bool
+    ensures { result ≡ true → specs.jxl.IsLarger it.now }
+{
+    match it {
+        Some(it) => it.colours <= 3 && it.layers <= 3,
+        None => true,
+    }
+}
+fn are_two(most: u8, it: Option<(u8, u8)>) -> bool
+    ensures { result ≡ true → specs.jxl.AreTwo most it }
+{
+    match it {
+        Some((a, b)) => a <= most && b <= most,
+        None => true,
+    }
+}
+fn are_three(most: u8, it: Option<(u8, u8, u8)>) -> bool
+    ensures { result ≡ true → specs.jxl.AreThree most it }
+{
+    match it {
+        Some((a, b, c)) => a <= most && b <= most && c <= most,
+        None => true,
+    }
+}
+fn is_time(it: Option<u32>) -> bool
+    ensures { result ≡ true → specs.jxl.IsTime it }
+{
+    match it {
+        // The largest number is for pages.
+        Some(n) => n <= 1_000_000 || n == 0xffff_ffff,
+        None => true,
+    }
+}
+fn are_flags(n: u8) -> bool
+    ensures { result ≡ true → specs.jxl.AreFlags n }
+{
+    // Those that no program knows are 4, 8 and 64.
+    n / 4 % 4 == 0 && n / 64 % 2 == 0
+}
+fn are_parts(list: &[Part]) -> bool
+    ensures { result ≡ true → specs.jxl.AreParts list.now }
+{
+    // inv: specs.jxl.AreParts .it-iterator → specs.jxl.AreParts .list.now
+    for it in list {
+        if it.pixels.len() > 0x3fff_ffff {
+            return false;
+        }
+    }
+    true
+}
+fn is_frame(it: &Frame, width: u32, height: u32) -> bool
+    ensures { result ≡ true → specs.jxl.IsFrame width height it.now }
+{
+    if it.kind > 3 || !are_flags(it.flags) || !are_three(3, it.sampling) || !is_larger(&it.larger) || !is_at_most(3, it.groups) {
+        return false;
+    }
+    if !are_two(7, it.scales) || !are_passes(&it.passes) || !is_at_most(3, it.smaller) || !is_place(&it.place, width, height) {
+        return false;
+    }
+    if !is_some_blend(&it.blend) || !is_some_blend(&it.layers) || !is_time(it.time) || !is_at_most(3, it.saves) || it.rounds > 3 || it.strength > 0x4e40 {
+        return false;
+    }
+    are_parts(&it.parts)
+}
+fn are_frames(list: &[Frame], width: u32, height: u32) -> bool
+    ensures { result ≡ true → specs.jxl.AreFrames width height list.now }
+{
+    // inv: specs.jxl.AreFrames .width .height .it-iterator → specs.jxl.AreFrames .width .height .list.now
+    for it in list {
+        if !is_frame(it, width, height) {
+            return false;
+        }
+    }
+    true
+}
+fn is_sound(it: &Jxl) -> bool
+    ensures { result ≡ true → specs.jxl.IsSound it.now }
+{
+    (it.level == 5 || it.level == 10) && is_head(&it.head) && are_frames(&it.frames, it.head.width, it.head.height)
+}
+
+// ---------------------------------------------------------------- writing bits
+
+/// Appends the lowest `count` bits of a number, the lowest first, each as a byte of 0 or 1.
+fn put(out: &mut Vec<u8>, count: u32, n: u32)
+    ensures { out.new ≡ out.old ++ specs.jxl.bits count n }
+{
+    let mut rest = n;
+    // inv: .out.old ++ specs.jxl.bits (._i-end - ._i) .rest ≡ .args.out.old ++ specs.jxl.bits .count .n
+    for _i in 0..count {
+        add8(out, (rest % 2) as u8);
+        rest /= 2;
+    }
+}
+fn yes(out: &mut Vec<u8>, b: bool)
+    ensures { out.new ≡ out.old ++ specs.jxl.yes b }
+{
+    add8(out, if b { 1 } else { 0 });
+}
+/// A number of a few bits that follows another number in two bits, which says how many: `bits`, for numbers from `starts` on.
+fn sized(out: &mut Vec<u8>, starts: (u32, u32, u32), bits: (u32, u32, u32, u32), n: u32)
+    ensures { out.new ≡ out.old ++ specs.jxl.sized starts bits n }
+{
+    if n < starts.0 {
+        put(out, 2, 0);
+        put(out, bits.0, n);
+    } else if n < starts.1 {
+        put(out, 2, 1);
+        put(out, bits.1, n - starts.0);
+    } else if n < starts.2 {
+        put(out, 2, 2);
+        put(out, bits.2, n - starts.1);
+    } else {
+        put(out, 2, 3);
+        put(out, bits.3, n - starts.2);
+    }
+}
+/// One of a list that programs know.
+fn choice(out: &mut Vec<u8>, n: u8)
+    ensures { out.new ≡ out.old ++ specs.jxl.choice n }
+{
+    sized(out, (1, 2, 18), (0, 0, 4, 6), n as u32);
+}
+/// The fourth way to store a number: so many bits, for numbers from 1 on.
+fn long(out: &mut Vec<u8>, bits: u32, n: u32)
+    requires { 1 ≤ n }
+    ensures { out.new ≡ out.old ++ specs.jxl.long bits n }
+{
+    put(out, 2, 3);
+    put(out, bits, n - 1);
+}
+/// Makes whole bytes of bits, with zeros at the end.
+fn packed(list: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.jxl.packed list.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut rest = list;
+    // inv: .out ++ specs.jxl.packed .rest.now ≡ specs.jxl.packed .list.now
+    // size: length .rest
+    'bytes: loop {
+        let [a, b, c, d, e, f, g, h, more @ ..] = rest else { break };
+        let low = *a % 2 + *b % 2 * 2 + *c % 2 * 4 + *d % 2 * 8;
+        add8(&mut out, low + *e % 2 * 16 + *f % 2 * 32 + *g % 2 * 64 + *h % 2 * 128);
+        rest = more;
+    }
+    out
+}
+/// Bits that fill the last byte.
+fn filled(list: Vec<u8>) -> Vec<u8>
+    ensures { result ≡ specs.jxl.filled list }
+{
+    let mut out = list;
+    let n = ((8 - out.len() % 8) % 8) as u32;
+    put(&mut out, n, 0);
+    out
+}
+
+// ---------------------------------------------------------------- writing the profile
+
+/// What programs expect at the start of a profile after its size, so that only what differs is stored.
+pub const EXPECTED: [u8; 124] = *b"\0\0\0\0\x04\0\0\0mntrRGB XYZ \0\0\0\0\0\0\0\0\0\0\0\0acsp\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\xf6\xd6\0\x01\0\0\0\0\xd3\x2d\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+
+/// A number in four bytes with seven bits each, the lowest first.
+fn seven(out: &mut Vec<u8>, n: usize)
+    ensures { out.new ≡ out.old ++ specs.jxl.seven n }
+{
+    add8(out, (n % 128) as u8 + 128);
+    add8(out, (n / 128 % 128) as u8 + 128);
+    add8(out, (n / 0x4000 % 128) as u8 + 128);
+    add8(out, (n / 0x20_0000 % 128) as u8);
+}
+/// How much each byte is larger than the expected one.
+fn less(out: &mut Vec<u8>, v: &[u8], expected: &[u8])
+    ensures { out.new ≡ out.old ++ specs.jxl.less v.now expected.now }
+{
+    let mut rest = expected;
+    // inv: .out.old ++ specs.jxl.less .n-iterator .rest.now ≡ .args.out.old ++ specs.jxl.less .v.now .expected.now
+    for &n in v {
+        let [a, more @ ..] = rest else { return };
+        add8(out, ((n as u32 + 256 - *a as u32) % 256) as u8);
+        rest = more;
+    }
+}
+/// A profile in the form that this format wants: how to make it, which is to copy all but its start, and its bytes.
+fn wrapped(v: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.jxl.wrapped v.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut expected: Vec<u8> = Vec::new();
+    add_size(&mut expected, v.len());
+    add(&mut expected, &EXPECTED);
+    seven(&mut out, v.len());
+    seven(&mut out, 6);
+    add(&mut out, &[0, 1]);
+    seven(&mut out, tail(v, 128).len());
+    less(&mut out, part(v, 0, 128), &expected);
+    add(&mut out, tail(v, 128));
+    out
+}
+/// Bytes, the highest bit first.
+fn turned(out: &mut Vec<u8>, v: &[u8])
+    ensures { out.new ≡ out.old ++ specs.jxl.turned v.now }
+{
+    // inv: .out.old ++ specs.jxl.turned .n-iterator ≡ .args.out.old ++ specs.jxl.turned .v.now
+    for &n in v {
+        add(out, &[n / 128, n / 64 % 2, n / 32 % 2, n / 16 % 2, n / 8 % 2, n / 4 % 2, n / 2 % 2, n % 2]);
+    }
+}
+/// The bits of a profile. The format packs it with codes. Here each byte is its own code of eight bits.
+fn coded(out: &mut Vec<u8>, v: &[u8])
+    ensures { out.new ≡ out.old ++ specs.jxl.coded v.now }
+{
+    // How many bytes: 12 bits, 8 and 8.
+    put(out, 2, 3);
+    put(out, 12, (v.len() % 4096) as u32);
+    put(out, 1, 1);
+    put(out, 8, (v.len() / 4096 % 256) as u32);
+    put(out, 1, 1);
+    put(out, 8, (v.len() / 0x10_0000 % 256) as u32);
+    put(out, 1, 0);
+    // No repeats, the same code everywhere, one with 256 values that stand for themselves.
+    put(out, 1, 0);
+    put(out, 3, 1);
+    put(out, 5, 31);
+    put(out, 5, 15);
+    put(out, 7, 127);
+    // All codes are equally long: of the lengths, only 8 is used.
+    put(out, 2, 3);
+    put(out, 14, 0);
+    put(out, 2, 1);
+    put(out, 14, 0);
+    turned(out, v);
+}
+
+// ---------------------------------------------------------------- writing the header
+
+fn size(out: &mut Vec<u8>, width: u32, height: u32)
+    requires { specs.jxl.IsSize width × specs.jxl.IsSize height }
+    ensures { out.new ≡ out.old ++ specs.jxl.size width height }
+{
+    put(out, 1, 0);
+    long(out, 30, height);
+    put(out, 3, 0);
+    long(out, 30, width);
+}
+fn shown(out: &mut Vec<u8>, it: Option<(u32, u32)>)
+    requires { specs.jxl.IsShown it }
+    ensures { out.new ≡ out.old ++ specs.jxl.shown it }
+{
+    yes(out, it.is_some());
+    if let Some((width, height)) = it {
+        size(out, width, height);
+    }
+}
+fn moves(out: &mut Vec<u8>, it: Option<(u32, u32, u32)>)
+    requires { specs.jxl.IsMoving it }
+    ensures { out.new ≡ out.old ++ specs.jxl.moves it }
+{
+    yes(out, it.is_some());
+    if let Some((units, seconds, plays)) = it {
+        long(out, 30, units);
+        long(out, 10, seconds);
+        put(out, 2, 3);
+        put(out, 32, plays);
+        // There are no times of day.
+        put(out, 1, 0);
+    }
+}
+fn depth(out: &mut Vec<u8>, it: &Depth)
+    requires { specs.jxl.IsDepth it.now }
+    ensures { out.new ≡ out.old ++ specs.jxl.depth it.now }
+{
+    yes(out, it.float);
+    long(out, 6, it.bits as u32);
+    if it.float {
+        put(out, 4, it.exponent as u32 - 1);
+    }
+}
+fn shift(out: &mut Vec<u8>, n: u8)
+    ensures { out.new ≡ out.old ++ specs.jxl.shift n }
+{
+    if n == 0 {
+        put(out, 2, 0);
+    } else {
+        long(out, 3, n as u32);
+    }
+}
+fn ink(out: &mut Vec<u8>, it: (u16, u16, u16, u16))
+    ensures { out.new ≡ out.old ++ specs.jxl.ink it }
+{
+    put(out, 16, it.0 as u32 * 16);
+    put(out, 16, it.1 as u32 * 16);
+    put(out, 16, it.2 as u32 * 16);
+    put(out, 16, it.3 as u32 * 16);
+}
+fn layer(out: &mut Vec<u8>, it: &Layer)
+    requires { specs.jxl.IsLayer it.now }
+    ensures { out.new ≡ out.old ++ specs.jxl.layer it.now }
+{
+    put(out, 1, 0);
+    choice(out, it.kind);
+    depth(out, &it.depth);
+    shift(out, it.shift);
+    // It has no name.
+    put(out, 2, 0);
+    if it.kind == 0 {
+        yes(out, it.joined);
+    } else if it.kind == 2 {
+        ink(out, it.ink);
+    } else if it.kind == 5 {
+        put(out, 2, 1);
+        put(out, 2, it.filter as u32);
+    }
+}
+fn each_layer(out: &mut Vec<u8>, list: &[Layer])
+    requires { specs.jxl.AreLayers list.now }
+    ensures { out.new ≡ out.old ++ specs.jxl.each_layer list.now }
+{
+    // inv: (.out.old ++ specs.jxl.each_layer .it-iterator ≡ .args.out.old ++ specs.jxl.each_layer .list.now)
+    //      × specs.jxl.AreLayers .it-iterator
+    for it in list {
+        layer(out, it);
+    }
+}
+fn layers(out: &mut Vec<u8>, list: &[Layer])
+    requires { specs.jxl.AreLayers list.now × (length list.now ≤ 16) }
+    ensures { out.new ≡ out.old ++ specs.jxl.layers list.now }
+{
+    if list.is_empty() {
+        put(out, 2, 0);
+        return;
+    }
+    long(out, 12, list.len() as u32);
+    each_layer(out, list);
+}
+/// In a file they are millionths, and a number below zero is one less.
+fn coordinate(out: &mut Vec<u8>, n: u16)
+    ensures { out.new ≡ out.old ++ specs.jxl.coordinate n }
+{
+    let n = n as u32;
+    let v = if n <= 20_000 {
+        n * 100 + n % 2 * 99
+    } else if n <= 20_020 {
+        EXACT[(n - 20_001) as usize]
+    } else {
+        0
+    };
+    sized(out, (0x8_0000, 0x10_0000, 0x20_0000), (19, 19, 20, 21), v);
+}
+fn point(out: &mut Vec<u8>, it: (u16, u16))
+    ensures { out.new ≡ out.old ++ specs.jxl.point it }
+{
+    coordinate(out, it.0);
+    coordinate(out, it.1);
+}
+fn white(out: &mut Vec<u8>, it: &Registered)
+    ensures { out.new ≡ out.old ++ specs.jxl.white it.now }
+{
+    choice(out, it.white);
+    if it.white == 2 {
+        point(out, it.white_at);
+    }
+}
+fn primaries(out: &mut Vec<u8>, it: &Registered)
+    ensures { out.new ≡ out.old ++ specs.jxl.primaries it.now }
+{
+    choice(out, it.primaries);
+    if it.primaries == 2 {
+        point(out, it.red);
+        point(out, it.green);
+        point(out, it.blue);
+    }
+}
+fn exponent(n: u32) -> u32
+    ensures { result ≡ specs.jxl.exponent n }
+{
+    if n <= 100_000 {
+        n * 100
+    } else if n <= 100_008 {
+        EXPONENTS[(n - 100_001) as usize]
+    } else {
+        0
+    }
+}
+fn curve(out: &mut Vec<u8>, it: &Registered)
+    ensures { out.new ≡ out.old ++ specs.jxl.curve it.now }
+{
+    match it.gamma {
+        Some(n) => {
+            put(out, 1, 1);
+            put(out, 24, exponent(n));
+        }
+        None => {
+            put(out, 1, 0);
+            choice(out, it.light);
+        }
+    }
+}
+fn registered(out: &mut Vec<u8>, it: &Registered)
+    ensures { out.new ≡ out.old ++ specs.jxl.registered it.now }
+{
+    put(out, 2, 0);
+    choice(out, it.space);
+    if it.space != 2 {
+        white(out, it);
+    }
+    if it.space == 0 {
+        primaries(out, it);
+    }
+    if it.space != 2 {
+        curve(out, it);
+    }
+    choice(out, it.intent);
+}
+fn colours(out: &mut Vec<u8>, it: &Colours)
+    ensures { out.new ≡ out.old ++ specs.jxl.colours it.now }
+{
+    match it {
+        Colours::Known(it) => registered(out, it),
+        Colours::Special(space, _) => {
+            put(out, 2, 2);
+            choice(out, *space);
+        }
+    }
+}
+fn light(out: &mut Vec<u8>, it: Option<(u16, bool)>)
+    ensures { out.new ≡ out.old ++ specs.jxl.light it }
+{
+    yes(out, it.is_none());
+    if let Some((white, relative)) = it {
+        put(out, 16, white as u32);
+        // Black is black, on all displays.
+        put(out, 16, 0);
+        yes(out, relative);
+        put(out, 16, 0);
+    }
+}
+fn weights(out: &mut Vec<u8>, list: &[u8])
+    ensures { out.new ≡ out.old ++ specs.jxl.weights list.now }
+{
+    // inv: .out.old ++ specs.jxl.weights .n-iterator ≡ .args.out.old ++ specs.jxl.weights .list.now
+    for &n in list {
+        put(out, 16, if n == 0 { 0 } else if n == 1 { 0x3800 } else { 0x3c00 });
+    }
+}
+/// The two ways to make a picture larger in squares, by 2, 4 and 8: how many halves of each neighbour a pixel gets.
+pub const SQUARES2: [u8; 15] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0,
+];
+pub const SQUARES4: [u8; 55] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0,
+];
+/// The same with the corners cut off.
+pub const DOTS4: [u8; 55] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0,
+];
+pub const SQUARES8: [u8; 210] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+    0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+    0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 2, 0, 0, 0, 0, 0,
+];
+pub const DOTS8: [u8; 210] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 2, 0, 0, 0, 0, 0,
+];
+
+fn twice(n: u8) -> &'static [u8]
+    ensures { result.now ≡ specs.jxl.twice n }
+{
+    if n == 0 { &[] } else { &SQUARES2 }
+}
+fn fourfold(n: u8) -> &'static [u8]
+    ensures { result.now ≡ specs.jxl.fourfold n }
+{
+    if n == 0 {
+        &[]
+    } else if n == 1 {
+        &SQUARES4
+    } else {
+        &DOTS4
+    }
+}
+fn eightfold(n: u8) -> &'static [u8]
+    ensures { result.now ≡ specs.jxl.eightfold n }
+{
+    if n == 0 {
+        &[]
+    } else if n == 1 {
+        &SQUARES8
+    } else {
+        &DOTS8
+    }
+}
+fn scaling(out: &mut Vec<u8>, it: &Head)
+    ensures { out.new ≡ out.old ++ specs.jxl.scaling it.now }
+{
+    let usual = it.twice == 0 && it.fourfold == 0 && it.eightfold == 0;
+    yes(out, usual);
+    if usual {
+        return;
+    }
+    if it.mixed {
+        put(out, 1, 1);
+    }
+    yes(out, it.twice != 0);
+    yes(out, it.fourfold != 0);
+    yes(out, it.eightfold != 0);
+    weights(out, twice(it.twice));
+    weights(out, fourfold(it.fourfold));
+    weights(out, eightfold(it.eightfold));
+}
+/// The profile, if there is one.
+fn profile_of(out: &mut Vec<u8>, it: &Colours)
+    requires { specs.jxl.AreColours it.now }
+    ensures { out.new ≡ out.old ++ specs.jxl.profile_of it.now }
+{
+    if let Colours::Special(_, it) = it {
+        coded(out, &wrapped(&profile::write(it)));
+    }
+}
+/// The first half: sizes, and how pixels are stored.
+fn sizes(it: &Head) -> Vec<u8>
+    requires { specs.jxl.IsHead it.now }
+    ensures { result ≡ specs.jxl.sizes it.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    size(&mut out, it.width, it.height);
+    put(&mut out, 2, 2);
+    put(&mut out, 3, it.turned as u32);
+    shown(&mut out, it.shown);
+    // It has no preview.
+    put(&mut out, 1, 0);
+    moves(&mut out, it.moves);
+    depth(&mut out, &it.depth);
+    yes(&mut out, it.narrow);
+    layers(&mut out, &it.layers);
+    out
+}
+fn all_of_head(it: &Head) -> Vec<u8>
+    requires { specs.jxl.IsHead it.now }
+    ensures { result ≡ specs.jxl.all_of_head it.now }
+{
+    let mut out = sizes(it);
+    yes(&mut out, it.mixed);
+    colours(&mut out, &it.colours);
+    light(&mut out, it.light);
+    // Nothing that the format has room for but nobody knows.
+    put(&mut out, 2, 0);
+    scaling(&mut out, it);
+    profile_of(&mut out, &it.colours);
+    out
+}
+fn head(it: &Head) -> Vec<u8>
+    requires { specs.jxl.IsHead it.now }
+    ensures { result ≡ specs.jxl.head it.now }
+{
+    let all = filled(all_of_head(it));
+    packed(&all)
+}
+
+// ---------------------------------------------------------------- writing frames
+
+/// A number that may be missing.
+fn some(out: &mut Vec<u8>, count: u32, it: Option<u8>)
+    ensures { out.new ≡ out.old ++ specs.jxl.some count it }
+{
+    if let Some(n) = it {
+        put(out, count, n as u32);
+    }
+}
+fn some_yes(out: &mut Vec<u8>, it: Option<bool>)
+    ensures { out.new ≡ out.old ++ specs.jxl.some_yes it }
+{
+    if let Some(b) = it {
+        yes(out, b);
+    }
+}
+fn each(out: &mut Vec<u8>, count: u32, list: &[u8])
+    ensures { out.new ≡ out.old ++ specs.jxl.each count list.now }
+{
+    // inv: .out.old ++ specs.jxl.each .count .n-iterator ≡ .args.out.old ++ specs.jxl.each .count .list.now
+    for &n in list {
+        put(out, count, n as u32);
+    }
+}
+fn flags(out: &mut Vec<u8>, n: u8)
+    ensures { out.new ≡ out.old ++ specs.jxl.flags n }
+{
+    sized(out, (1, 17, 300), (0, 4, 8, 1), n as u32);
+}
+fn sampling(out: &mut Vec<u8>, it: Option<(u8, u8, u8)>)
+    ensures { out.new ≡ out.old ++ specs.jxl.sampling it }
+{
+    if let Some((a, b, c)) = it {
+        put(out, 2, a as u32);
+        put(out, 2, b as u32);
+        put(out, 2, c as u32);
+    }
+}
+fn larger(out: &mut Vec<u8>, it: &Option<Larger>, layers: usize)
+    ensures { out.new ≡ out.old ++ specs.jxl.larger layers it.now }
+{
+    if let Some(it) = it {
+        put(out, 2, it.colours as u32);
+        same(out, layers, it.layers);
+    }
+}
+/// The same two bits for each layer.
+fn same(out: &mut Vec<u8>, count: usize, n: u8)
+    ensures { out.new ≡ out.old ++ specs.jxl.times count (specs.jxl.bits 2 n) }
+{
+    // inv: .out.old ++ specs.jxl.times (._i-end - ._i) (specs.jxl.bits 2 .n)
+    //      ≡ .args.out.old ++ specs.jxl.times .count (specs.jxl.bits 2 .n)
+    for _i in 0..count {
+        put(out, 2, n as u32);
+    }
+}
+fn scales(out: &mut Vec<u8>, it: Option<(u8, u8)>)
+    ensures { out.new ≡ out.old ++ specs.jxl.scales it }
+{
+    if let Some((a, b)) = it {
+        put(out, 3, a as u32);
+        put(out, 3, b as u32);
+    }
+}
+/// Numbers with a choice of the last of four ways before each.
+fn each_after(out: &mut Vec<u8>, list: &[u8])
+    ensures { out.new ≡ out.old ++ specs.jxl.each_after list.now }
+{
+    // inv: .out.old ++ specs.jxl.each_after .n-iterator ≡ .args.out.old ++ specs.jxl.each_after .list.now
+    for &n in list {
+        put(out, 2, 3);
+        put(out, 3, n as u32);
+    }
+}
+fn passes(out: &mut Vec<u8>, it: &Option<Passes>)
+    requires { specs.jxl.ArePasses it.now }
+    ensures { out.new ≡ out.old ++ specs.jxl.passes it.now }
+{
+    let Some(it) = it else { return };
+    sized(out, (1, 2, 3), (0, 0, 0, 3), it.shifts.len() as u32);
+    if it.shifts.is_empty() {
+        return;
+    }
+    sized(out, (1, 2, 3), (0, 0, 0, 1), it.sizes.len() as u32);
+    each(out, 2, &it.shifts);
+    each(out, 2, &it.sizes);
+    each_after(out, &it.after);
+}
+fn length(out: &mut Vec<u8>, n: u32)
+    ensures { out.new ≡ out.old ++ specs.jxl.length_of n }
+{
+    sized(out, (256, 2304, 18688), (8, 11, 14, 30), n);
+}
+/// Whether it has a place of its own, unless it can't, and that place.
+fn place(out: &mut Vec<u8>, kind: u8, it: &Option<Place>)
+    ensures { out.new ≡ out.old ++ specs.jxl.place kind it.now }
+{
+    if kind == 1 {
+        return;
+    }
+    let Some(it) = it else {
+        put(out, 1, 0);
+        return;
+    };
+    put(out, 1, 1);
+    if let Some((x, y)) = it.at {
+        // The lowest bit would say that it is negative.
+        length(out, x % 0x40_0000 * 2);
+        length(out, y % 0x40_0000 * 2);
+    }
+    length(out, it.width);
+    length(out, it.height);
+}
+fn clear(out: &mut Vec<u8>, it: Option<u8>)
+    ensures { out.new ≡ out.old ++ specs.jxl.clear it }
+{
+    if let Some(n) = it {
+        sized(out, (1, 2, 3), (0, 0, 0, 3), n as u32);
+    }
+}
+fn blend(out: &mut Vec<u8>, it: &Blend)
+    ensures { out.new ≡ out.old ++ specs.jxl.blend it.now }
+{
+    sized(out, (1, 2, 3), (0, 0, 0, 2), it.how as u32);
+    clear(out, it.clear);
+    some_yes(out, it.cut);
+    some(out, 2, it.below);
+}
+fn some_blend(out: &mut Vec<u8>, it: &Option<Blend>)
+    ensures { out.new ≡ out.old ++ specs.jxl.some_blend it.now }
+{
+    if let Some(it) = it {
+        blend(out, it);
+    }
+}
+/// The same for each layer.
+fn blends(out: &mut Vec<u8>, count: usize, it: &Option<Blend>)
+    ensures { out.new ≡ out.old ++ specs.jxl.times count (specs.jxl.some_blend it.now) }
+{
+    // inv: .out.old ++ specs.jxl.times (._i-end - ._i) (specs.jxl.some_blend .it.now)
+    //      ≡ .args.out.old ++ specs.jxl.times .count (specs.jxl.some_blend .it.now)
+    for _i in 0..count {
+        some_blend(out, it);
+    }
+}
+fn time(out: &mut Vec<u8>, it: Option<u32>)
+    ensures { out.new ≡ out.old ++ specs.jxl.time it }
+{
+    if let Some(n) = it {
+        put(out, 2, 3);
+        put(out, 32, n);
+    }
+}
+fn smoothing(out: &mut Vec<u8>, it: &Frame)
+    ensures { out.new ≡ out.old ++ specs.jxl.smoothing it.now }
+{
+    put(out, 1, 0);
+    yes(out, it.smooth);
+    if it.smooth {
+        put(out, 1, 0);
+    }
+    put(out, 2, it.rounds as u32);
+    if it.rounds > 0 {
+        if it.modular {
+            put(out, 2, 0);
+            put(out, 16, it.strength as u32);
+        } else {
+            put(out, 3, 0);
+        }
+    }
+    put(out, 2, 0);
+}
+/// How the pixels of a frame are stored.
+fn storing(it: &Frame, layers: usize) -> Vec<u8>
+    requires { specs.jxl.ArePasses it.now.passes }
+    ensures { result ≡ specs.jxl.storing layers it.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    put(&mut out, 1, 0);
+    put(&mut out, 2, it.kind as u32);
+    yes(&mut out, it.modular);
+    flags(&mut out, it.flags);
+    some_yes(&mut out, it.jpeg);
+    sampling(&mut out, it.sampling);
+    larger(&mut out, &it.larger, layers);
+    some(&mut out, 2, it.groups);
+    scales(&mut out, it.scales);
+    passes(&mut out, &it.passes);
+    some(&mut out, 2, it.smaller);
+    out
+}
+/// Where a frame goes and when, and what others may do with it.
+fn using(out: &mut Vec<u8>, it: &Frame, layers: usize)
+    ensures { out.new ≡ out.old ++ specs.jxl.using layers it.now }
+{
+    place(out, it.kind, &it.place);
+    some_blend(out, &it.blend);
+    blends(out, layers, &it.layers);
+    time(out, it.time);
+    some_yes(out, it.last);
+    some(out, 2, it.saves);
+    some_yes(out, it.early);
+}
+fn all_settings(it: &Frame, layers: usize) -> Vec<u8>
+    requires { specs.jxl.ArePasses it.now.passes }
+    ensures { result ≡ specs.jxl.all_settings layers it.now }
+{
+    let mut out = storing(it, layers);
+    using(&mut out, it, layers);
+    // It has no name.
+    put(&mut out, 2, 0);
+    smoothing(&mut out, it);
+    put(&mut out, 2, 0);
+    // The parts are in their usual order.
+    put(&mut out, 1, 0);
+    out
+}
+fn settings(it: &Frame, layers: usize) -> Vec<u8>
+    requires { specs.jxl.ArePasses it.now.passes }
+    ensures { result ≡ specs.jxl.settings layers it.now }
+{
+    let all = filled(all_settings(it, layers));
+    packed(&all)
+}
+fn lengths(list: &[Part]) -> Vec<u8>
+    requires { specs.jxl.AreParts list.now }
+    ensures { result ≡ specs.jxl.lengths list.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    // inv: (.out ++ specs.jxl.each_length .it-iterator ≡ specs.jxl.each_length .list.now) × specs.jxl.AreParts .it-iterator
+    for it in list {
+        sized(&mut out, (1024, 17408, 4_211_712), (10, 14, 22, 30), it.pixels.len() as u32);
+    }
+    packed(&filled(out))
+}
+fn parts(out: &mut Vec<u8>, list: &[Part])
+    ensures { out.new ≡ out.old ++ specs.jxl.parts list.now }
+{
+    // inv: .out.old ++ specs.jxl.parts .it-iterator ≡ .args.out.old ++ specs.jxl.parts .list.now
+    for it in list {
+        add(out, &it.pixels);
+    }
+}
+fn frame(out: &mut Vec<u8>, it: &Frame, layers: usize)
+    requires { specs.jxl.ArePasses it.now.passes × specs.jxl.AreParts it.now.parts }
+    ensures { out.new ≡ out.old ++ specs.jxl.frame layers it.now }
+{
+    add(out, &settings(it, layers));
+    add(out, &lengths(&it.parts));
+    parts(out, &it.parts);
+}
+fn frames(out: &mut Vec<u8>, list: &[Frame], head: &Head)
+    requires { specs.jxl.AreFrames head.now.width head.now.height list.now }
+    ensures { out.new ≡ out.old ++ specs.jxl.frames (length head.now.layers) list.now }
+{
+    // inv: (.out.old ++ specs.jxl.frames (length .head.now.layers) .it-iterator
+    //        ≡ .args.out.old ++ specs.jxl.frames (length .head.now.layers) .list.now)
+    //      × specs.jxl.AreFrames .head.now.width .head.now.height .it-iterator
+    for it in list {
+        frame(out, it, head.layers.len());
+    }
+}
+fn picture(it: &Jxl) -> Vec<u8>
+    requires { specs.jxl.IsSound it.now }
+    ensures { result ≡ specs.jxl.picture it.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    add(&mut out, b"\xff\x0a");
+    add(&mut out, &head(&it.head));
+    frames(&mut out, &it.frames, &it.head);
+    out
+}
+
+// ---------------------------------------------------------------- writing the file
+
+/// A box: its length, its kind and its contents.
+pub(crate) fn boxed(out: &mut Vec<u8>, kind: &[u8], v: &[u8])
+    ensures { out.new ≡ out.old ++ specs.boxed kind.now v.now }
+{
+    add_size(out, v.len() + 8);
+    add(out, kind);
+    add(out, v);
+}
+/// A box that is left out if there is nothing in it.
+fn some_box(out: &mut Vec<u8>, kind: &[u8], start: &[u8], v: &[u8])
+    ensures { out.new ≡ out.old ++ specs.jxl.some_box kind.now start.now v.now }
+{
+    if v.is_empty() || v.len() > 1_000_000 {
+        return;
+    }
+    let mut all: Vec<u8> = Vec::new();
+    add(&mut all, start);
+    add(&mut all, v);
+    boxed(out, kind, &all);
+}
+fn write(it: &Jxl, about: &About) -> Vec<u8>
+    requires { specs.jxl.IsSound it.now }
+    ensures { result ≡ specs.jxl.write it.now about.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    boxed(&mut out, b"JXL ", b"\x0d\x0a\x87\x0a");
+    boxed(&mut out, b"ftyp", b"jxl \0\0\0\0jxl ");
+    boxed(&mut out, b"jxll", &[it.level]);
+    some_box(&mut out, b"Exif", b"\0\0\0\0", &exif::new(about));
+    some_box(&mut out, b"xml ", b"", &xmp::statement(about));
+    let picture = picture(it);
+    boxed(&mut out, b"jxlc", &picture);
+    out
+}
+pub(crate) fn clean(d: &[u8], about: &About) -> Read<Vec<u8>>
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.IsCopy types.Jxl out }
+{
+    let it = crate::jxl_read::read(d)?;
+    if !is_sound(&it) || !about::is_sound(about) {
+        return fail(b"The file has settings that are out of range");
+    }
+    Ok(write(&it, about))
+}

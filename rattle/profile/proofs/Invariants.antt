@@ -1,0 +1,184 @@
+-- Written by invariants.ts, from the comments above the loops in src/. Do not edit.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, cond, drop, eqb, false, length, ltb, leb, max, min, not, pos, take, true,
+    ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌,
+    ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, replicate
+use Rattle.profile.specs as specs
+from Rattle.profile.crate.given use
+    read-which-given,
+    read-fractions-given,
+    read-filled-given,
+    read-curve-given,
+    read-curves-given,
+    read-table-given,
+    read-steps-given,
+    read-name-given,
+    read-read-given,
+    sound-are_within-given,
+    sound-are_rising-given,
+    sound-are_curves-given,
+    sound-product-given,
+    sound-power-given,
+    sound-are_zeros-given,
+    sound-all_tags-given,
+    sound-none-given,
+    sound-are_new-given,
+    sound-do_all_fit-given,
+    sound-are_fields-given,
+    write-numbers16-given,
+    write-numbers32-given,
+    write-zeros-given,
+    write-curves-given,
+    write-name-given,
+    write-entries-given,
+    write-count-given,
+    write-write-given
+
+abbrev pub read-which {𝓁} : read-which-given {𝓁, _}
+read-which = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub read-fractions {𝓁} : read-fractions-given {𝓁, _}
+read-fractions = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub read-filled {𝓁} : read-filled-given {𝓁, _}
+read-filled = record {
+  loop-i = λ now. ⊤;
+  loop-k = λ now. ⊤;
+}
+
+abbrev pub read-curve {𝓁} : read-curve-given {𝓁, _}
+read-curve = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub read-curves {𝓁} : read-curves-given {𝓁, _}
+read-curves = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub read-table {𝓁} : read-table-given {𝓁, _}
+read-table = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub read-steps {𝓁} : read-steps-given {𝓁, _}
+read-steps = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub read-name {𝓁} : read-name-given {𝓁, _}
+read-name = record {
+  letters = λ now. ⊤;
+  letters-measure = λ now. length now.wide - now.i;
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub read-read {𝓁} : read-read-given {𝓁, _}
+read-read = record {
+  fields = λ now. ⊤;
+  known = λ now. ⊤;
+  known-measure = λ now. length now.places - now.n;
+}
+
+abbrev pub sound-are_within {𝓁} : sound-are_within-given {𝓁, _}
+sound-are_within = record {
+  loop-n = λ now. specs.AreWithin now.limit now.n-iterator → specs.AreWithin now.limit now.list.now;
+}
+
+abbrev pub sound-are_rising {𝓁} : sound-are_rising-given {𝓁, _}
+sound-are_rising = record {
+  loop-n = λ now. specs.AreRising 1028 now.least now.n-iterator → specs.AreRising 1028 0 now.list.now;
+}
+
+abbrev pub sound-are_curves {𝓁} : sound-are_curves-given {𝓁, _}
+sound-are_curves = record {
+  loop-it = λ now. specs.AreCurves now.it-iterator → specs.AreCurves now.list.now;
+}
+
+abbrev pub sound-product {𝓁} : sound-product-given {𝓁, _}
+sound-product = record {
+  loop-g = λ now. (now.n ≤ 67108864) × (now.n * specs.product now.g-iterator ≡ specs.product now.list.now);
+}
+
+abbrev pub sound-power {𝓁} : sound-power-given {𝓁, _}
+sound-power = record {
+  loop-_i = λ now. (now.n ≤ 67108864) × (now.n * specs.power now.base (now._i-end - now._i) ≡ specs.power now.base now.times) × (now._i ≤ now._i-end);
+}
+
+abbrev pub sound-are_zeros {𝓁} : sound-are_zeros-given {𝓁, _}
+sound-are_zeros = record {
+  loop-b = λ now. (now.b-iterator ≡ specs.zeros (length now.b-iterator)) → now.list.now ≡ specs.zeros (length now.list.now);
+}
+
+abbrev pub sound-all_tags {𝓁} : sound-all_tags-given {𝓁, _}
+sound-all_tags = record {
+  loop-it = λ now. now.out ++ specs.all_tags now.it-iterator ≡ specs.all_tags now.list.now;
+}
+
+abbrev pub sound-none {𝓁} : sound-none-given {𝓁, _}
+sound-none = record {
+  loop-_i = λ now. now.out ++ specs.none (now._i-end - now._i) ≡ specs.none now.count;
+}
+
+abbrev pub sound-are_new {𝓁} : sound-are_new-given {𝓁, _}
+sound-are_new = record {
+  loop-t = λ now. specs.AreNew now.seen now.t-iterator → specs.AreNew (specs.none 17) now.tags.now;
+}
+
+abbrev pub sound-do_all_fit {𝓁} : sound-do_all_fit-given {𝓁, _}
+sound-do_all_fit = record {
+  loop-t = λ now. specs.DoAllFit now.from now.to now.it.now now.t-iterator → specs.DoAllFit now.from now.to now.it.now now.tags.now;
+}
+
+abbrev pub sound-are_fields {𝓁} : sound-are_fields-given {𝓁, _}
+sound-are_fields = record {
+  loop-it = λ now. (now.n ≤ 17) × (specs.AreFields now.from now.to now.it-iterator → specs.AreFields now.from now.to now.list.now) × (now.n + specs.count now.it-iterator ≡ specs.count now.list.now);
+}
+
+abbrev pub write-numbers16 {𝓁} : write-numbers16-given {𝓁, _}
+write-numbers16 = record {
+  loop-n = λ now. now.out.old ++ specs.numbers16 now.n-iterator ≡ now.args.out.old ++ specs.numbers16 now.list.now;
+}
+
+abbrev pub write-numbers32 {𝓁} : write-numbers32-given {𝓁, _}
+write-numbers32 = record {
+  loop-n = λ now. now.out.old ++ specs.numbers32 now.n-iterator ≡ now.args.out.old ++ specs.numbers32 now.list.now;
+}
+
+abbrev pub write-zeros {𝓁} : write-zeros-given {𝓁, _}
+write-zeros = record {
+  loop-_i = λ now. now.out.old ++ specs.zeros (now._i-end - now._i) ≡ now.args.out.old ++ specs.zeros now.count;
+}
+
+abbrev pub write-curves {𝓁} : write-curves-given {𝓁, _}
+write-curves = record {
+  loop-it = λ now. now.out ++ specs.curves now.it-iterator ≡ specs.curves now.list.now;
+}
+
+abbrev pub write-name {𝓁} : write-name-given {𝓁, _}
+write-name = record {
+  loop-b = λ now. now.out ++ specs.wide now.b-iterator ≡ specs.long_text now.name.now;
+}
+
+abbrev pub write-entries {𝓁} : write-entries-given {𝓁, _}
+write-entries = record {
+  loop-t = λ now. now.out.old ++ specs.entries now.t-iterator now.at now.len ≡ now.args.out.old ++ specs.entries now.tags.now now.at now.len;
+}
+
+abbrev pub write-count {𝓁} : write-count-given {𝓁, _}
+write-count = record {
+  loop-it = λ now. now.n + specs.count now.it-iterator ≡ specs.count now.fields.now;
+}
+
+abbrev pub write-write {𝓁} : write-write-given {𝓁, _}
+write-write = record {
+  loop-f = λ now. (now.list ++ specs.lists now.f-iterator (now.start + length now.body) ≡ specs.all_lists now.it.now) × (now.body ++ specs.values now.f-iterator ≡ specs.all_values now.it.now);
+}

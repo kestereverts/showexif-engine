@@ -1,0 +1,442 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! JPEG 2000 and JPEG XL boxes, and the JUMBF boxes in which Content Credentials are stored.
+
+use crate::tags::{capitalised, describe};
+use crate::vm::length;
+use crate::{Dir, Et};
+use base::bytes::{after, at, cat, exact, find, find_byte, is_digit, is_letter, part, size, tail, u32_at, u64_at};
+use base::numbers::count_text;
+use store::names::{env, field, table};
+use store::{Field, V};
+
+/// What to do after a box.
+#[derive(Clone, Copy)]
+enum Outcome {
+    Fine,
+    Failed(&'static [u8]),
+}
+const TRUNCATED: &[u8] = b"Truncated JPEG 2000 box";
+
+impl<'f> Et<'f> {
+    /// Runs one of the readers for boxes, and for what is stored in them. None if the name is of another reader.
+    pub(crate) fn run_boxes(&mut self, name: &[u8], dir: &mut Dir<'_>, t: u32, depth: usize) -> Option<bool> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        Some(match name {
+            b"QuickTime::ProcessMOV" => self.process_mov(dir, t, depth),
+            b"QuickTime::ProcessSampleDesc" => self.process_sample_desc(dir, t, depth),
+            b"QuickTime::ProcessHybrid" => self.process_hybrid(dir, t, depth),
+            b"Canon::ProcessCTMD" => self.process_ctmd(dir, t, depth),
+            b"JSON::ProcessJSON" => self.process_json(dir.bytes(), t, depth),
+            b"CBOR::ProcessCBOR" => self.process_cbor(dir.bytes(), t, depth),
+            b"Jpeg2000::ProcessJpeg2000Box" => self.process_jp2_box(dir, t, depth),
+            b"Jpeg2000::ProcessJUMB" => self.process_jumb(dir, t, depth),
+            b"Jpeg2000::ProcessJUMD" => self.process_jumd(dir.bytes(), t, depth),
+            b"Jpeg2000::ProcessBrotli" => {
+                self.minor(b"Brotli-compressed metadata is not read", depth);
+                true
+            }
+            b"Mini::Process_mini" => self.process_mini(dir.bytes(), t, depth),
+            b"JXL::ProcessJXLCodestream" => {
+                self.process_jxl_codestream(dir.bytes(), t, depth);
+                true
+            }
+            b"JXL::Process_jbrd" => {
+                self.found_text(b"JPEGReconstructionData", b"Exists", depth);
+                true
+            }
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn process_jp2(&mut self, file: &[u8], jxl: bool, depth: usize) -> bool {
+        if depth == 0 || file.len() < 12 {
+            return false;
+        }
+        let depth = depth - 1;
+        match part(file, 0, 12) {
+            b"\0\0\0\x0cjP  \x0d\x0a\x87\x0a" | b"\0\0\0\x0cjP\x1a\x1a\x0d\x0a\x87\x0a" | b"\0\0\0\x0cJXL \x0d\x0a\x87\x0a" => {}
+            _ => {
+                if jxl && file.starts_with(b"\xff\x0a") {
+                    self.set_file_type(Some(b"JXL Codestream"), Some(b"image/jxl"), depth);
+                    self.replace_value(b"FileTypeExtension", b"JXL");
+                    return self.process_jxl_codestream(file, table::JXL_Main, depth);
+                }
+                if file.starts_with(b"\xff\x4f\xff\x51\0") {
+                    self.set_file_type(Some(b"J2C"), None, depth);
+                    return self.process_jpeg(file, 0, depth);
+                }
+                return false;
+            }
+        }
+        let kind: Option<&[u8]> = match part(file, 16, 8) {
+            b"ftypjpx " => Some(b"JPX"),
+            b"ftypjpm " => Some(b"JPM"),
+            b"ftypjxl " => Some(b"JXL"),
+            b"ftypjph " => Some(b"JPH"),
+            _ => None,
+        };
+        self.set_file_type(kind, None, depth);
+        self.big = true;
+        if jxl {
+            self.set(b"IsJXL", V::Int(1));
+        }
+        let mut dir = Dir::new(file);
+        dir.raf = Some(file);
+        dir.name = self.s.keep(b"JP2");
+        self.process(&mut dir, table::Jpeg2000_Main, None, depth)
+    }
+
+    pub(crate) fn process_jp2_box(&mut self, dir: &Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = part(dir.data, 0, size(dir.start.saturating_add(dir.size())));
+        let from_file = dir.raf.is_some();
+        let mut pos = size(dir.start);
+        let mut outcome = if pos > d.len() { Outcome::Failed(TRUNCATED) } else { Outcome::Fine };
+        // size: length .d - .pos
+        'boxes: while pos < d.len() {
+            if !self.count_box(depth) {
+                break;
+            }
+            // In memory, ExifTool also takes a last box without contents for damage.
+            if d.len() - pos < 8 || (!from_file && d.len() - pos == 8) {
+                outcome = Outcome::Failed(TRUNCATED);
+                break;
+            }
+            let id = part(d, pos.saturating_add(4), 4);
+            let mut len = u32_at(d, pos, true).unwrap_or(0) as u64;
+            let mut from = pos.saturating_add(8);
+            if len == 1 {
+                let Some(n) = u64_at(d, from, true) else {
+                    outcome = Outcome::Failed(TRUNCATED);
+                    break;
+                };
+                from = from.saturating_add(8);
+                if n > 0xffff_ffff {
+                    outcome = Outcome::Failed(b"Can't currently handle JPEG 2000 boxes > 4 GB");
+                    break;
+                }
+                if n < 16 {
+                    outcome = Outcome::Failed(b"Invalid JPEG 2000 box length");
+                    break;
+                }
+                len = n - 16;
+            } else if len == 0 {
+                if from_file {
+                    break;
+                }
+                len = d.len().saturating_sub(from) as u64;
+            } else if len < 8 {
+                outcome = Outcome::Failed(b"Invalid JPEG 2000 box length");
+                break;
+            } else {
+                len -= 8;
+            }
+            let start = part(dir.data, from, if len < 128 { len as usize } else { 128 });
+            let info = self.info_for(t, id, start, depth);
+            let contents = if len <= d.len() as u64 { exact(d, from, len as usize) } else { None };
+            let Some(contents) = contents else {
+                if info.is_some() || !from_file {
+                    outcome = Outcome::Failed(TRUNCATED);
+                }
+                break;
+            };
+            if let Some(i) = info {
+                outcome = self.open_jp2_box(dir, i, t, from, contents, depth);
+                if let Outcome::Failed(_) = outcome {
+                    break;
+                }
+            }
+            let next = from.saturating_add(contents.len());
+            if next <= pos {
+                break;
+            }
+            pos = next;
+        }
+        if let Outcome::Failed(what) = outcome {
+            self.warn(what, depth);
+        }
+        true
+    }
+    fn open_jp2_box(&mut self, dir: &Dir<'_>, i: u32, t: u32, from: usize, contents: &[u8], depth: usize) -> Outcome {
+        if depth == 0 {
+            return Outcome::Fine;
+        }
+        let depth = depth - 1;
+        let nested = self.s.has(i, field::SubDirectory);
+        let mut i = i;
+        if (!nested || self.s.has(i, field::BlockExtract)) && self.s.truthy(self.get(b"JUMBFLabel")) {
+            i = self.labelled(i);
+        }
+        if !nested {
+            if let Some(f) = self.s.field_text(i, field::Format) {
+                let f = self.s.copy(f);
+                let v = self.read_value(contents, 0, &f, None, contents.len());
+                if v.is_def() {
+                    self.found_tag(i, v, depth);
+                }
+            }
+            return Outcome::Fine;
+        }
+        if self.s.has(i, field::Pruned) {
+            return Outcome::Fine;
+        }
+        let mut skip = 0;
+        if let Some(n) = self.s.field_int(i, field::StartAt) {
+            skip = n;
+        } else if self.s.has(i, field::Start) && self.spend(contents.len(), depth) {
+            let f = self.frame();
+            self.set_slot(f, env::s_valuePtr, V::Int(0));
+            let v = self.s.text(contents);
+            let v = self.s.cell(v);
+            self.set_slot(f, env::s_dataPt, v);
+            let v = self.eval_field(i, field::Start, f, depth).unwrap_or(V::Undef);
+            skip = self.s.int(v);
+            self.release(f);
+        }
+        let mut left = length(contents.len()).wrapping_sub(skip);
+        if skip < 0 || skip > length(contents.len()) {
+            skip = 0;
+            left = 0;
+        }
+        let start = length(from).saturating_add(skip);
+        let name = self.s.info(i).name;
+        if self.s.is(name, b"UUID-EXIF_bad") {
+            self.warn(b"Reading non-standard UUID-EXIF_bad box", depth);
+        }
+        let mut shown = self.s.field_text(i, field::DirName).unwrap_or(name);
+        if let Some(rest) = after(self.s.bytes(shown), b"UUID-") {
+            let rest = base::bytes::copy(rest);
+            shown = self.s.keep(&rest);
+        }
+        let mut sub = Dir::new(dir.data);
+        sub.start = start;
+        sub.len = Some(left);
+        sub.base = dir.base.wrapping_add(dir.data_pos).wrapping_add(start);
+        sub.data_pos = start.wrapping_neg();
+        sub.parent = self.s.keep(b"JP2");
+        sub.info = Some(i);
+        sub.no_struct = self.s.has(i, field::BlockExtract);
+        sub.name = shown;
+        let own = self.s.sub_table(i).unwrap_or(t);
+        let process = self.s.field_text(i, field::ProcessProc);
+        if !self.process(&mut sub, own, process, depth) {
+            if own == t {
+                return Outcome::Failed(b"JPEG 2000 format error");
+            }
+            let message = cat(&[b"Error processing ", self.s.bytes(name), b" box"]);
+            self.warn(&message, depth);
+        }
+        Outcome::Fine
+    }
+    /// The definition with the name that the box around it has given.
+    fn labelled(&mut self, i: u32) -> u32 {
+        let mut name = self.text(b"JUMBFLabel");
+        self.s.push_text(&mut name, self.s.field_value(i, field::JUMBF_Suffix));
+        let mut rest: &[u8] = &describe(&name);
+        let mut shown = Vec::new();
+        let mut turns = rest.len();
+        // size: .turns
+        'names: while turns > 0 {
+            turns -= 1;
+            let Some(at) = find(rest, b"C2 PA") else { break };
+            shown.extend_from_slice(part(rest, 0, at));
+            shown.extend_from_slice(b"C2PA");
+            rest = tail(rest, at.saturating_add(5));
+        }
+        shown.extend_from_slice(rest);
+        let (name, shown) = (self.s.keep(&crate::xmp_text::tag_name(&name)), self.s.keep(&shown));
+        let i = self.s.with_name(i, name);
+        self.s.with_field(i, field::Description, Field::S(shown))
+    }
+
+    // ---- JUMBF
+
+    fn levels(&self) -> Vec<V> {
+        match self.get(b"jumd_level") {
+            V::Arr(a) => self.s.copy_list(a),
+            _ => Vec::new(),
+        }
+    }
+    /// A box that holds others. Each one is a document of its own, numbered 1, 1-1, 1-2 and so on.
+    fn process_jumb(&mut self, dir: &Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let mut levels = self.levels();
+        if let Some(&last) = levels.last() {
+            let next = V::Int(self.s.int(last).saturating_add(1));
+            if let Some(x) = levels.last_mut() {
+                *x = next;
+            }
+        } else {
+            self.doc_count = self.doc_count.saturating_add(1);
+            levels.push(V::Int(self.doc_count));
+            self.set_group0 = Some(self.s.keep(b"JUMBF"));
+        }
+        let number = self.join(&levels, b"-");
+        self.doc_num = Some(self.s.keep(&number));
+        levels.push(V::Int(0));
+        let v = self.s.arr(levels);
+        self.set(b"jumd_level", v);
+        self.process_jp2_box(dir, t, depth);
+        self.doc_num = None;
+        self.unset(b"JUMBFLabel");
+        let mut levels = self.levels();
+        let _last = levels.pop();
+        if levels.len() < 2 {
+            self.unset(b"jumd_level");
+            self.set_group0 = None;
+        } else {
+            let v = self.s.arr(levels);
+            self.set(b"jumd_level", v);
+        }
+        true
+    }
+    /// Describes the box that it is in: its type, name and so on.
+    fn process_jumd(&mut self, d: &[u8], t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        self.unset(b"JUMBFLabel");
+        if d.len() < 17 {
+            self.warn(b"Truncated JUMD directory", depth);
+            return false;
+        }
+        self.handle_text(t, b"type", part(d, 0, 16), depth);
+        let flags = at(d, 16);
+        self.handle(t, b"toggles", V::Int(flags as i64), depth);
+        let mut rest = tail(d, 17);
+        if flags & 2 != 0 {
+            let Some(n) = find_byte(rest, 0) else {
+                self.warn(b"Missing JUMD label terminator", depth);
+                return false;
+            };
+            self.handle_text(t, b"label", part(rest, 0, n.saturating_add(1)), depth);
+            let name = label_name(part(rest, 0, n));
+            self.set_text(b"JUMBFLabel", &name);
+            rest = tail(rest, n.saturating_add(1));
+        }
+        if flags & 4 != 0 {
+            let Some(id) = self.u32(rest, 0) else {
+                self.warn(b"Missing JUMD ID", depth);
+                return false;
+            };
+            self.handle(t, b"id", V::Int(id as i64), depth);
+            rest = tail(rest, 4);
+        }
+        if flags & 8 != 0 {
+            let Some(signature) = exact(rest, 0, 32) else {
+                self.warn(b"Missing JUMD signature", depth);
+                return false;
+            };
+            self.handle_text(t, b"sig", signature, depth);
+            rest = tail(rest, 32);
+        }
+        if rest.len() >= 8 {
+            let mut dir = Dir::new(rest);
+            dir.relative = true;
+            dir.name = self.s.keep(b"JUMDPrivate");
+            self.process(&mut dir, table::Jpeg2000_Main, None, depth);
+        } else if !rest.is_empty() {
+            self.minor(&cat(&[b"Extra data in JUMD box ", &count_text(rest.len()), b" bytes)"]), depth);
+        }
+        true
+    }
+
+    // ---- JPEG XL
+
+    /// Reads the size of the picture. False if this isn't the start of one.
+    fn process_jxl_codestream(&mut self, d: &[u8], t: u32, depth: usize) -> bool {
+        let d = after(d, b"\0\0\0\0").unwrap_or(d);
+        if depth == 0 || !d.starts_with(b"\xff\x0a") {
+            return false;
+        }
+        let depth = depth - 1;
+        if self.s.truthy(self.get(b"ProcessedJXLCodestream")) {
+            return true;
+        }
+        self.set(b"ProcessedJXLCodestream", V::Int(1));
+        let mut bits = Bits { d, at: 16 };
+        let small = bits.next(1) == 1;
+        let height = bits.side(small);
+        let (a, b) = match bits.next(3) {
+            1 => (1, 1),
+            2 => (12, 10),
+            3 => (4, 3),
+            4 => (3, 2),
+            5 => (16, 9),
+            6 => (5, 4),
+            7 => (2, 1),
+            _ => (0, 1),
+        };
+        let width = if a == 0 { bits.side(small) } else { height.saturating_mul(a) / b };
+        let mut orientation = 1;
+        // A picture for which everything is as usual says no more than that.
+        if bits.next(1) == 0 && bits.next(1) == 1 {
+            orientation = bits.next(3).saturating_add(1);
+        }
+        self.handle(t, b"ImageWidth", V::unsigned(width), depth);
+        self.handle(t, b"ImageHeight", V::unsigned(height), depth);
+        self.handle(t, b"Orientation", V::unsigned(orientation), depth);
+        true
+    }
+}
+/// Reads numbers of any number of bits. Their first bit is the smallest. Past the end there are zeros.
+#[derive(Drop)]
+struct Bits<'a> {
+    d: &'a [u8],
+    at: usize,
+}
+impl<'a> Bits<'a> {
+    fn next(&mut self, count: u32) -> u64 {
+        let mut n: u64 = 0;
+        for i in 0..count {
+            let bit = at(self.d, self.at / 8) >> (self.at % 8) & 1;
+            n |= (bit as u64).wrapping_shl(i);
+            self.at = self.at.saturating_add(1);
+        }
+        n
+    }
+    /// The width or the height of a picture.
+    fn side(&mut self, small: bool) -> u64 {
+        if small {
+            return self.next(5).saturating_add(1).saturating_mul(8);
+        }
+        let count = match self.next(2) {
+            0 => 9,
+            1 => 13,
+            2 => 18,
+            _ => 30,
+        };
+        self.next(count).saturating_add(1)
+    }
+}
+/// Makes the name of a tag from that of a box: `c2pa.hash.data` is C2PAHashData.
+fn label_name(label: &[u8]) -> Vec<u8> {
+    let mut name = Vec::new();
+    let mut up = false;
+    for &b in label {
+        let plain = is_letter(b) || is_digit(b) || b == b'-' || b == b'_';
+        if plain {
+            name.push(if up { b.to_ascii_uppercase() } else { b });
+        }
+        up = !plain;
+    }
+    if let Some(at) = find(&name, b"__") {
+        name = cat(&[part(&name, 0, at), tail(&name, at.saturating_add(1))]);
+    }
+    let mut name = capitalised(&name);
+    if let Some(at) = find(&name, b"C2pa") {
+        name = cat(&[part(&name, 0, at), b"C2PA", tail(&name, at.saturating_add(4))]);
+    }
+    if name.len() < 2 { cat(&[b"Tag", &name]) } else { name }
+}

@@ -1,0 +1,100 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! What it takes to write PNG files: their checksums, and compressed data.
+
+use crate::bytes::{part, tail};
+use crate::write::{add, add8, add32, little16};
+
+const fn table() -> [u32; 256] {
+    let mut t = [0u32; 256];
+    let mut i: usize = 0;
+    // inv: length .t ≡ 256
+    // size: 256 - .i
+    'bytes: while i < 256 {
+        let mut c = i as u32;
+        let mut k: u32 = 0;
+        // size: 8 - .k
+        'bits: while k < 8 {
+            c = if c & 1 == 1 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 };
+            k += 1;
+        }
+        t[i] = c;
+        i += 1;
+    }
+    t
+}
+const TABLE: [u32; 256] = table();
+
+/// CRC-32 of these bytes.
+pub fn crc(d: &[u8]) -> u32
+    ensures { result ≡ specs.crc d.now }
+{
+    let mut c = 0xffff_ffff;
+    // inv: specs.crc_after .c .b-iterator ≡ specs.crc_after 4294967295 .d.now
+    for &b in d {
+        c = (c >> 8) ^ TABLE[(((c & 255) as u8) ^ b) as usize];
+    }
+    c ^ 0xffff_ffff
+}
+pub fn adler(d: &[u8]) -> u32
+    ensures { result ≡ specs.adler d.now }
+{
+    let (a, b) = adler_after((1, 0), d);
+    b * 0x1_0000 + a
+}
+/// The two sums of Adler-32 after these bytes. It starts with 1 and 0.
+pub fn adler_after(sums: (u32, u32), d: &[u8]) -> (u32, u32)
+    requires { (sums.0 < 65521) × (sums.1 < 65521) }
+    ensures low { (result.0 < 65521) × (result.1 < 65521) }
+    ensures value { result ≡ specs.adler_after sums.0 sums.1 d.now }
+{
+    let (mut a, mut b) = sums;
+    // inv: (.a < 65521) × (.b < 65521)
+    //      × (specs.adler_after .a .b .x-iterator ≡ specs.adler_after .sums.0 .sums.1 .d.now)
+    for &x in d {
+        // The remainder, which is faster like this.
+        a += x as u32;
+        if a >= 65521 {
+            a -= 65521;
+        }
+        b += a;
+        if b >= 65521 {
+            b -= 65521;
+        }
+    }
+    (a, b)
+}
+/// A block that isn't made smaller: whether it is the last one, its length twice, and the block.
+fn block(out: &mut Vec<u8>, d: &[u8], more: bool)
+    requires { length d.now ≤ 65535 }
+    ensures { out.new ≡ out.old ++ specs.block d.now more }
+{
+    add8(out, if more { 0 } else { 1 });
+    little16(out, d.len() as u16);
+    little16(out, 65_535 - d.len() as u16);
+    add(out, d);
+}
+/// Data in the form of deflate, but without making it smaller.
+pub fn all_blocks(d: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.all_blocks d.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let count = d.len() / 65_535 + if d.len() % 65_535 > 0 { 1 } else { 0 };
+    let mut left = d;
+    // inv: .out ++ specs.blocks (._i-end - ._i) .left.now ≡ specs.blocks .count .d.now
+    for _i in 0..count {
+        block(&mut out, part(left, 0, 65_535), left.len() > 65_535);
+        left = tail(left, 65_535);
+    }
+    out
+}
+/// The same in the form of zlib.
+pub fn stored(d: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.stored d.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    add(&mut out, &[0x78, 1]);
+    add(&mut out, &all_blocks(d));
+    add32(&mut out, adler(d));
+    out
+}

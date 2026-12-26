@@ -1,0 +1,127 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Colour profiles for clean copies.
+//!
+//! A profile has more in it than colours: names, serial numbers of displays, and whatever a program put between its
+//! parts. So a copy never takes over parts of the original. `read` turns a profile into a `Profile`, which has room for
+//! nothing but the numbers that decide colours and a name from a list. `is_sound` checks that all of those are in their
+//! range, and `write` makes a new profile from it, without seeing the old one.
+
+#![total]
+
+mod read;
+mod sound;
+mod write;
+
+use base::bytes::copy;
+
+/// Names of profiles that many people have. A profile with any other name gets the first one. Each has a zero after it.
+pub const NAMES: [u8; 953] = *b"Custom\0sRGB IEC61966-2.1\0sRGB IEC61966-2-1 black scaled\0sRGB IEC61966-2-1 withBPC\0sRGB\0sRGB built-in\0sRGB2014\0sRGB v1.31 (Canon)\0sRGB (Minolta Co.,Ltd.)\0sRGB Gamut with sRGB Transfer\0EPSON  sRGB\0Camera RGB Profile\0Nikon sRGB 4.0.0.3000\0Nikon sRGB 4.0.0.3001\0Nikon sRGB 4.0.0.3002\0Nikon Adobe RGB 4.0.0.3000\0Nikon Adobe RGB 4.0.0.3001\0Nikon Adobe RGB 4.0.0.3002\0NikonGrayG2.2 v4.0.0.3000\0Adobe RGB (1998)\0Apple RGB\0ColorMatch RGB\0ProPhoto RGB\0Wide Gamut RGB\0Display P3\0Display P3 Gamut with sRGB Transfer\0DCI-P3 D65 Gamut with sRGB Transfer\0SMPTE RP 431-2-2007 DCI (P3)\0ROMM RGB: ISO 22028-2:2013\0ACES CG Linear (Academy Color Encoding System AP1)\0Rec. ITU-R BT.709-5\0Rec. ITU-R BT.2020-1\0Generic RGB Profile\0Generic Gray Profile\0Generic Gray Gamma 2.2 Profile\0Generic CMYK Profile\0Generic Lab Profile\0Generic XYZ Profile\0Gray Gamma 2.2\0Dot Gain 20%\0U.S. Web Coated (SWOP) v2\0Coated FOGRA39 (ISO 12647-2:2004)\0ISO Coated v2 (ECI)\0Japan Color 2001 Coated\0";
+// Lists of names with four letters each.
+
+/// What a profile is for: scanners and cameras, displays, printers, and the conversion between two spaces.
+pub const CLASSES: [u8; 16] = *b"scnrmntrprtrspac";
+/// The colours of the picture, and those that the profile turns them into.
+pub const SPACES: [u8; 20] = *b"RGB GRAYCMYKLab XYZ ";
+/// The fields that decide colours: white and black, how white was adapted, the three colours, how light each value is,
+/// a registered number for all of these, and tables from a device's colours to those of the profile and back.
+pub const TAGS: [u8; 68] = *b"wtptbkptchadrXYZgXYZbXYZrTRCgTRCbTRCkTRCcicpA2B0A2B1A2B2B2A0B2A1B2A2";
+
+/// What a clean profile is made from.
+#[derive(Drop)]
+pub struct Profile {
+    pub version: u8,
+    /// Its two digits, each in half a byte.
+    pub minor: u8,
+    /// Which of `CLASSES` and `SPACES`.
+    pub class: u8,
+    pub space: u8,
+    pub connection: u8,
+    /// What matters most for colours that can't be shown: a number from 0 to 3.
+    pub intent: u8,
+    /// Which of `NAMES`.
+    pub name: u8,
+    pub fields: Vec<Field>,
+}
+/// A value, and all fields that have it.
+#[derive(Drop)]
+pub struct Field {
+    /// Which of `TAGS`.
+    pub tags: Vec<u8>,
+    pub value: Value,
+}
+/// Fractions are whole numbers of 1/65536. Those below zero count from 2^32 downwards.
+#[derive(Drop)]
+pub enum Value {
+    /// A colour or a white, as three fractions.
+    Colour(u32, u32, u32),
+    /// Nine fractions.
+    Matrix(Vec<u32>),
+    Light(Curve),
+    /// Registered numbers for the colours, the light and the matrix, and whether all values are used.
+    Registered(u8, u8, u8, u8),
+    Old(Table),
+    New(Steps),
+}
+/// How light each value of a colour is.
+#[derive(Drop)]
+pub enum Curve {
+    /// None for a straight line, one for an exponent, or points at even distances.
+    Points(Vec<u16>),
+    /// Which formula, and its fractions.
+    Formula(u8, Vec<u32>),
+}
+/// A table with a point for each combination of a few values of each colour, with curves before and after it.
+#[derive(Drop)]
+pub struct Table {
+    /// Whether numbers have two bytes.
+    pub wide: bool,
+    pub inputs: u8,
+    pub outputs: u8,
+    pub grid: u8,
+    pub matrix: Vec<u32>,
+    /// How many points the curves before and after it have.
+    pub before: u16,
+    pub after: u16,
+    /// All numbers of the curves and the table.
+    pub numbers: Vec<u8>,
+}
+/// The newer form, in which each step can be missing.
+#[derive(Drop)]
+pub struct Steps {
+    /// Whether it goes from the profile's colours to those of the device.
+    pub back: bool,
+    pub inputs: u8,
+    pub outputs: u8,
+    pub b: Vec<Curve>,
+    /// Twelve fractions, or none.
+    pub matrix: Vec<u32>,
+    pub m: Vec<Curve>,
+    /// How many points there are for each colour, with zeros up to 16, or none.
+    pub grid: Vec<u8>,
+    pub wide: bool,
+    pub numbers: Vec<u8>,
+    pub a: Vec<Curve>,
+}
+
+pub(crate) fn odd<T>() -> Result<T, Vec<u8>>
+    ensures { (x : T) → result ≢ Ok x }
+{
+    Err(copy(b"The colour profile is not supported"))
+}
+
+pub use read::read;
+pub use sound::is_sound;
+pub use write::write;
+
+/// A new profile with the same colours and nothing else. None for data that no program can use as a profile, and an error
+/// for a profile that is not understood.
+pub fn tidy(p: &[u8]) -> Result<Option<Vec<u8>>, Vec<u8>>
+    ensures { (out : List ℕ) → result ≡ Ok (Some out) → specs.IsTidy out }
+{
+    let Some(it) = read(p)? else { return Ok(None) };
+    if !is_sound(&it) {
+        return odd();
+    }
+    Ok(Some(write(&it)))
+}

@@ -1,0 +1,114 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! What a clean copy of the file keeps, from the tags that were read.
+
+use crate::{DEPTH, Engine, Et};
+use base::bytes::{part, rcut};
+use base::floats::{to_int, whole};
+use base::numbers::read_int;
+use copies::{Format, Keep};
+use store::{Text, V};
+
+impl<'f> Et<'f> {
+    /// The value of a tag of this group, and the fraction that it was stored as.
+    fn kept(&mut self, group: &[u8], name: &[u8], depth: usize) -> Option<(V, Option<Text>)> {
+        if depth == 0 {
+            return None;
+        }
+        let keys = self.keys_of(name);
+        let n = *self.group_matches(group, &keys).first()?;
+        let (v, _) = self.both(n, depth - 1)?;
+        Some((v, self.tag(n)?.rational))
+    }
+    fn kept_number(&mut self, group: &[u8], name: &[u8], depth: usize) -> Option<u16> {
+        if depth == 0 {
+            return None;
+        }
+        let (v, _) = self.kept(group, name, depth - 1)?;
+        let n = self.s.int(v);
+        if n >= 0 && n <= 0xffff { Some(n as u16) } else { None }
+    }
+    fn kept_text(&mut self, group: &[u8], name: &[u8], depth: usize) -> Option<Vec<u8>> {
+        if depth == 0 {
+            return None;
+        }
+        let (v, _) = self.kept(group, name, depth - 1)?;
+        Some(self.s.text_of(v))
+    }
+    fn kept_gamma(&mut self, depth: usize) -> Option<(u32, u32)> {
+        if depth == 0 {
+            return None;
+        }
+        let (v, fraction) = self.kept(b"ExifIFD", b"Gamma", depth - 1)?;
+        if let Some(t) = fraction {
+            if let Some((a, b)) = rcut(self.s.bytes(t), b'/') {
+                if let (Some(a), Some(b)) = (small(read_int(a)), small(read_int(b))) {
+                    return Some((a, b));
+                }
+            }
+        }
+        let n = self.s.num(v);
+        if n > whole(0) { Some((small(Some(to_int((n * 10_000.0).round())))?, 10_000)) } else { None }
+    }
+    fn keep(&mut self, depth: usize) -> Keep {
+        let mut keep = Keep::none();
+        if depth == 0 {
+            return keep;
+        }
+        let depth = depth - 1;
+        // Only that of the picture itself: thumbnails and cameras have an orientation of their own.
+        keep.orientation = match self.kept_number(b"IFD0", b"Orientation", depth) {
+            Some(o) => if o >= 1 && o <= 8 { Some(o) } else { None },
+            None => None,
+        };
+        keep.colour_space = self.kept_number(b"ExifIFD", b"ColorSpace", depth);
+        keep.gamma = self.kept_gamma(depth);
+        if let Some(v) = self.kept_text(b"InteropIFD", b"InteropIndex", depth) {
+            if v.as_slice() == b"R98" || v.as_slice() == b"R03" || v.as_slice() == b"THM" {
+                keep.interop = Some(v);
+            }
+        }
+        if let Some(v) = self.kept_text(b"XMP-iptcExt", b"DigitalSourceType", depth) {
+            if copies::is_source_type(&v) {
+                keep.source_type = Some(v);
+            }
+        }
+        if let Some(v) = self.kept_text(b"XMP-iptcExt", b"DigitalSourceFileType", depth) {
+            if copies::is_source_type(&v) {
+                keep.source_file_type = Some(v);
+            }
+        }
+        keep
+    }
+    /// The kind of file, if copies of it can be made.
+    fn copy_format(&self) -> Option<Format> {
+        match self.text(b"FILE_TYPE").as_slice() {
+            b"JPEG" => Some(Format::Jpeg),
+            b"PNG" => Some(Format::Png),
+            b"RIFF" => if part(self.file, 8, 4) == b"WEBP" { Some(Format::Webp) } else { None },
+            b"GIF" => Some(Format::Gif),
+            b"TIFF" => if self.is(b"FileType", b"TIFF") { Some(Format::Tiff) } else { None },
+            b"JXL" => Some(Format::Jxl),
+            b"MOV" => match self.text(b"FileType").as_slice() {
+                b"HEIC" | b"HEICS" | b"HEIF" | b"HEIFS" | b"AVIF" => Some(Format::Heif),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+fn small(n: Option<i64>) -> Option<u32> {
+    let n = n?;
+    if n >= 0 && n <= 0xffff_ffff { Some(n as u32) } else { None }
+}
+
+/// A copy of the image without the metadata, or why there is none.
+pub fn clean(engine: Engine, file: &[u8], name: &[u8]) -> (Engine, Result<Vec<u8>, Vec<u8>>) {
+    let mut et = Et::new(engine, file, name);
+    et.read(DEPTH);
+    let copy = match et.copy_format() {
+        Some(format) => copies::clean(file, format, &et.keep(DEPTH)),
+        None => Err(base::bytes::copy(b"Clean copies of this type of file are not supported")),
+    };
+    (et.into_engine(), copy)
+}

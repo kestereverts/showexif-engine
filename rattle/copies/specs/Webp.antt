@@ -1,0 +1,144 @@
+-- What a clean copy of a WebP file is. Read `IsSound`, and then `write`.
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, true, ℕ, ⊤, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.base.specs use little16, little32
+from Rattle.copies.specs.Numbers use IsColoured
+from Rattle.copies.types use
+    about-About as About, webp-Exact as ExactPicture, webp-Frame as Frame, webp-Lossy as LossyPicture, webp-Part as Part,
+    webp-Picture as Picture, webp-Webp as Webp, Exact, Lossy
+use Rattle.copies.specs.Exif as exif
+use Rattle.copies.specs.Xmp as xmp
+use Rattle.profile.specs as profile
+use Rattle.profile.types as profile_types
+from text.TextBytes use bytes
+
+-- ---------------------------------------------------------------- what a sound picture is
+
+abbrev pub IsSize : ℕ → Type 0
+IsSize n = (1 ≤ n) × (n ≤ 16384)
+
+abbrev pub AreParts : List Part → Type 0
+AreParts [] = ⊤
+AreParts (it ∷ rest) = (length it.pixels ≤ 16777215) × AreParts rest
+
+abbrev pub IsPicture : Picture → Type 0
+IsPicture (Lossy it) =
+    (it.how ≤ 31) × (it.how % 4 ≤ 1) × (it.kind ≤ 3) × (length it.first ≤ 524287)
+      × (length it.parts ≤ 8) × AreParts it.parts
+IsPicture (Exact it) = ⊤
+
+-- A frame lies inside of the picture. Its place is in units of two pixels.
+abbrev pub IsFrame : (width height : ℕ) → Frame → Type 0
+IsFrame width height it =
+    (it.x ≤ 16384) × (it.y ≤ 16384) × IsSize it.width × IsSize it.height × (it.time ≤ 1000000)
+      × (it.x * 2 + it.width ≤ width) × (it.y * 2 + it.height ≤ height)
+      × IsPicture it.picture
+
+abbrev pub AreFrames : (width height : ℕ) → List Frame → Type 0
+AreFrames width height [] = ⊤
+AreFrames width height (it ∷ rest) = IsFrame width height it × AreFrames width height rest
+
+abbrev pub IsPlayed : Option ℕ → Type 0
+IsPlayed None = ⊤
+IsPlayed (Some n) = n ≤ 10000
+
+-- A still picture has one frame.
+abbrev pub IsOne : (plays : Option ℕ) → List Frame → Type 0
+IsOne None list = length list ≡ 1
+IsOne (Some n) list = ⊤
+
+abbrev pub IsSound : Webp → Type 0
+IsSound it =
+    IsSize it.width × IsSize it.height × IsColoured it.profile × IsPlayed it.plays × IsOne it.plays it.frames
+      × AreFrames it.width it.height it.frames
+
+-- ---------------------------------------------------------------- the bytes of a copy
+
+abbrev pub little24 : ℕ → List ℕ
+little24 n = [ n % 256, n / 256 % 256, n / 65536 % 256 ]
+
+-- A chunk, with a zero behind it if its length is odd.
+abbrev pub chunk : (kind v : List ℕ) → List ℕ
+chunk kind v = kind ++ (little32 (length v) ++ (v ++ cond (eqb (length v % 2) 1) [ 0 ] []))
+
+abbrev pub some : (kind v : List ℕ) → List ℕ
+some kind [] = []
+some kind (b ∷ v) = chunk kind (b ∷ v)
+
+abbrev pub clear : (how : ℕ) → List ℕ → List ℕ
+clear how [] = []
+clear how (b ∷ v) = chunk (bytes "ALPH") ([ how ] ++ (b ∷ v))
+
+-- How long each part is, but for the last one.
+abbrev pub lengths : List Part → List ℕ
+lengths [] = []
+lengths (it ∷ []) = []
+lengths (it ∷ (next ∷ rest)) = little24 (length it.pixels) ++ lengths (next ∷ rest)
+
+abbrev pub parts : List Part → List ℕ
+parts [] = []
+parts (it ∷ rest) = it.pixels ++ parts rest
+
+-- Pixels with losses: a frame that stands alone and is shown, the size of its first part, its own size, and its parts.
+abbrev pub lossy : LossyPicture → (width height : ℕ) → List ℕ
+lossy it width height =
+    little24 (length it.first * 32 + it.kind * 2 + 16) ++ ([ 157, 1, 42 ] ++ (little16 (width % 16384)
+      ++ (little16 (height % 16384) ++ (it.first ++ (lengths it.parts ++ parts it.parts)))))
+
+-- Pixels without losses: their size, and whether any is see-through.
+abbrev pub exact : ExactPicture → (width height : ℕ) → List ℕ
+exact it width height =
+    [ 47 ] ++ (little32 ((width - 1) + (height - 1) * 16384 + cond it.clear 268435456 0) ++ it.pixels)
+
+abbrev pub picture : Picture → (width height : ℕ) → List ℕ
+picture (Lossy it) width height = clear it.how it.clear ++ chunk (bytes "VP8 ") (lossy it width height)
+picture (Exact it) width height = chunk (bytes "VP8L") (exact it width height)
+
+abbrev pub pixels : Frame → List ℕ
+pixels it = picture it.picture it.width it.height
+
+abbrev pub frame : Frame → List ℕ
+frame it = chunk (bytes "ANMF")
+    (little24 it.x ++ (little24 it.y ++ (little24 (it.width - 1) ++ (little24 (it.height - 1) ++ (little24 it.time
+      ++ ([ cond it.replaces 2 0 + cond it.goes 1 0 ] ++ pixels it))))))
+
+abbrev pub moving : List Frame → List ℕ
+moving [] = []
+moving (it ∷ rest) = frame it ++ moving rest
+
+abbrev pub still : List Frame → List ℕ
+still [] = []
+still (it ∷ rest) = pixels it ++ still rest
+
+abbrev pub is_some : {A : Type 0} → Option A → Bool
+is_some None = false
+is_some (Some it) = true
+
+abbrev pub has : List ℕ → Bool
+has [] = false
+has (b ∷ v) = true
+
+abbrev pub head : Webp → (exif xmp : Bool) → List ℕ
+head it exif xmp =
+    [ cond (is_some it.profile) 32 0 + cond it.clear 16 0 + cond exif 8 0 + cond xmp 4 0 + cond (is_some it.plays) 2 0 ]
+      ++ ([ 0, 0, 0 ] ++ (little24 (it.width - 1) ++ little24 (it.height - 1)))
+
+abbrev pub coloured : Option profile_types.Profile → List ℕ
+coloured None = []
+coloured (Some it) = chunk (bytes "ICCP") (profile.write it)
+
+abbrev pub pictures_of : (plays : Option ℕ) → List Frame → List ℕ
+pictures_of None frames = still frames
+pictures_of (Some n) frames = chunk (bytes "ANIM") ([ 0, 0, 0, 0 ] ++ little16 n) ++ moving frames
+
+abbrev pub pictures : Webp → List ℕ
+pictures it = pictures_of it.plays it.frames
+
+abbrev pub body : Webp → About → List ℕ
+body it about =
+    bytes "WEBP" ++ (chunk (bytes "VP8X") (head it (has (exif.new about)) (has (xmp.statement about)))
+      ++ (coloured it.profile ++ (pictures it
+      ++ (some (bytes "EXIF") (exif.new about) ++ some (bytes "XMP ") (xmp.statement about)))))
+
+abbrev pub write : Webp → About → List ℕ
+write it about = bytes "RIFF" ++ (little32 (length (body it about)) ++ body it about)

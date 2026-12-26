@@ -1,0 +1,122 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Whole numbers as text and back.
+
+use crate::bytes::{at, hex_value, is_digit};
+
+/// In a base from 2 to 16, with at least `least` digits.
+pub fn push_based(out: &mut Vec<u8>, n: u64, base: u64, least: usize, capitals: bool) {
+    let base = if base < 2 { 2 } else if base > 16 { 16 } else { base };
+    let mut digits = [b'0'; 64];
+    let mut from = 64;
+    let mut left = n;
+    // inv: (.from ≤ 64) × (2 ≤ .base) × (.base ≤ 16) × (length .digits ≡ 64)
+    // size: .from
+    'digits: while from > 0 && (left > 0 || from == 64) {
+        from -= 1;
+        let d = (left % base) as u8;
+        digits[from] = if d < 10 { b'0' + d } else if capitals { b'A' + (d & 15) - 10 } else { b'a' + (d & 15) - 10 };
+        left /= base;
+    }
+    let count = 64 - from;
+    if least > count {
+        crate::bytes::fill(out, least - count, b'0');
+    }
+    out.extend_from_slice(&digits[from..]);
+}
+pub fn push_unsigned(out: &mut Vec<u8>, n: u64) {
+    push_based(out, n, 10, 1, false);
+}
+pub fn push_int(out: &mut Vec<u8>, n: i64) {
+    if n < 0 {
+        out.push(b'-');
+    }
+    push_unsigned(out, n.unsigned_abs());
+}
+pub fn int_text(n: i64) -> Vec<u8> {
+    let mut out = Vec::new();
+    push_int(&mut out, n);
+    out
+}
+pub fn count_text(n: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    push_unsigned(&mut out, n as u64);
+    out
+}
+/// Such as `0x010f`, with at least this many digits after the `0x`.
+pub fn hex_text(n: u64, least: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(b'0');
+    out.push(b'x');
+    push_based(&mut out, n, 16, least, false);
+    out
+}
+
+/// A number of digits only, if it fits.
+pub fn read_unsigned(d: &[u8]) -> Option<u64> {
+    if d.is_empty() {
+        return None;
+    }
+    let mut n: u64 = 0;
+    for &b in d {
+        if b < b'0' || b > b'9' {
+            return None;
+        }
+        n = n.checked_mul(10)?.checked_add((b - b'0') as u64)?;
+    }
+    Some(n)
+}
+/// Digits with perhaps a sign before them, if it fits.
+pub fn read_int(d: &[u8]) -> Option<i64> {
+    let (negative, digits) = match d {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        _ => (false, d),
+    };
+    let n = read_unsigned(digits)?;
+    if negative {
+        if n <= 0x8000_0000_0000_0000 { Some((n as i128).wrapping_neg() as i64) } else { None }
+    } else if n < 0x8000_0000_0000_0000 {
+        Some(n as i64)
+    } else {
+        None
+    }
+}
+/// The digits of a base that the text starts with. 0 if they are too many.
+pub fn read_based(d: &[u8], base: u64) -> u64 {
+    let mut n: u64 = 0;
+    for &b in d {
+        let Some(digit) = hex_value(b) else { break };
+        if digit as u64 >= base {
+            break;
+        }
+        match n.checked_mul(base) {
+            Some(m) => match m.checked_add(digit as u64) {
+                Some(m) => n = m,
+                None => return 0,
+            },
+            None => return 0,
+        }
+    }
+    n
+}
+
+/// `$x =~ /^[+-]?\d+$/`
+pub fn is_int(b: &[u8]) -> bool {
+    let d = match b {
+        [b'-', rest @ ..] => rest,
+        [b'+', rest @ ..] => rest,
+        _ => b,
+    };
+    let d = crate::bytes::without_end(d, b"\n");
+    crate::bytes::all_digits(d)
+}
+/// Whether the text starts as a number does: a sign, and then a digit or a point and a digit.
+pub fn starts_number(b: &[u8]) -> bool {
+    let d = match b {
+        [b'-', rest @ ..] => rest,
+        [b'+', rest @ ..] => rest,
+        _ => b,
+    };
+    is_digit(at(d, 0)) || (at(d, 0) == b'.' && is_digit(at(d, 1)))
+}

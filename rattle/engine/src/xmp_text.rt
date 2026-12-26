@@ -1,0 +1,553 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The text of XMP: where its elements and attributes are, and how it writes characters, dates and names.
+
+use base::bytes::{all_digits, at, cat, copy, find_byte, find_from, hex_value, is_digit, is_letter, is_lower, is_word, lower, part, starts_at, tail, upper};
+use base::floats::read_number;
+use store::V;
+
+/// What `\s` means in a pattern: one more than `is_space` has.
+pub(crate) fn is_blank(b: u8) -> bool {
+    b == b' ' || (b >= 9 && b <= 13)
+}
+/// How many blanks a text starts with.
+fn blanks(d: &[u8]) -> usize
+    ensures inside { result ≤ length d.now }
+{
+    let mut i = 0;
+    // inv: .i ≤ length .d.now
+    // size: length .d - .i
+    'blanks: while i < d.len() && is_blank(d[i]) {
+        i += 1;
+    }
+    i
+}
+/// How many digits a text starts with.
+fn digits(d: &[u8]) -> usize
+    ensures inside { result ≤ length d.now }
+{
+    let mut i = 0;
+    // inv: .i ≤ length .d.now
+    // size: length .d - .i
+    'digits: while i < d.len() && is_digit(d[i]) {
+        i += 1;
+    }
+    i
+}
+
+// ---- Elements
+
+/// A byte that the name of an element can have.
+fn is_name(b: u8) -> bool {
+    is_word(b) || b == b'-' || b == b':' || b == b'.' || b >= 128
+}
+fn name_length(d: &[u8]) -> usize {
+    let mut i = 0;
+    // size: length .d - .i
+    'name: while i < d.len() && is_name(d[i]) {
+        i += 1;
+    }
+    i
+}
+/// What comes next in a text of elements. All numbers are positions in it.
+#[derive(Clone, Copy)]
+pub(crate) enum Next {
+    /// An opening tag: where its name starts and ends, and what is after the tag.
+    Start(usize, usize, usize),
+    /// A comment: what is after `<!--`, and after its first `>`.
+    Note(usize, usize),
+    /// A section of plain text: where it starts.
+    Section(usize),
+    /// A closing tag or an instruction: what is after it.
+    Other(usize),
+    End,
+}
+pub(crate) fn next_tag(d: &[u8], from: usize) -> Next {
+    // Whether a `>` may still follow. Without one, only a section is recognised.
+    let mut closes = true;
+    let mut i = from;
+    // size: length .d - .i
+    'bytes: while i < d.len() {
+        if d[i] == b'<' {
+            let start = i.saturating_add(1);
+            if starts_at(d, start, b"![CDATA[") {
+                return Next::Section(start.saturating_add(8));
+            }
+            let mark = at(d, start);
+            let other = mark == b'?' || mark == b'/';
+            let name = if other { start.saturating_add(1) } else { start };
+            let len = name_length(tail(d, name));
+            let note = len == 0 && starts_at(d, name, b"!--");
+            if closes && (len > 0 || note) {
+                let end = name.saturating_add(if note { 3 } else { len });
+                match find_from(d, end, b">") {
+                    Some(close) => {
+                        let after = close.saturating_add(1);
+                        return if other {
+                            Next::Other(after)
+                        } else if note {
+                            Next::Note(end, after)
+                        } else {
+                            Next::Start(name, end, after)
+                        };
+                    }
+                    None => closes = false,
+                }
+            }
+        }
+        i += 1;
+    }
+    Next::End
+}
+/// How an element ends.
+#[derive(Clone, Copy)]
+pub(crate) enum Close {
+    /// Where its contents end, what is after its closing tag, and whether there is a comment in it.
+    At(usize, usize, bool),
+    NoTag,
+    OpenSection,
+    OpenNote,
+}
+/// Finds the closing tag of an element whose contents start at `from`. Only looks at tags with the same name, so that
+/// damage inside the element doesn't matter.
+pub(crate) fn close_of(d: &[u8], from: usize, name: &[u8]) -> Close {
+    let mut open: usize = 1;
+    let mut noted = false;
+    // The first `>` after the last tag that was looked at, so that it isn't searched for twice.
+    let mut end = 0;
+    let mut i = from;
+    // size: length .d - .i
+    'bytes: while i < d.len() {
+        if d[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let start = i.saturating_add(1);
+        let mut next = start;
+        if starts_at(d, start, b"![CDATA[") {
+            match find_from(d, start.saturating_add(8), b"]]>") {
+                Some(e) => next = e.saturating_add(3),
+                None => return Close::OpenSection,
+            }
+        } else if starts_at(d, start, b"!--") {
+            match find_from(d, start.saturating_add(3), b"-->") {
+                Some(e) => next = e.saturating_add(3),
+                None => return Close::OpenNote,
+            }
+            noted = true;
+        } else {
+            let closing = at(d, start) == b'/';
+            let own = if closing { start.saturating_add(1) } else { start };
+            if starts_at(d, own, name) {
+                let after = own.saturating_add(name.len());
+                if end < after {
+                    match find_from(d, after, b">") {
+                        Some(e) => end = e,
+                        None => return Close::NoTag,
+                    }
+                }
+                if !is_name(at(d, after)) {
+                    next = end.saturating_add(1);
+                    if closing {
+                        if open <= 1 {
+                            return Close::At(i, next, noted);
+                        }
+                        open -= 1;
+                    } else if end <= after || at(d, end.saturating_sub(1)) != b'/' {
+                        open = open.saturating_add(1);
+                    }
+                }
+            }
+        }
+        i = if next > i { next } else { i + 1 };
+    }
+    Close::NoTag
+}
+pub(crate) fn strip_comments(d: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    // size: length .d - .from
+    'comments: while from < d.len() {
+        let Some(a) = find_from(d, from, b"<!--") else { break };
+        let start = a.saturating_add(4);
+        let Some(z) = find_from(d, start, b"-->") else { break };
+        // ExifTool leaves those of more than one line as they are.
+        let line = find_from(d, start, b"\n").unwrap_or(d.len());
+        let next = if line < z { line.saturating_add(1) } else { z.saturating_add(3) };
+        out.extend_from_slice(part(d, from, (if line < z { next } else { a }).saturating_sub(from)));
+        from = if next > from { next } else { from + 1 };
+    }
+    out.extend_from_slice(tail(d, from));
+    out
+}
+
+// ---- Attributes
+
+/// Where an attribute has its name and its value, and what is after it.
+#[derive(Clone, Copy)]
+pub(crate) struct Assignment {
+    pub name: (usize, usize),
+    pub value: (usize, usize),
+    pub next: usize,
+}
+/// The first `name="value"` from here on. Whatever else is between them is passed over.
+pub(crate) fn next_attribute(d: &[u8], from: usize) -> Option<Assignment> {
+    // The last word so far.
+    let (mut start, mut end) = (from, from);
+    let mut i = from;
+    // size: length .d - .i
+    'bytes: while i < d.len() {
+        let b = d[i];
+        let after = i.saturating_add(1);
+        if b == b'=' && end > start {
+            let mark = after.saturating_add(blanks(tail(d, after)));
+            let quote = at(d, mark);
+            if quote == b'"' || quote == b'\'' {
+                let value = mark.saturating_add(1);
+                let len = find_byte(tail(d, value), quote)?;
+                let next = value.saturating_add(len).saturating_add(1);
+                return Some(Assignment { name: (start, end.saturating_sub(start)), value: (value, len), next });
+            }
+        }
+        if !is_blank(b) {
+            if end != i {
+                start = i;
+            }
+            end = after;
+        }
+        i += 1;
+    }
+    None
+}
+/// The value of an attribute of the element itself that stands for its contents: a value or a resource, or else what it
+/// is about.
+pub(crate) fn resource_of(d: &[u8]) -> Option<&[u8]> {
+    let first: [&[u8]; 2] = [b"rdf:value=", b"rdf:resource="];
+    match quoted_after(d, &first) {
+        Some(v) => Some(v),
+        None => {
+            let second: [&[u8]; 1] = [b"rdf:about="];
+            quoted_after(d, &second)
+        }
+    }
+}
+/// What is between quotes after the first of these names that has them, on one line.
+fn quoted_after<'a>(d: &'a [u8], names: &[&[u8]]) -> Option<&'a [u8]> {
+    let mut i = 0;
+    // size: length .d - .i
+    'bytes: while i < d.len() {
+        if d[i] == b'r' && (i == 0 || !is_word(d[i - 1])) {
+            for &name in names {
+                if !starts_at(d, i, name) {
+                    continue;
+                }
+                let mark = i.saturating_add(name.len());
+                let quote = at(d, mark);
+                if quote != b'"' && quote != b'\'' {
+                    continue;
+                }
+                let rest = tail(d, mark.saturating_add(1));
+                let mut n = 0;
+                // size: length .rest - .n
+                'value: while n < rest.len() && rest[n] != b'\n' {
+                    if rest[n] == quote {
+                        return Some(part(rest, 0, n));
+                    }
+                    n += 1;
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+// ---- Characters
+
+/// The number of a character by the name between `&` and `;`.
+fn entity(name: &[u8]) -> Option<u32> {
+    match name {
+        b"quot" => Some(34),
+        b"amp" => Some(38),
+        b"apos" => Some(39),
+        b"lt" => Some(60),
+        b"gt" => Some(62),
+        [b'#', b'x', hex @ ..] => {
+            let mut n: u32 = 0;
+            for &b in hex {
+                let digit = hex_value(b)?;
+                if n > 0x0fff_ffff {
+                    return None;
+                }
+                n = (n << 4) | (digit & 15) as u32;
+            }
+            if hex.is_empty() { None } else { Some(n) }
+        }
+        [b'#', decimal @ ..] => {
+            let n = base::numbers::read_unsigned(decimal)?;
+            if n <= 0xffff_ffff { Some(n as u32) } else { None }
+        }
+        _ => None,
+    }
+}
+pub(crate) fn unescape(t: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(t.len());
+    let mut i = 0;
+    // size: length .t - .i
+    'bytes: while i < t.len() {
+        if t[i] == b'&' {
+            let start = i.saturating_add(1);
+            if let Some(n) = find_byte(part(t, start, 32), b';') {
+                if let Some(c) = entity(part(t, start, n)) {
+                    base::utf8::push(&mut out, c);
+                    let next = start.saturating_add(n).saturating_add(1);
+                    i = if next > i { next } else { i + 1 };
+                    continue;
+                }
+            }
+        }
+        out.push(t[i]);
+        i += 1;
+    }
+    out
+}
+/// Also takes sections of plain text as they are.
+pub(crate) fn unescape_all(t: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    // size: length .t - .from
+    'sections: while from < t.len() {
+        let Some(a) = find_from(t, from, b"<![CDATA[") else { break };
+        let Some(z) = find_from(t, a, b"]]>") else { break };
+        out.extend_from_slice(&unescape(part(t, from, a.saturating_sub(from))));
+        let start = a.saturating_add(9);
+        out.extend_from_slice(part(t, start, z.saturating_sub(start)));
+        let next = z.saturating_add(3);
+        from = if next > from { next } else { from + 1 };
+    }
+    out.extend_from_slice(&unescape(tail(t, from)));
+    out
+}
+
+// ---- Values
+
+/// A fraction such as 1/200.
+pub(crate) enum Fraction {
+    Other,
+    Value(V),
+    Word(&'static [u8]),
+}
+pub(crate) fn fraction(t: &[u8]) -> Fraction {
+    let d = match t {
+        [b'+', rest @ ..] => rest,
+        _ => t,
+    };
+    let (above, Some(below)) = base::bytes::cut(base::bytes::without_end(d, b"\n"), b'/') else { return Fraction::Other };
+    if !is_whole(above) || !is_whole(below) {
+        return Fraction::Other;
+    }
+    let (a, b) = (read_number(above).0.float(), read_number(below).0.float());
+    if b != 0.0 {
+        Fraction::Value(V::Num(a / b))
+    } else if a != 0.0 {
+        Fraction::Word(b"inf")
+    } else {
+        Fraction::Word(b"undef")
+    }
+}
+fn is_whole(d: &[u8]) -> bool {
+    match d {
+        [b'-', rest @ ..] => all_digits(rest),
+        _ => all_digits(d),
+    }
+}
+/// Whether a text starts like this, where a 0 stands for any digit.
+fn looks_like(d: &[u8], shape: &[u8]) -> bool {
+    if d.len() < shape.len() {
+        return false;
+    }
+    let mut i = 0;
+    // size: length .shape - .i
+    'bytes: while i < shape.len() && i < d.len() {
+        let fits = if shape[i] == b'0' { is_digit(d[i]) } else { d[i] == shape[i] };
+        if !fits {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+/// 2026-08-11T19:45:37 → 2026:08:11 19:45:37. `unsure` is for a value that need not be a date.
+pub(crate) fn xmp_date(t: &[u8], unsure: bool) -> Vec<u8> {
+    let mark = at(t, 10);
+    if looks_like(t, b"0000-00-00") && (mark == b'T' || mark == b' ') && looks_like(tail(t, 11), b"00:00") {
+        let mut end: usize = 16;
+        if looks_like(tail(t, 16), b":00") {
+            end = 19;
+        }
+        // The time zone, or nothing. Anything after it makes this no date.
+        let rest = tail(t, end);
+        let zone = tail(rest, blanks(rest));
+        let mut n = 0;
+        // size: length .zone - .n
+        'zone: while n < zone.len() && !is_blank(zone[n]) {
+            n += 1;
+        }
+        let left = tail(zone, n);
+        if left.is_empty() || left == b"\n" {
+            let day = [part(t, 0, 4), b":", part(t, 5, 2), b":", part(t, 8, 2), b" "];
+            let time = [part(t, 11, end - 11), part(zone, 0, n)];
+            return cat(&[&cat(&day), &cat(&time)]);
+        }
+    }
+    let mut out = copy(t);
+    if !unsure && looks_like(t, b"0000") {
+        out.clear();
+        for &b in t {
+            out.push(if b == b'-' { b':' } else { b });
+        }
+    }
+    out
+}
+/// EN_us → en-US
+pub(crate) fn standard_language(t: &[u8]) -> Vec<u8> {
+    let mut all = lower(t);
+    let mut n = 0;
+    // size: length .t - .n
+    'letters: while n < t.len() && is_letter(t[n]) {
+        n += 1;
+    }
+    let first = at(t, 0).to_ascii_lowercase();
+    let known = n == 2 || n == 3 || (n == 1 && (first == b'x' || first == b'i'));
+    let country = tail(t, n);
+    if known && at(country, 0) == b'-' && is_letter(at(country, 1)) && is_letter(at(country, 2)) && !is_word(at(country, 3)) {
+        let (line, _) = base::bytes::cut(tail(country, 3), b'\n');
+        all = cat(&[&lower(part(t, 0, n)), &upper(part(country, 0, 3)), &lower(line)]);
+    }
+    let mut out = Vec::with_capacity(all.len());
+    for &b in &all {
+        out.push(if b == b'_' { b'-' } else { b });
+    }
+    out
+}
+
+// ---- Names
+
+/// ExifTool's shorter names for some namespace prefixes.
+pub(crate) fn short(space: &[u8]) -> &[u8] {
+    match space {
+        b"Iptc4xmpCore" => b"iptcCore",
+        b"Iptc4xmpExt" => b"iptcExt",
+        b"photomechanic" => b"photomech",
+        b"MicrosoftPhoto" => b"microsoft",
+        b"prismusagerights" => b"pur",
+        b"GettyImagesGIFT" => b"getty",
+        b"hdr_metadata" => b"hdr",
+        _ => space,
+    }
+}
+pub(crate) fn long(space: &[u8]) -> &[u8] {
+    match space {
+        b"iptcCore" => b"Iptc4xmpCore",
+        b"iptcExt" => b"Iptc4xmpExt",
+        b"photomech" => b"photomechanic",
+        b"microsoft" => b"MicrosoftPhoto",
+        b"getty" => b"GettyImagesGIFT",
+        _ => space,
+    }
+}
+/// Namespaces whose elements only hold others, and add nothing to the name of a tag.
+pub(crate) fn is_frame(space: &[u8]) -> bool {
+    match space {
+        b"x" | b"rdf" | b"xmlns" | b"xml" | b"svg" | b"office" => true,
+        _ => false,
+    }
+}
+/// The same for elements that ExifTool writes itself.
+pub(crate) fn is_own(name: &[u8]) -> bool {
+    match name {
+        b"et:desc" | b"et:prt" | b"et:val" | b"et:id" | b"et:tagid" | b"et:toolkit" | b"et:table" | b"et:index" => true,
+        _ => false,
+    }
+}
+pub(crate) fn has_lower(d: &[u8]) -> bool {
+    for &b in d {
+        if is_lower(b) {
+            return true;
+        }
+    }
+    false
+}
+/// CREATE_DATE → createDate
+pub(crate) fn camel(name: &[u8]) -> Vec<u8> {
+    let low = lower(name);
+    let mut out = Vec::with_capacity(low.len());
+    let mut up = false;
+    let mut i = 0;
+    // size: length .low - .i
+    'bytes: while i < low.len() {
+        let b = low[i];
+        i += 1;
+        if b == b'_' && is_lower(at(&low, i)) {
+            up = true;
+            continue;
+        }
+        out.push(if up { b.to_ascii_uppercase() } else { b });
+        up = false;
+    }
+    out
+}
+/// Leaves only what the name of a tag may have, with a capital first.
+pub(crate) fn tag_name(id: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(id.len());
+    for &b in id {
+        if is_letter(b) || is_digit(b) || b == b'-' || b == b'_' {
+            out.push(b);
+        }
+    }
+    let out = crate::tags::capitalised(&out);
+    if out.len() < 2 || !is_letter(at(&out, 0)) { cat(&[b"Tag", &out]) } else { out }
+}
+/// Whether a prefix can be part of a name in XML.
+pub(crate) fn is_prefix(d: &[u8]) -> bool {
+    if is_digit(at(d, 0)) || at(d, 0) == b'-' || at(d, 0) == b'.' {
+        return false;
+    }
+    for &b in d {
+        if !(is_word(b) || b == b'-' || b == b'.' || b >= 128) {
+            return false;
+        }
+    }
+    true
+}
+/// Where a namespace has its version, such as the "/1.0" at the end or before a slash: the start and the end.
+pub(crate) fn version_of(uri: &[u8]) -> Option<(usize, usize)> {
+    let mut i = 0;
+    // size: length .uri - .i
+    'bytes: while i < uri.len() {
+        if uri[i] == b'/' {
+            let first = tail(uri, i.saturating_add(1));
+            let n = digits(first);
+            let second = tail(first, n.saturating_add(1));
+            let m = digits(second);
+            if n > 0 && m > 0 && at(first, n) == b'.' && (m == second.len() || at(second, m) == b'/') {
+                return Some((i, i.saturating_add(n).saturating_add(m).saturating_add(2)));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+/// Whether an element of a drawing is one that says something about it.
+pub(crate) fn describes(name: &[u8]) -> bool {
+    let kinds: [&[u8]; 3] = [b"metadata", b"desc", b"title"];
+    for &kind in &kinds {
+        if name.ends_with(kind) {
+            let before = base::bytes::without_end(name, kind);
+            if before.is_empty() || !is_word(at(before, before.len() - 1)) {
+                return true;
+            }
+        }
+    }
+    false
+}

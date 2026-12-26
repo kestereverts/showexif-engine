@@ -1,0 +1,288 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! GoPro's own format of records: four letters, a type, the size and the number of values, and the values.
+
+use crate::numbers::format;
+use crate::{Dir, Et, Lookup};
+use base::bytes::{cat, exact, is_space, is_word, part};
+use base::floats::F;
+use base::numbers::count_text;
+use store::names::{field, table};
+use store::{Conv, Field, V};
+
+/// What a letter for a type means, with the size of one value. None for a letter that isn't known.
+fn known_type(code: u8) -> Option<(&'static [u8], usize)> {
+    let name: &[u8] = match code {
+        b'b' => b"int8s",
+        b'B' => b"int8u",
+        b'c' => b"string",
+        b's' => b"int16s",
+        b'S' => b"int16u",
+        b'l' => b"int32s",
+        b'L' => b"int32u",
+        b'f' => b"float",
+        b'd' => b"double",
+        b'j' => b"int64s",
+        b'J' => b"int64u",
+        b'q' => b"fixed32s",
+        b'Q' => b"fixed64s",
+        b'F' => return Some((b"undef", 4)),
+        b'G' | b'U' => return Some((b"undef", 16)),
+        b'?' => return Some((b"undef", 1)),
+        _ => return None,
+    };
+    Some((name, format(name).size()))
+}
+fn is_id(id: &[u8]) -> bool {
+    for &b in id {
+        if !is_word(b) && b != b'-' && b != b' ' {
+            return false;
+        }
+    }
+    true
+}
+/// The numbers that values are divided by.
+#[derive(Drop)]
+struct Scale {
+    by: Vec<F>,
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_gopro(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        let outer = self.set_group0.is_none();
+        if outer {
+            self.set_group0 = Some(self.s.keep(b"APP6"));
+        }
+        // Records that say how to read those after them.
+        let mut kinds: Vec<u8> = Vec::new();
+        let mut scale = Scale { by: Vec::new() };
+        let mut units = V::Undef;
+        let mut at: usize = 0;
+        // size: length .d - .at
+        'records: while at < d.len() && d.len() - at >= 8 {
+            let head = part(d, at, 8);
+            let id = part(head, 0, 4);
+            if !is_id(id) {
+                if id != b"\0\0\0\0" {
+                    self.warn(b"Unrecognized GoPro record", depth);
+                }
+                break;
+            }
+            let (code, len) = (base::bytes::at(head, 4), base::bytes::at(head, 5) as usize);
+            let count = base::bytes::be16(head, 6).unwrap_or(0);
+            at = at.saturating_add(8);
+            let Some(b) = exact(d, at, len.saturating_mul(count)) else {
+                self.warn(b"Truncated GoPro record", depth);
+                break;
+            };
+            let is_last = d.len().saturating_sub(at).saturating_sub(b.len()) <= 3;
+            // Records are filled up to a multiple of four bytes.
+            at = at.saturating_add(b.len()).saturating_add(3 - (b.len().wrapping_add(3) & 3));
+            if b.is_empty() {
+                continue;
+            }
+            let i = self.gopro_info(t, id, code, b, depth);
+            // Some hold a list of numbers that are tags.
+            let is_list = self.s.has(i, field::SubDirectory) && self.s.has(i, field::RawConv);
+            if self.s.has(i, field::SubDirectory) && !is_list {
+                if !self.s.has(i, field::Pruned) {
+                    let mut sub = Dir::new(b);
+                    sub.relative = true;
+                    sub.data_pos = dir.data_pos;
+                    sub.base = dir.base;
+                    self.handle_info(i, sub, t, depth);
+                }
+                continue;
+            }
+            let mut v = self.gopro_value(b, code, len, &kinds);
+            if id == b"UNIT" || id == b"SIUN" {
+                units = v;
+            }
+            if id == b"TYPE" {
+                kinds = self.s.text_of(v);
+            } else if id == b"SCAL" {
+                scale.by.clear();
+                'numbers: for &n in &self.words(v) {
+                    scale.by.push(self.s.num(n));
+                }
+            } else if is_last {
+                // The last record has the measurements, to which the others apply.
+                v = self.scaled(v, &scale);
+            }
+            if is_list {
+                if let Some(own) = self.s.sub_table(i) {
+                    if self.is_first_list(dir, i, depth) {
+                        self.numbered_values(own, v, depth);
+                    }
+                }
+            } else if v.is_def() {
+                if let Some(n) = self.found_tag(i, v, depth) {
+                    if let Some(tag) = self.tag(n) {
+                        self.set_tag(n, crate::Found { units, ..tag });
+                    }
+                }
+            }
+        }
+        if outer {
+            self.set_group0 = None;
+        }
+        true
+    }
+    /// ExifTool thinks that all these lists are at the same place in the file, so it only reads one.
+    fn is_first_list(&mut self, dir: &Dir<'_>, i: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let name = self.s.info(i).name;
+        let address = dir.data_pos.wrapping_add(dir.base).wrapping_add(self.base);
+        if let Some(previous) = self.processed_at(address) {
+            let t = cat(&[self.s.bytes(name), b" pointer references previous ", self.s.bytes(previous), b" directory"]);
+            self.warn(&t, depth - 1);
+            return false;
+        }
+        self.remember(address, name);
+        true
+    }
+    /// Numbers of which each is a tag, by its place. After the last tag it starts again, for a part of the document.
+    fn numbered_values(&mut self, t: u32, v: V, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut texts = Vec::new();
+        match v {
+            V::Arr(a) => texts = self.s.copy_list(a),
+            _ => texts.push(v),
+        }
+        let outer = self.doc_num;
+        let name = match outer {
+            Some(d) => self.s.copy(d),
+            None => Vec::new(),
+        };
+        let mut part: usize = 0;
+        for &text in &texts {
+            let mut i: usize = 0;
+            'values: for &w in &self.words(text) {
+                self.handle(t, &count_text(i), w, depth);
+                i = i.saturating_add(1);
+                if self.is_in_table(t, &count_text(i)) {
+                    continue;
+                }
+                i = 0;
+                part = part.saturating_add(1);
+                self.doc_num = Some(self.s.keep(&cat(&[&name, b"-", &count_text(part)])));
+            }
+            if i > 0 {
+                part = part.saturating_add(1);
+                self.doc_num = Some(self.s.keep(&cat(&[&name, b"-", &count_text(part)])));
+            }
+        }
+        self.doc_num = outer;
+    }
+    fn gopro_info(&mut self, t: u32, id: &[u8], code: u8, b: &[u8], depth: usize) -> u32 {
+        if depth > 0 {
+            if let Lookup::Definition(i) = self.tag_info(t, id, Some(part(b, 0, 1024)), b"undef", b.len(), depth - 1) {
+                return i;
+            }
+        }
+        let mut name = Vec::new();
+        for &b in id {
+            if b == b' ' { name.extend_from_slice(b"x20") } else { name.push(b) }
+        }
+        let description = self.s.keep(&cat(&[b"GoPro ", &name]));
+        let mut fields = Vec::new();
+        fields.push((field::Description, Field::S(description)));
+        fields.push((field::Unknown, Field::I(1)));
+        fields.push((field::PrintConv, Field::C(Conv::None)));
+        if code == 0 {
+            fields.push((field::SubDirectory, Field::Flag));
+            fields.push((field::TagTable, Field::I(table::GoPro_GPMF as i64)));
+        }
+        self.new_tag(t, id, &cat(&[b"GoPro_", &name]), &fields)
+    }
+    /// The value of a record, in items of `len` bytes. `kinds` has the types in an item, for one that has several.
+    fn gopro_value(&mut self, b: &[u8], code: u8, len: usize, kinds: &[u8]) -> V {
+        let count = if len == 0 { 0 } else { b.len() / len };
+        let (name, _) = known_type(code).unwrap_or((b"undef", 1));
+        if code == b'?' && !kinds.is_empty() {
+            let mut rows = Vec::new();
+            'rows: for i in 0..count {
+                let row = self.gopro_row(part(b, i.saturating_mul(len), len), kinds);
+                if !row.is_empty() {
+                    let t = self.join(&row, b" ");
+                    rows.push(self.s.text(&t));
+                }
+            }
+            return match rows.first() {
+                None => V::Undef,
+                Some(&first) => if rows.len() == 1 { first } else { self.s.arr(rows) },
+            };
+        }
+        let whole = name == b"undef";
+        if (!whole && name != b"string") || count <= 1 || len <= 1 {
+            return self.read_value(b, 0, name, None, b.len());
+        }
+        let mut items = Vec::new();
+        'items: for i in 0..count {
+            let item = part(b, i.saturating_mul(len), len);
+            items.push(self.s.text(if whole { item } else { without_padding(item) }));
+        }
+        self.s.arr(items)
+    }
+    fn gopro_row(&mut self, b: &[u8], kinds: &[u8]) -> Vec<V> {
+        let mut row = Vec::new();
+        let mut at: usize = 0;
+        for &k in kinds {
+            let Some((name, len)) = known_type(k) else { break };
+            let Some(item) = exact(b, at, len) else { break };
+            row.push(self.read_value(item, 0, name, None, len));
+            at = at.saturating_add(len);
+        }
+        row
+    }
+    fn scaled(&mut self, v: V, scale: &Scale) -> V {
+        if scale.by.is_empty() {
+            return v;
+        }
+        let V::Arr(a) = v else { return self.scaled_words(v, scale).unwrap_or(v) };
+        let mut out = Vec::new();
+        for &item in &self.s.copy_list(a) {
+            let Some(new) = self.scaled_words(item, scale) else { return v };
+            out.push(new);
+        }
+        self.s.arr(out)
+    }
+    /// None if it would divide by zero, which ends ExifTool.
+    fn scaled_words(&mut self, v: V, scale: &Scale) -> Option<V> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        for &w in &self.words(v) {
+            let by: F = match scale.by.get(i) {
+                Some(&n) => n,
+                None => 1.0,
+            };
+            if by == 0.0 {
+                return None;
+            }
+            out.push(V::Num(self.s.num(w) / by));
+            // The numbers apply to each group of values in turn.
+            i = if i.saturating_add(1) >= scale.by.len() { 0 } else { i.saturating_add(1) };
+        }
+        let t = self.join(&out, b" ");
+        Some(self.s.text(&t))
+    }
+}
+/// Without the zeros and the spaces that a text of a fixed size ends with.
+fn without_padding(d: &[u8]) -> &[u8] {
+    let mut n = d.len();
+    // size: .n
+    'ends: while n > 0 && (base::bytes::at(d, n - 1) == 0 || is_space(base::bytes::at(d, n - 1))) {
+        n -= 1;
+    }
+    part(d, 0, n)
+}

@@ -1,0 +1,784 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! PNG: a list of chunks, each with its length, kind and checksum.
+
+use crate::about::{self, About};
+use crate::fail::{Read, damaged, fail, no_picture, or_damaged, unknown};
+use crate::heif::SCREENS;
+use crate::{exif, png_colours, xmp};
+use base::bytes::{at, be32, copy, find_byte, part, tail, u16_at, u32_at};
+use base::checksum::{all_blocks, crc, stored};
+use base::inflate;
+use base::write::{add, add8, add16, add32, add_size};
+
+/// The most room that a colour profile may take.
+const MOST: usize = 32 << 20;
+/// The most bytes that the rows of all pictures together may have: enough for 16384 pixels in both directions. Without a
+/// limit, a small file could keep this busy for minutes. Those with a palette take more time, and have one byte for a pixel.
+const MOST_PIXELS: usize = 1 << 30;
+const MOST_NUMBERS: usize = (1 << 28) + (1 << 20);
+
+/// What a copy is made from.
+#[derive(Drop)]
+pub struct Png {
+    /// The variant for iPhones, which has a chunk with settings before all others: 0 for a usual file, or which of four
+    /// kinds of settings.
+    pub iphone: u8,
+    pub width: u32,
+    pub height: u32,
+    /// How many bits each number has.
+    pub depth: u8,
+    /// Which colours each pixel has, by the numbers of PNG.
+    pub colour: u8,
+    pub interlaced: u8,
+    /// What else decides how the pixels look, each at most once and in the order of `Look`.
+    pub looks: Vec<Look>,
+    /// The colours that pixels are numbers of, and how solid the first of those are. A colour that no pixel uses is black.
+    pub palette: Vec<u8>,
+    pub solid: Vec<u8>,
+    /// The one colour that is see-through, in a picture without a palette.
+    pub key: Vec<u16>,
+    /// How many times an animation plays. None for a still picture.
+    pub plays: Option<u32>,
+    /// Whether the picture that programs without animations show is the first frame, and when.
+    pub first: Option<Frame>,
+    /// The picture, as zlib data without its checksum, and that.
+    pub pixels: Vec<u8>,
+    pub sum: u32,
+    pub frames: Vec<Moving>,
+}
+#[derive(Drop)]
+pub enum Look {
+    /// What matters most for colours that can't be shown.
+    Intent(u8),
+    Gamma(u32),
+    /// White and three colours, each as two numbers.
+    Primaries(Vec<u32>),
+    /// Registered numbers for the colours, the light and the matrix, and whether all values are used.
+    Registered(u8, u8, u8, u8),
+    /// The brightest pixel and frame, in candelas per square metre.
+    Light(u16, u16),
+    /// The screen that it was made on: which of `SCREENS`, and its brightest light in candelas per square metre and its darkest in
+    /// parts of 10,000 of that.
+    Display(u8, u16, u16),
+    /// How many bits of each number are used.
+    Bits(Vec<u8>),
+    /// Pixels in each direction, and whether that is for a metre.
+    Density(u32, u32, u8),
+    Profile(profile::Profile),
+}
+/// Where and how long a frame of an animation is shown, and what happens to it then.
+#[derive(Clone, Copy)]
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub x: u32,
+    pub y: u32,
+    /// A fraction of a second, of whole thousandths at the least.
+    pub delay: u16,
+    pub per: u16,
+    pub after: u8,
+    pub blend: u8,
+}
+#[derive(Drop)]
+pub struct Moving {
+    pub frame: Frame,
+    pub pixels: Vec<u8>,
+    pub sum: u32,
+}
+
+// ---------------------------------------------------------------- whether it is sound
+
+/// The largest number of pixels in a row.
+const LARGE: u32 = 1_000_000;
+
+fn is_frame(it: Frame) -> bool
+    ensures { result ≡ true → specs.png.IsFrame it }
+{
+    it.width <= LARGE && it.height <= LARGE && it.x <= LARGE && it.y <= LARGE && it.after <= 2 && it.blend <= 1 && it.delay <= 8191 && it.per <= 1000
+}
+fn are_up_to(most: u32, list: &[u32]) -> bool
+    ensures { result ≡ true → specs.AreUpTo most list.now }
+{
+    // inv: specs.AreUpTo .most .n-iterator → specs.AreUpTo .most .list.now
+    for &n in list {
+        if n > most {
+            return false;
+        }
+    }
+    true
+}
+fn are_bits(list: &[u8]) -> bool
+    ensures { result ≡ true → specs.AreUpTo 16 list.now }
+{
+    // inv: specs.AreUpTo 16 .n-iterator → specs.AreUpTo 16 .list.now
+    for &n in list {
+        if n > 16 {
+            return false;
+        }
+    }
+    true
+}
+fn is_look(it: &Look) -> bool
+    ensures { result ≡ true → specs.png.IsLook it.now }
+{
+    match it {
+        Look::Intent(n) => *n <= 3,
+        Look::Gamma(n) => *n <= LARGE,
+        Look::Primaries(list) => list.len() == 8 && are_up_to(200_000, list),
+        Look::Registered(colours, light, matrix, full) => *colours <= 22 && *light <= 18 && *matrix <= 17 && *full <= 1,
+        Look::Light(a, b) => *a <= 10_000 && *b <= 10_000,
+        Look::Display(n, a, b) => *n <= 2 && *a <= 10_000 && *b <= 50_000,
+        Look::Bits(list) => list.len() <= 4 && are_bits(list),
+        Look::Density(x, y, unit) => *x <= LARGE && *y <= LARGE && *unit <= 1,
+        Look::Profile(it) => profile::is_sound(it),
+    }
+}
+fn number(it: &Look) -> u8
+    ensures { (result ≡ specs.png.number it.now) × (result ≤ 8) }
+{
+    match it {
+        Look::Intent(_) => 0,
+        Look::Gamma(_) => 1,
+        Look::Primaries(_) => 2,
+        Look::Registered(_, _, _, _) => 3,
+        Look::Light(_, _) => 4,
+        Look::Display(_, _, _) => 5,
+        Look::Bits(_) => 6,
+        Look::Density(_, _, _) => 7,
+        Look::Profile(_) => 8,
+    }
+}
+/// Whether all are sound, and each comes after the one before it.
+fn are_looks(list: &[Look]) -> bool
+    ensures { result ≡ true → specs.png.AreLooks 0 list.now }
+{
+    let mut least: u8 = 0;
+    // inv: specs.png.AreLooks .least .it-iterator → specs.png.AreLooks 0 .list.now
+    for it in list {
+        let n = number(it);
+        if n < least || !is_look(it) {
+            return false;
+        }
+        least = n + 1;
+    }
+    true
+}
+fn are_frames(width: u32, height: u32, list: &[Moving]) -> bool
+    ensures { result ≡ true → specs.png.AreFrames width height list.now }
+{
+    // inv: specs.png.AreFrames .width .height .it-iterator → specs.png.AreFrames .width .height .list.now
+    for it in list {
+        let f = it.frame;
+        if !is_frame(f) || f.x + f.width > width || f.y + f.height > height {
+            return false;
+        }
+    }
+    true
+}
+fn are_values(most: u16, list: &[u16]) -> bool
+    ensures { result ≡ true → specs.AreUpTo most list.now }
+{
+    // inv: specs.AreUpTo .most .n-iterator → specs.AreUpTo .most .list.now
+    for &n in list {
+        if n > most {
+            return false;
+        }
+    }
+    true
+}
+fn is_palette(it: &Png) -> bool
+    ensures { result ≡ true → specs.png.IsPalette it.now }
+{
+    let depth = match it.depth {
+        1 => 2usize,
+        2 => 4,
+        4 => 16,
+        8 => 256,
+        16 => 65536,
+        _ => return false,
+    };
+    if it.colour == 3 {
+        return it.depth <= 8
+            && it.palette.len() % 3 == 0
+            && it.palette.len() <= 3 * depth
+            && it.solid.len() <= it.palette.len() / 3
+            && it.key.is_empty();
+    }
+    it.palette.is_empty() && it.solid.is_empty() && it.key.len() <= 3 && are_values((depth - 1) as u16, &it.key)
+}
+fn are_plays(it: Option<u32>) -> bool
+    ensures { result ≡ true → specs.png.ArePlays it }
+{
+    match it {
+        Some(n) => n <= 65535,
+        None => true,
+    }
+}
+fn is_sound(it: &Png) -> bool
+    ensures { result ≡ true → specs.png.IsSound it.now }
+{
+    let start = match it.first {
+        Some(frame) => is_frame(frame),
+        None => true,
+    };
+    it.iphone <= 4
+        && it.width <= LARGE
+        && it.height <= LARGE
+        && (it.depth == 1 || it.depth == 2 || it.depth == 4 || it.depth == 8 || it.depth == 16)
+        && it.colour <= 6
+        && it.interlaced <= 1
+        && are_looks(&it.looks)
+        && is_palette(it)
+        && are_plays(it.plays)
+        && start
+        && it.frames.len() < 1_000_000
+        && are_frames(it.width, it.height, &it.frames)
+}
+
+// ---------------------------------------------------------------- writing
+
+fn chunk(out: &mut Vec<u8>, kind: &[u8], body: &[u8])
+    ensures { out.new ≡ out.old ++ specs.png.chunk kind.now body.now }
+{
+    let mut named: Vec<u8> = Vec::new();
+    add(&mut named, kind);
+    add(&mut named, body);
+    add_size(out, body.len());
+    add(out, &named);
+    add32(out, crc(&named));
+}
+fn numbers16(out: &mut Vec<u8>, list: &[u16])
+    ensures { out.new ≡ out.old ++ specs.numbers16 list.now }
+{
+    // inv: .out.old ++ specs.numbers16 .n-iterator ≡ .args.out.old ++ specs.numbers16 .list.now
+    for &n in list {
+        add16(out, n);
+    }
+}
+fn numbers32(out: &mut Vec<u8>, list: &[u32])
+    ensures { out.new ≡ out.old ++ specs.numbers32 list.now }
+{
+    // inv: .out.old ++ specs.numbers32 .n-iterator ≡ .args.out.old ++ specs.numbers32 .list.now
+    for &n in list {
+        add32(out, n);
+    }
+}
+/// The colours of a screen: red, green, blue and white. The list has green and blue first.
+fn screen(out: &mut Vec<u8>, n: u8)
+    ensures { out.new ≡ out.old ++ specs.png.screen n }
+{
+    let from = 16 * n as usize;
+    add(out, part(&SCREENS, from + 8, 4));
+    add(out, part(&SCREENS, from, 8));
+    add(out, part(&SCREENS, from + 12, 4));
+}
+fn look(out: &mut Vec<u8>, iphone: bool, it: &Look)
+    requires { specs.png.IsLook it.now }
+    ensures { out.new ≡ out.old ++ specs.png.look iphone it.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    let kind = match it {
+        Look::Intent(n) => {
+            add8(&mut v, *n);
+            b"sRGB"
+        }
+        Look::Gamma(n) => {
+            add32(&mut v, *n);
+            b"gAMA"
+        }
+        Look::Primaries(list) => {
+            numbers32(&mut v, list);
+            b"cHRM"
+        }
+        Look::Registered(colours, light, matrix, full) => {
+            add(&mut v, &[*colours, *light, *matrix, *full]);
+            b"cICP"
+        }
+        Look::Light(a, b) => {
+            add32(&mut v, *a as u32 * 10_000);
+            add32(&mut v, *b as u32 * 10_000);
+            b"cLLI"
+        }
+        Look::Display(n, a, b) => {
+            screen(&mut v, *n);
+            add32(&mut v, *a as u32 * 10_000);
+            add32(&mut v, *b as u32);
+            b"mDCV"
+        }
+        Look::Bits(list) => {
+            add(&mut v, list);
+            b"sBIT"
+        }
+        Look::Density(x, y, unit) => {
+            add32(&mut v, *x);
+            add32(&mut v, *y);
+            add8(&mut v, *unit);
+            b"pHYs"
+        }
+        Look::Profile(it) => {
+            add(&mut v, b"ICC\0\0");
+            let it = profile::write(it);
+            add(&mut v, &if iphone { all_blocks(&it) } else { stored(&it) });
+            b"iCCP"
+        }
+    };
+    chunk(out, kind, &v);
+}
+fn looks(out: &mut Vec<u8>, iphone: bool, list: &[Look])
+    requires { (least : ℕ) × specs.png.AreLooks least list.now }
+    ensures { out.new ≡ out.old ++ specs.png.looks iphone list.now }
+{
+    // inv: (.out.old ++ specs.png.looks .iphone .it-iterator ≡ .args.out.old ++ specs.png.looks .iphone .list.now)
+    //      × ((least : ℕ) × specs.png.AreLooks least .it-iterator)
+    for it in list {
+        look(out, iphone, it);
+    }
+}
+/// `n` is the number of the chunk among all that are about frames.
+fn control(out: &mut Vec<u8>, n: u32, it: Frame)
+    ensures { out.new ≡ out.old ++ specs.png.control n it }
+{
+    let mut v: Vec<u8> = Vec::new();
+    add32(&mut v, n);
+    add32(&mut v, it.width);
+    add32(&mut v, it.height);
+    add32(&mut v, it.x);
+    add32(&mut v, it.y);
+    add16(&mut v, it.delay);
+    add16(&mut v, it.per);
+    add8(&mut v, it.after);
+    add8(&mut v, it.blend);
+    chunk(out, b"fcTL", &v);
+}
+fn frames(out: &mut Vec<u8>, list: &[Moving], from: u32)
+    requires { (from ≤ 1) × (length list.now < 1000000) }
+    ensures { out.new ≡ out.old ++ specs.png.frames list.now from }
+{
+    let mut n = from;
+    // inv: (.out.old ++ specs.png.frames .it-iterator .n ≡ .args.out.old ++ specs.png.frames .list.now .from)
+    //      × (.n + 2 * length .it-iterator ≤ 2000001)
+    for it in list {
+        control(out, n, it.frame);
+        let mut v: Vec<u8> = Vec::new();
+        add32(&mut v, n + 1);
+        add(&mut v, &it.pixels);
+        add32(&mut v, it.sum);
+        chunk(out, b"fdAT", &v);
+        n += 2;
+    }
+}
+fn head(it: &Png) -> Vec<u8>
+    ensures { result ≡ specs.png.head it.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    add(&mut out, b"\x89PNG\r\n\x1a\n");
+    if it.iphone != 0 {
+        chunk(&mut out, b"CgBI", &[if it.iphone <= 2 { 0x50 } else { 0x30 }, 0, 0x20, if it.iphone % 2 == 1 { 2 } else { 6 }]);
+    }
+    let mut v: Vec<u8> = Vec::new();
+    add32(&mut v, it.width);
+    add32(&mut v, it.height);
+    add(&mut v, &[it.depth, it.colour, 0, 0, it.interlaced]);
+    chunk(&mut out, b"IHDR", &v);
+    out
+}
+/// Appends a chunk with these two pieces, unless there is nothing in the second one.
+fn some(out: &mut Vec<u8>, kind: &[u8], start: &[u8], body: &[u8])
+    ensures { out.new ≡ out.old ++ specs.png.some kind.now start.now body.now }
+{
+    if body.is_empty() {
+        return;
+    }
+    let mut v: Vec<u8> = Vec::new();
+    add(&mut v, start);
+    add(&mut v, body);
+    chunk(out, kind, &v);
+}
+/// How many times an animation plays, and how many frames it has.
+fn plays(out: &mut Vec<u8>, plays: Option<u32>, count: usize)
+    ensures { out.new ≡ out.old ++ specs.png.plays plays count }
+{
+    let Some(n) = plays else { return };
+    let mut v: Vec<u8> = Vec::new();
+    add_size(&mut v, count);
+    add32(&mut v, n);
+    chunk(out, b"acTL", &v);
+}
+/// Appends the time of the first picture, if it is a frame. Returns how many frames that are.
+fn first(out: &mut Vec<u8>, it: Option<Frame>) -> u32
+    ensures value { out.new ≡ out.old ++ specs.png.first it }
+    ensures count { (result ≡ specs.png.firsts it) × (result ≤ 1) }
+{
+    let Some(it) = it else { return 0 };
+    control(out, 0, it);
+    1
+}
+/// The colours of the palette, or the one that is see-through.
+fn palette(out: &mut Vec<u8>, it: &Png)
+    ensures { out.new ≡ out.old ++ specs.png.palette it.now }
+{
+    some(out, b"PLTE", b"", &it.palette);
+    some(out, b"tRNS", b"", &it.solid);
+    let mut v: Vec<u8> = Vec::new();
+    numbers16(&mut v, &it.key);
+    some(out, b"tRNS", b"", &v);
+}
+fn write(it: &Png, about: &About) -> Vec<u8>
+    requires { specs.png.IsSound it.now }
+    ensures { result ≡ specs.png.write it.now about.now }
+{
+    let mut out = head(it);
+    some(&mut out, b"eXIf", b"", &exif::new(about));
+    some(&mut out, b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0", &xmp::statement(about));
+    looks(&mut out, it.iphone != 0, &it.looks);
+    palette(&mut out, it);
+    let mut later: Vec<u8> = Vec::new();
+    let n = first(&mut later, it.first);
+    plays(&mut out, it.plays, it.frames.len() + n as usize);
+    add(&mut out, &later);
+    let mut v: Vec<u8> = Vec::new();
+    add(&mut v, &it.pixels);
+    if it.iphone == 0 {
+        add32(&mut v, it.sum);
+    }
+    chunk(&mut out, b"IDAT", &v);
+    frames(&mut out, &it.frames, n);
+    chunk(&mut out, b"IEND", b"");
+    out
+}
+
+// ---------------------------------------------------------------- reading
+
+/// How many bytes these rows take, for pixels of so many bits.
+fn rows(bits: usize, width: u32, height: u32) -> Option<usize> {
+    if width == 0 || height == 0 {
+        return Some(0);
+    }
+    let row = (width as usize).checked_mul(bits)?.checked_add(7)? / 8;
+    row.checked_add(1)?.checked_mul(height as usize)
+}
+/// How many pixels a pass has in one direction, that starts at `from` and takes every pixel after `step` others.
+pub(crate) fn pass(all: u32, from: u32, step: u32) -> Option<u32> {
+    all.checked_add(step)?.checked_sub(1)?.checked_sub(from)?.checked_div(step)
+}
+/// The passes of an interlaced picture, each with some of the pixels: where they start, and how far they are apart.
+pub(crate) const PASSES: [(u32, u32, u32, u32); 7] = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
+/// How many bytes the rows of a picture have, each with one for how it is stored.
+fn size(it: &Png, width: u32, height: u32) -> Option<usize> {
+    let numbers: usize = match it.colour {
+        0 | 3 => 1,
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        _ => return None,
+    };
+    let bits = numbers.checked_mul(it.depth as usize)?;
+    if it.interlaced == 0 {
+        return rows(bits, width, height);
+    }
+    let mut all: usize = 0;
+    for &(x, y, right, down) in &PASSES {
+        all = all.checked_add(rows(bits, pass(width, x, right)?, pass(height, y, down)?)?)?;
+    }
+    Some(all)
+}
+/// Cuts data off where it ends, and gives its checksum. An error if it isn't as large as the picture: then there is
+/// something else in it. Also marks which colours of the palette it uses. `left` is how much there may still be.
+fn pixels(it: &Png, d: Vec<u8>, width: u32, height: u32, used: &mut Vec<bool>, left: &mut usize) -> Read<(Vec<u8>, u32)> {
+    let mut d = d;
+    let wanted = or_damaged(size(it, width, height))?;
+    let Some(rest) = left.checked_sub(wanted) else { return fail(b"The picture is too large") };
+    *left = rest;
+    let most = or_damaged(wanted.checked_add(1_000_000))?;
+    let found = or_damaged(inflate::measure(&d, it.iphone > 0, most))?;
+    if found.size < wanted {
+        return damaged();
+    }
+    if found.size > wanted {
+        return unknown(b"more pixels than the picture has");
+    }
+    d = inflate::measured(&d, it.iphone > 0, &found);
+    if it.colour == 3 {
+        if wanted > MOST_NUMBERS {
+            return fail(b"The picture is too large");
+        }
+        let (rows, _) = inflate::inflate(tail(&d, 2), wanted);
+        or_damaged(png_colours::mark_all(used, &rows, it.depth, it.interlaced != 0, width, height))?;
+    }
+    Ok((d, found.sum))
+}
+fn control_of(v: &[u8]) -> Option<Frame> {
+    if v.len() != 26 {
+        return None;
+    }
+    let (mut delay, mut per) = (u16_at(v, 20, true)?, u16_at(v, 22, true)?);
+    // The standard says that this means hundredths.
+    if per == 0 {
+        per = 100;
+    }
+    // Close enough for a screen.
+    if per > 1000 {
+        delay = ((delay as u32 * 1000 + per as u32 / 2) / per as u32 % 0x1_0000) as u16;
+        per = 1000;
+    }
+    'halves: for _i in 0..16 {
+        if delay <= 8191 {
+            break;
+        }
+        delay /= 2;
+        per = if per > 1 { per / 2 } else { 1 };
+    }
+    Some(Frame {
+        width: u32_at(v, 4, true)?,
+        height: u32_at(v, 8, true)?,
+        x: u32_at(v, 12, true)?,
+        y: u32_at(v, 16, true)?,
+        delay,
+        per,
+        after: at(v, 24),
+        blend: at(v, 25),
+    })
+}
+/// The colour profile in a chunk, if there is one that programs can use.
+fn profile_of(v: &[u8], iphone: bool) -> Read<Option<Look>> {
+    let Some(name) = find_byte(v, 0) else { return Ok(None) };
+    let packed = tail(v, name);
+    if at(packed, 1) != 0 {
+        return Ok(None);
+    }
+    let packed = tail(packed, 2);
+    let p = if iphone {
+        let (p, is_whole) = inflate::inflate(packed, MOST);
+        if is_whole { Some(p) } else { None }
+    } else {
+        inflate::zlib(packed, MOST)
+    };
+    let Some(p) = p else { return Ok(None) };
+    match profile::read(&p)? {
+        Some(it) => Ok(Some(Look::Profile(it))),
+        None => Ok(None),
+    }
+}
+/// Number `i` in a chunk.
+fn n(v: &[u8], i: usize) -> u32 {
+    match i.checked_mul(4) {
+        Some(at) => u32_at(v, at, true).unwrap_or(0),
+        None => 0,
+    }
+}
+fn up_to(most: u16, n: u32) -> u16 {
+    if n < most as u32 { n as u16 } else { most }
+}
+/// Whole units of something in parts of 10,000, up to the brightest light that any standard knows.
+fn whole(n: u32) -> u16 {
+    if n < 100_000_000 { ((n + 5000) / 10_000) as u16 } else { 10_000 }
+}
+/// Chunks that decide how the pixels look. None for all others, and for those of another size than they should have.
+fn look_of(kind: &[u8], v: &[u8]) -> Option<Look> {
+    match (kind, v.len()) {
+        (b"sRGB", 1) => Some(Look::Intent(at(v, 0))),
+        (b"gAMA", 4) => Some(Look::Gamma(n(v, 0))),
+        (b"cHRM", 32) => Some(Look::Primaries(vec![n(v, 0), n(v, 1), n(v, 2), n(v, 3), n(v, 4), n(v, 5), n(v, 6), n(v, 7)])),
+        (b"cICP", 4) => Some(Look::Registered(at(v, 0), at(v, 1), at(v, 2), at(v, 3))),
+        (b"cLLI", 8) => Some(Look::Light(whole(n(v, 0)), whole(n(v, 1)))),
+        // The list has green and blue first.
+        (b"mDCV", 24) => {
+            let colours = [part(v, 4, 8), part(v, 0, 4), part(v, 12, 4)].concat();
+            let which = crate::heif::screen(&colours)?;
+            Some(Look::Display(which, whole(n(v, 4)), up_to(50_000, n(v, 5))))
+        }
+        (b"sBIT", 1 | 2 | 3 | 4) => Some(Look::Bits(copy(v))),
+        (b"pHYs", 9) => Some(Look::Density(n(v, 0), n(v, 1), at(v, 8))),
+        _ => None,
+    }
+}
+/// Puts a look in its place, unless there is one of its kind.
+fn place(looks: &mut Vec<Look>, it: Look) {
+    let n = number(&it);
+    let at = looks.iter().take_while(|l| number(l) < n).count();
+    match looks.get(at) {
+        Some(other) if number(other) == n => {}
+        _ => if at <= looks.len() {
+            looks.insert(at, it);
+        },
+    }
+}
+/// The value or colour that is see-through. Only as many bits count as the pixels have.
+fn key_of(v: &[u8], depth: u8) -> Vec<u16> {
+    let mut out: Vec<u16> = Vec::new();
+    for i in 0..v.len() / 2 {
+        let n = u16_at(v, 2 * i, true).unwrap_or(0);
+        out.push(if depth < 16 { n & (1u16 << depth) - 1 } else { n });
+    }
+    out
+}
+/// Makes all colours black that no pixel uses.
+fn forget(it: &mut Png, used: &[bool]) {
+    let is_used = |n: usize| n < used.len() && used[n];
+    for i in 0..it.palette.len() {
+        if !is_used(i / 3) {
+            if let Some(b) = it.palette.get_mut(i) {
+                *b = 0;
+            }
+        }
+    }
+    for i in 0..it.solid.len() {
+        if !is_used(i) {
+            if let Some(b) = it.solid.get_mut(i) {
+                *b = 0;
+            }
+        }
+    }
+}
+fn read(d: &[u8]) -> Read<Png> {
+    let mut it = Png {
+        iphone: 0,
+        width: 0,
+        height: 0,
+        depth: 0,
+        colour: 0,
+        interlaced: 0,
+        looks: Vec::new(),
+        palette: Vec::new(),
+        solid: Vec::new(),
+        key: Vec::new(),
+        plays: None,
+        first: None,
+        pixels: Vec::new(),
+        sum: 0,
+        frames: Vec::new(),
+    };
+    let mut started = false;
+    let mut profiled = false;
+    // The frame that comes next, and what there is of its data.
+    let mut next: Option<Frame> = None;
+    let mut data: Vec<u8> = Vec::new();
+    let mut picture: Vec<u8> = Vec::new();
+    let mut frames: Vec<(Frame, Vec<u8>)> = Vec::new();
+    let mut from = 8;
+    // size: length .d - .from
+    'chunks: loop {
+        if from > d.len() || 12 > d.len() - from {
+            return damaged();
+        }
+        let len = or_damaged(be32(d, from))?;
+        if len > d.len() - from - 12 {
+            return damaged();
+        }
+        let (kind, v) = (part(d, from + 4, 4), part(d, from + 8, len));
+        from += 12 + len;
+        // It starts with the size of the picture. Only the variant for iPhones has something before that.
+        if (kind == b"IHDR") == started && (started || kind != b"CgBI") {
+            return damaged();
+        }
+        match kind {
+            b"CgBI" => match v {
+                [first @ (0x50 | 0x30), 0, 0x20, last @ (2 | 6)] => {
+                    it.iphone = if *first == 0x50 { 1 } else { 3 } + if *last == 2 { 0 } else { 1 };
+                }
+                _ => return unknown(kind),
+            },
+            b"IHDR" => {
+                started = true;
+                let [.., depth, colour, 0, 0, interlaced] = v else { return unknown(kind) };
+                if v.len() != 13 {
+                    return damaged();
+                }
+                (it.depth, it.colour, it.interlaced) = (*depth, *colour, *interlaced);
+                it.width = or_damaged(u32_at(v, 0, true))?;
+                it.height = or_damaged(u32_at(v, 4, true))?;
+            }
+            b"IDAT" => {
+                if let Some(frame) = next {
+                    it.first = Some(frame);
+                    next = None;
+                }
+                picture.extend_from_slice(v);
+            }
+            b"IEND" => break,
+            b"acTL" => if len == 8 && picture.is_empty() {
+                // More often than anyone would count is as good as endlessly, which is 0.
+                it.plays = Some(if let Some(n @ 0..=65535) = u32_at(v, 4, true) { n } else { 0 });
+            },
+            b"fcTL" => {
+                if let Some(frame) = next {
+                    if data.is_empty() {
+                        return damaged();
+                    }
+                    frames.push((frame, std::mem::take(&mut data)));
+                }
+                next = Some(or_damaged(control_of(v))?);
+            }
+            b"fdAT" => {
+                // Without a frame that it belongs to, it is no part of the picture.
+                if next.is_some() {
+                    data.extend_from_slice(tail(v, 4));
+                }
+            }
+            b"iCCP" => if !profiled {
+                profiled = true;
+                if let Some(look) = profile_of(v, it.iphone != 0)? {
+                    place(&mut it.looks, look);
+                }
+            },
+            // In a picture without numbers of colours it is only advice for old displays.
+            b"PLTE" => if it.colour == 3 && it.palette.is_empty() && picture.is_empty() && it.depth <= 8 {
+                let most = 3 * (1usize << it.depth);
+                it.palette = copy(part(v, 0, if len < most { len / 3 * 3 } else { most }));
+            },
+            b"tRNS" => if picture.is_empty() && it.solid.is_empty() && it.key.is_empty() {
+                match (it.colour, len) {
+                    // Decoders ignore one with more values than there are colours.
+                    (3, _) => if len <= it.palette.len() / 3 {
+                        it.solid = copy(v);
+                    },
+                    (0, 2) | (2, 6) => it.key = key_of(v, it.depth),
+                    _ => {}
+                }
+            },
+            _ => {
+                if let Some(look) = look_of(kind, v) {
+                    if picture.is_empty() {
+                        place(&mut it.looks, look);
+                    }
+                } else if at(kind, 0) & 0x20 == 0 {
+                    // By the rules of PNG, a picture looks right without a chunk whose kind starts with a small letter.
+                    return unknown(&base::utf8::lossy(kind));
+                }
+            }
+        }
+    }
+    if let Some(frame) = next {
+        if !data.is_empty() {
+            frames.push((frame, data));
+        }
+    }
+    if picture.is_empty() {
+        return no_picture();
+    }
+    let mut used = vec![false; 256];
+    let mut left = MOST_PIXELS;
+    let (d, sum) = pixels(&it, picture, it.width, it.height, &mut used, &mut left)?;
+    (it.pixels, it.sum) = (d, sum);
+    if it.plays.is_none() {
+        it.first = None;
+        forget(&mut it, &used);
+        return Ok(it);
+    }
+    for (frame, d) in frames {
+        let (d, sum) = pixels(&it, d, frame.width, frame.height, &mut used, &mut left)?;
+        it.frames.push(Moving { frame, pixels: d, sum });
+    }
+    forget(&mut it, &used);
+    Ok(it)
+}
+pub(crate) fn clean(d: &[u8], about: &About) -> Read<Vec<u8>>
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.IsCopy types.Png out }
+{
+    let it = read(d)?;
+    if !is_sound(&it) || !about::is_sound(about) {
+        return fail(b"The file has settings that are out of range");
+    }
+    Ok(write(&it, about))
+}

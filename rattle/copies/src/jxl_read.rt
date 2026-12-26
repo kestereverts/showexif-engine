@@ -1,0 +1,784 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Reads the headers of a JPEG XL file.
+
+use crate::fail::{Read, damaged, no_picture, or_damaged, unknown};
+use crate::jxl::{DOTS4, DOTS8, EXACT, EXPONENTS, SQUARES2, SQUARES4, SQUARES8};
+use crate::jxl::{Blend, Colours, Depth, Frame, Head, Jxl, Larger, Layer, Part, Passes, Place, Registered};
+use crate::jxl_codes::{Bits, order};
+use crate::jxl_profile;
+use base::bytes::{at, copy, exact, tail, u32_at, u64_at};
+
+/// Why there is no header: it is damaged, or has something that this doesn't know.
+type Maybe<T> = Read<Option<T>>;
+
+const CHOICE: [(u32, u32); 4] = [(0, 0), (1, 0), (2, 4), (18, 6)];
+
+// ---------------------------------------------------------------- the picture
+
+fn small(n: u32) -> u8 {
+    if n < 255 { n as u8 } else { 255 }
+}
+fn half(b: &mut Bits<'_>) -> Option<u16> {
+    Some((b.take(16)? % 0x1_0000) as u16)
+}
+fn choice(b: &mut Bits<'_>) -> Option<u8> {
+    Some(small(b.one_of(CHOICE)?))
+}
+/// The width that belongs to a height, by one of seven ratios.
+fn wide(ratio: u32, height: u32) -> Option<u32> {
+    let (a, b): (u64, u64) = match ratio {
+        1 => (1, 1),
+        2 => (12, 10),
+        3 => (4, 3),
+        4 => (3, 2),
+        5 => (16, 9),
+        6 => (5, 4),
+        _ => (2, 1),
+    };
+    u32::try_from((height as u64).checked_mul(a)?.checked_div(b)?).ok()
+}
+fn side(b: &mut Bits<'_>, by_eight: bool) -> Option<u32> {
+    if by_eight { (b.take(5)? % 32 + 1).checked_mul(8) } else { b.one_of([(1, 9), (1, 13), (1, 18), (1, 30)]) }
+}
+fn size(b: &mut Bits<'_>) -> Option<(u32, u32)> {
+    let by_eight = b.yes()?;
+    let height = side(b, by_eight)?;
+    let ratio = b.take(3)?;
+    Some((if ratio == 0 { side(b, by_eight)? } else { wide(ratio, height)? }, height))
+}
+fn preview_side(b: &mut Bits<'_>, by_eight: bool) -> Option<u32> {
+    if by_eight {
+        b.one_of([(16, 0), (32, 0), (1, 5), (33, 9)])?.checked_mul(8)
+    } else {
+        b.one_of([(1, 6), (65, 8), (321, 10), (1345, 12)])
+    }
+}
+fn preview_size(b: &mut Bits<'_>) -> Option<(u32, u32)> {
+    let by_eight = b.yes()?;
+    let height = preview_side(b, by_eight)?;
+    let ratio = b.take(3)?;
+    Some((if ratio == 0 { preview_side(b, by_eight)? } else { wide(ratio, height)? }, height))
+}
+/// How often an animation plays. The last setting is whether frames have a time of day.
+fn moves(b: &mut Bits<'_>) -> Option<((u32, u32, u32), bool)> {
+    let units = b.one_of([(100, 0), (1000, 0), (1, 10), (1, 30)])?;
+    let seconds = b.one_of([(1, 0), (1001, 0), (1, 8), (1, 10)])?;
+    let plays = b.one_of([(0, 0), (0, 3), (0, 16), (0, 32)])?;
+    // A thousand times is as good as forever.
+    Some(((units, seconds, if plays < 1000 { plays } else { 1000 }), b.yes()?))
+}
+fn depth(b: &mut Bits<'_>) -> Option<Depth> {
+    if b.yes()? {
+        let bits = b.one_of([(32, 0), (16, 0), (24, 0), (1, 6)])?;
+        return Some(Depth { float: true, bits: small(bits), exponent: small(b.take(4)?.checked_add(1)?) });
+    }
+    Some(Depth { float: false, bits: small(b.one_of([(8, 0), (10, 0), (12, 0), (1, 6)])?), exponent: 0 })
+}
+/// A name, which goes.
+fn name(b: &mut Bits<'_>) -> Option<()> {
+    let len = b.one_of([(0, 0), (0, 4), (16, 5), (48, 10)])?;
+    b.at = b.at.checked_add((len as usize).checked_mul(8)?)?;
+    Some(())
+}
+/// A part of an ink, as exact as its type can hold.
+fn part_of_ink(b: &mut Bits<'_>) -> Option<u16> {
+    let n = half(b)? as u32;
+    Some(((n + 8) / 16 % 0x1_0000) as u16)
+}
+fn layer(b: &mut Bits<'_>) -> Option<Layer> {
+    let usual = Depth { float: false, bits: 8, exponent: 0 };
+    let mut it = Layer { kind: 0, depth: usual, shift: 0, joined: false, ink: (0, 0, 0, 0), filter: 1 };
+    if b.yes()? {
+        return Some(it);
+    }
+    it.kind = choice(b)?;
+    it.depth = depth(b)?;
+    it.shift = small(b.one_of([(0, 0), (3, 0), (4, 0), (1, 3)])?);
+    name(b)?;
+    match it.kind {
+        0 => it.joined = b.yes()?,
+        2 => it.ink = (part_of_ink(b)?, part_of_ink(b)?, part_of_ink(b)?, part_of_ink(b)?),
+        5 => it.filter = small(b.one_of([(1, 0), (0, 2), (3, 4), (19, 8)])?),
+        _ => {}
+    }
+    Some(it)
+}
+const POINT: [(u32, u32); 4] = [(0, 19), (524_288, 19), (1_048_576, 20), (2_097_152, 21)];
+
+/// Millionths, with the sign in the lowest bit and one less if it is below zero, as 1/10,000.
+fn coordinate(b: &mut Bits<'_>) -> Option<u16> {
+    let n = b.one_of(POINT)?;
+    let mut place: u16 = 20_001;
+    for &exact in &EXACT {
+        if exact == n {
+            return Some(place);
+        }
+        place = place.checked_add(1)?;
+    }
+    let size = n.checked_add(n % 2)? / 2;
+    let near = size.checked_add(50)? / 100;
+    let below = if n % 2 == 1 && near > 0 { 1 } else { 0 };
+    u16::try_from(near.checked_mul(2)?.checked_sub(below)?).ok()
+}
+fn point(b: &mut Bits<'_>) -> Option<(u16, u16)> {
+    Some((coordinate(b)?, coordinate(b)?))
+}
+fn exponent(n: u32) -> Option<u32> {
+    let mut place: u32 = 100_001;
+    for &exact in &EXPONENTS {
+        if exact == n {
+            return Some(place);
+        }
+        place = place.checked_add(1)?;
+    }
+    Some(n.checked_add(50)? / 100)
+}
+/// Which colours pixels have. None for the first if there is a profile, which comes after the header.
+fn colours(b: &mut Bits<'_>) -> Option<(Option<Registered>, u8)> {
+    let none = (0, 0);
+    let mut it =
+        Registered { space: 0, white: 1, white_at: none, primaries: 1, red: none, green: none, blue: none, gamma: None, light: 13, intent: 1 };
+    if b.yes()? {
+        return Some((Some(it), 0));
+    }
+    let special = b.yes()?;
+    it.space = choice(b)?;
+    if special {
+        return Some((None, it.space));
+    }
+    if it.space != 2 {
+        it.white = choice(b)?;
+        if it.white == 2 {
+            it.white_at = point(b)?;
+        }
+    }
+    if it.space != 1 && it.space != 2 {
+        it.primaries = choice(b)?;
+        if it.primaries == 2 {
+            (it.red, it.green, it.blue) = (point(b)?, point(b)?, point(b)?);
+        }
+    }
+    if it.space != 2 {
+        if b.yes()? {
+            it.gamma = Some(exponent(b.take(24)?)?);
+        } else {
+            it.light = choice(b)?;
+        }
+    }
+    it.intent = choice(b)?;
+    Some((Some(it), 0))
+}
+/// How bright white is. How dark black is, and from where on that counts, has no place in a copy.
+fn light(b: &mut Bits<'_>) -> Option<Option<(u16, bool)>> {
+    if b.yes()? {
+        return Some(None);
+    }
+    let white = half(b)?;
+    half(b)?;
+    let relative = b.yes()?;
+    half(b)?;
+    Some(Some((white, relative)))
+}
+/// Which of two lists of weights this is, from 1 on. Each is 0, one half or 1. Other ones are refused: no program makes them.
+fn weights(b: &mut Bits<'_>, count: u32, squares: &[u8], dots: &[u8]) -> Maybe<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for _i in 0..count {
+        let Some(n) = half(b) else { return Ok(None) };
+        out.push(match n {
+            0 => 0,
+            0x3800 => 1,
+            0x3c00 => 2,
+            _ => 3,
+        });
+    }
+    if out == squares {
+        Ok(Some(1))
+    } else if out == dots {
+        Ok(Some(2))
+    } else {
+        unknown(b"a way of its own to scale a JPEG XL picture")
+    }
+}
+fn scaling(b: &mut Bits<'_>, it: &mut Head) -> Maybe<()> {
+    match b.yes() {
+        None => return Ok(None),
+        Some(true) => return Ok(Some(())),
+        Some(false) => {}
+    }
+    if it.mixed && b.yes() != Some(true) {
+        return unknown(b"colours of its own in a JPEG XL picture");
+    }
+    let Some(which) = b.take(3) else { return Ok(None) };
+    if which % 2 == 1 {
+        let Some(v) = weights(b, 15, &SQUARES2, &[])? else { return Ok(None) };
+        it.twice = v;
+    }
+    if which / 2 % 2 == 1 {
+        let Some(v) = weights(b, 55, &SQUARES4, &DOTS4)? else { return Ok(None) };
+        it.fourfold = v;
+    }
+    if which / 4 == 1 {
+        let Some(v) = weights(b, 210, &SQUARES8, &DOTS8)? else { return Ok(None) };
+        it.eightfold = v;
+    }
+    Ok(Some(()))
+}
+/// What is in the header but has no place in a copy.
+#[derive(Clone, Copy)]
+struct Extra {
+    preview: Option<(u32, u32)>,
+    /// Whether frames have a time of day.
+    clock: bool,
+    /// Which kind of colours the profile is for, if there is one.
+    special: Option<u8>,
+    /// Whether there is something that nobody knows yet.
+    odd: bool,
+}
+fn usual(width: u32, height: u32) -> Head {
+    let none = (0, 0);
+    let colours =
+        Registered { space: 0, white: 1, white_at: none, primaries: 1, red: none, green: none, blue: none, gamma: None, light: 13, intent: 1 };
+    Head {
+        width,
+        height,
+        turned: 0,
+        shown: None,
+        moves: None,
+        depth: Depth { float: false, bits: 8, exponent: 0 },
+        narrow: true,
+        layers: Vec::new(),
+        mixed: true,
+        colours: Colours::Known(colours),
+        light: None,
+        twice: 0,
+        fourfold: 0,
+        eightfold: 0,
+    }
+}
+/// The header without its last part: how to scale, and the profile.
+fn head(b: &mut Bits<'_>) -> Option<(Head, Extra)> {
+    let (width, height) = size(b)?;
+    let mut it = usual(width, height);
+    let mut extra = Extra { preview: None, clock: false, special: None, odd: false };
+    if b.yes()? {
+        return Some((it, extra));
+    }
+    let more = b.yes()?;
+    if more {
+        it.turned = small(b.take(3)?);
+        if b.yes()? {
+            it.shown = Some(size(b)?);
+        }
+        if b.yes()? {
+            extra.preview = Some(preview_size(b)?);
+        }
+        if b.yes()? {
+            let (moves, clock) = moves(b)?;
+            (it.moves, extra.clock) = (Some(moves), clock);
+        }
+    }
+    it.depth = depth(b)?;
+    it.narrow = b.yes()?;
+    for _i in 0..b.one_of([(0, 0), (1, 0), (2, 4), (1, 12)])? {
+        it.layers.push(layer(b)?);
+    }
+    it.mixed = b.yes()?;
+    let (known, space) = colours(b)?;
+    match known {
+        Some(known) => it.colours = Colours::Known(known),
+        None => extra.special = Some(space),
+    }
+    if more {
+        it.light = light(b)?;
+    }
+    extra.odd = b.take(2)? != 0;
+    Some((it, extra))
+}
+
+// ---------------------------------------------------------------- frames
+
+const LENGTH: [(u32, u32); 4] = [(0, 8), (256, 11), (2304, 14), (18688, 30)];
+
+/// What the header of a frame depends on.
+#[derive(Clone, Copy)]
+struct Of<'a> {
+    width: u32,
+    height: u32,
+    layers: &'a [Layer],
+    mixed: bool,
+    moves: bool,
+    clock: bool,
+    /// How many units of time become one, if a second has very many.
+    slower: u32,
+}
+fn blend(b: &mut Bits<'_>, layers: bool, partial: bool) -> Option<Blend> {
+    let how = small(b.one_of([(0, 0), (1, 0), (2, 0), (3, 2)])?);
+    let mut it = Blend { how, clear: None, cut: None, below: None };
+    let sees = layers && (how == 2 || how == 3);
+    if sees {
+        it.clear = Some(small(b.one_of([(0, 0), (1, 0), (2, 0), (3, 3)])?));
+    }
+    if sees || how == 4 {
+        it.cut = Some(b.yes()?);
+    }
+    if how != 0 || partial {
+        it.below = Some(small(b.take(2)?));
+    }
+    Some(it)
+}
+fn passes(b: &mut Bits<'_>) -> Option<Passes> {
+    let mut it = Passes { shifts: Vec::new(), sizes: Vec::new(), after: Vec::new() };
+    let count = b.one_of([(1, 0), (2, 0), (3, 0), (4, 3)])?;
+    if count == 1 {
+        return Some(it);
+    }
+    let sizes = b.one_of([(0, 0), (1, 0), (2, 0), (3, 1)])?;
+    for _i in 1..count {
+        it.shifts.push(small(b.take(2)?));
+    }
+    for _i in 0..sizes {
+        it.sizes.push(small(b.take(2)?));
+    }
+    for _i in 0..sizes {
+        it.after.push(small(b.one_of([(0, 0), (1, 0), (2, 0), (0, 3)])?));
+    }
+    Some(it)
+}
+/// The place of a frame in one direction, which has its sign in the lowest bit. None if it starts before the picture.
+fn inside(b: &mut Bits<'_>) -> Option<Option<u32>> {
+    let n = b.one_of(LENGTH)?;
+    Some(if n % 2 == 1 { None } else { Some(n / 2) })
+}
+/// Whether a frame has less than the whole picture, or None if it has more than that.
+fn is_part(at: u32, len: u32, all: u32) -> Option<bool> {
+    if at.checked_add(len)? > all { None } else { Some(len < all) }
+}
+/// Where a frame is, whether that is less than the whole picture, and false if it reaches outside of it. What is there can't
+/// be seen, and can't be cut off here.
+fn place(b: &mut Bits<'_>, shown: bool, of: &Of<'_>) -> Option<(Option<Place>, bool, bool)> {
+    if !b.yes()? {
+        return Some((None, false, true));
+    }
+    if !shown {
+        let it = Place { at: None, width: b.one_of(LENGTH)?, height: b.one_of(LENGTH)? };
+        return Some((Some(it), false, true));
+    }
+    let (x, y) = (inside(b)?, inside(b)?);
+    let (width, height) = (b.one_of(LENGTH)?, b.one_of(LENGTH)?);
+    let (Some(x), Some(y)) = (x, y) else { return Some((None, false, false)) };
+    let (Some(a), Some(c)) = (is_part(x, width, of.width), is_part(y, height, of.height)) else { return Some((None, false, false)) };
+    Some((Some(Place { at: Some((x, y)), width, height }), a || c, true))
+}
+/// How a frame is smoothed. False if that has numbers of its own, which no program makes.
+fn smoothing(b: &mut Bits<'_>, it: &mut Frame) -> Option<bool> {
+    if b.yes()? {
+        return Some(true);
+    }
+    it.smooth = b.yes()?;
+    if it.smooth && b.yes()? {
+        return Some(false);
+    }
+    it.rounds = small(b.take(2)?);
+    if it.rounds > 0 {
+        if !it.modular && b.yes()? || b.yes()? || b.yes()? {
+            return Some(false);
+        }
+        if it.modular {
+            it.strength = half(b)?;
+        }
+    }
+    Some(b.take(2)? == 0)
+}
+fn plain() -> Frame {
+    Frame {
+        kind: 0,
+        modular: false,
+        flags: 0,
+        jpeg: None,
+        sampling: None,
+        larger: None,
+        groups: None,
+        scales: None,
+        passes: Some(Passes { shifts: Vec::new(), sizes: Vec::new(), after: Vec::new() }),
+        smaller: None,
+        place: None,
+        blend: None,
+        layers: None,
+        time: None,
+        last: Some(true),
+        saves: None,
+        early: None,
+        smooth: true,
+        rounds: 2,
+        strength: 0x3c00,
+        parts: Vec::new(),
+    }
+}
+/// A frame with all settings as usual.
+fn usual_frame(of: &Of<'_>) -> Frame {
+    let mut it = plain();
+    if of.mixed {
+        it.scales = Some((3, 2));
+    } else {
+        it.jpeg = Some(false);
+    }
+    it.blend = Some(Blend { how: 0, clear: None, cut: None, below: None });
+    it.layers = Some(Blend { how: 0, clear: None, cut: None, below: None });
+    it.larger = Some(Larger { colours: 0, layers: 0 });
+    if of.moves {
+        it.time = Some(0);
+    }
+    it
+}
+/// How the pixels of a frame are stored.
+fn storing(b: &mut Bits<'_>, it: &mut Frame, of: &Of<'_>) -> Option<bool> {
+    it.kind = small(b.take(2)?);
+    it.modular = b.yes()?;
+    let flags = match b.take(2)? {
+        0 => 0,
+        1 => b.take(4)?.checked_add(1)?,
+        2 => b.take(8)?.checked_add(17)?,
+        _ => return Some(false),
+    };
+    if flags > 255 {
+        return Some(false);
+    }
+    it.flags = small(flags);
+    let has_small = flags / 32 % 2 == 1;
+    if !of.mixed {
+        let jpeg = b.yes()?;
+        it.jpeg = Some(jpeg);
+        if jpeg && !has_small {
+            it.sampling = Some((small(b.take(2)?), small(b.take(2)?), small(b.take(2)?)));
+        }
+    }
+    if !has_small {
+        let colours = small(b.take(2)?);
+        // All layers have the same, or it is something that no program makes.
+        let mut layers: u8 = 0;
+        let mut first = true;
+        for _it in of.layers {
+            let n = small(b.take(2)?);
+            if !first && n != layers {
+                return Some(false);
+            }
+            (layers, first) = (n, false);
+        }
+        it.larger = Some(Larger { colours, layers });
+    }
+    if it.modular {
+        it.groups = Some(small(b.take(2)?));
+    } else if of.mixed {
+        it.scales = Some((small(b.take(3)?), small(b.take(3)?)));
+    }
+    it.passes = if it.kind != 2 { Some(passes(b)?) } else { None };
+    if it.kind == 1 {
+        it.smaller = Some(small(b.take(2)?));
+    }
+    Some(true)
+}
+/// The header of a frame. False if it has something that this doesn't know.
+fn settings(b: &mut Bits<'_>, of: &Of<'_>) -> Option<(Frame, bool)> {
+    if b.yes()? {
+        return Some((usual_frame(of), true));
+    }
+    let mut it = plain();
+    if !storing(b, &mut it, of)? {
+        return Some((it, false));
+    }
+    let shown = it.kind == 0 || it.kind == 3;
+    let mut partial = false;
+    if it.kind != 1 {
+        let known;
+        (it.place, partial, known) = place(b, shown, of)?;
+        if !known {
+            return Some((it, false));
+        }
+    }
+    let mut time: u32 = 0;
+    let mut alike = true;
+    it.last = None;
+    if shown {
+        let layers = !of.layers.is_empty();
+        it.blend = Some(blend(b, layers, partial)?);
+        for _it in of.layers {
+            let one = blend(b, layers, partial)?;
+            if let Some(it) = &it.layers {
+                if it.how != one.how || it.clear != one.clear || it.cut != one.cut || it.below != one.below {
+                    alike = false;
+                }
+            }
+            it.layers = Some(one);
+        }
+        if of.moves {
+            time = b.one_of([(0, 0), (1, 0), (0, 8), (0, 32)])?;
+            it.time = Some(if time == 0xffff_ffff {
+                time
+            } else if time.checked_div(of.slower)? > 1_000_000 {
+                1_000_000
+            } else if time > 0 && time < of.slower {
+                1
+            } else {
+                time.checked_div(of.slower)?
+            });
+            if of.clock {
+                b.take(32)?;
+            }
+        }
+        it.last = Some(b.yes()?);
+    }
+    let last = it.last == Some(true);
+    let saves = if it.kind != 1 && !last { b.take(2)? } else { 0 };
+    if it.kind != 1 && !last {
+        it.saves = Some(small(saves));
+    }
+    let kept = !last && it.kind != 1 && (time == 0 || saves != 0);
+    let replaces = match &it.blend {
+        Some(it) => it.how == 0,
+        None => false,
+    };
+    if it.kind == 2 || kept && shown && replaces && !partial {
+        it.early = Some(b.yes()?);
+    }
+    name(b)?;
+    let known = smoothing(b, &mut it)? && b.take(2)? == 0 && alike;
+    Some((it, known))
+}
+fn up(a: u64, b: u64) -> Option<u64> {
+    a.checked_add(b)?.checked_sub(1)?.checked_div(b)
+}
+/// In how many parts a frame is stored, and which of them has to be empty.
+fn count(it: &Frame, of: &Of<'_>) -> Option<(usize, usize)> {
+    let (mut width, mut height) = (of.width as u64, of.height as u64);
+    if let Some(place) = &it.place {
+        (width, height) = (place.width as u64, place.height as u64);
+    }
+    if let Some(n) = it.smaller {
+        let times = 8u64 << (3 * (n % 4) as u32);
+        (width, height) = (up(width, times)?, up(height, times)?);
+    }
+    if let Some(larger) = &it.larger {
+        let times = 1u64 << (larger.colours % 4) as u32;
+        (width, height) = (up(width, times)?, up(height, times)?);
+    }
+    let group = 128u64 << (it.groups.unwrap_or(1) % 4) as u32;
+    let (a, c, d) = it.sampling.unwrap_or((0, 0, 0));
+    let across = if a == 1 || a == 2 || c == 1 || c == 2 || d == 1 || d == 2 { 2 } else { 1 };
+    let down = if a == 1 || a == 3 || c == 1 || c == 3 || d == 1 || d == 3 { 2 } else { 1 };
+    let groups = up(width, group)?.checked_mul(up(height, group)?)?;
+    let blocks = (up(width, 8 * across)?.checked_mul(across)?, up(height, 8 * down)?.checked_mul(down)?);
+    let large = up(blocks.0, group)?.checked_mul(up(blocks.1, group)?)?;
+    let turns: u64 = match &it.passes {
+        Some(it) => (it.shifts.len() as u64).checked_add(1)?,
+        None => 1,
+    };
+    let all = if groups == 1 && turns == 1 { 1 } else { groups.checked_mul(turns)?.checked_add(large)?.checked_add(2)? };
+    if all > 0x1_0000 {
+        return None;
+    }
+    // One part has settings for all lossy ones. Without losses there are none.
+    let empty = if it.modular && all > 1 { large.checked_add(1)? } else { all };
+    Some((usize::try_from(all).ok()?, usize::try_from(empty).ok()?))
+}
+/// The data of all parts of a frame, in their usual order.
+fn parts(b: &mut Bits<'_>, count: usize, empty: usize) -> Option<Vec<Part>> {
+    let places = if b.yes()? { order(b, count)? } else { Vec::new() };
+    b.align()?;
+    let mut lengths: Vec<usize> = Vec::new();
+    for _i in 0..count {
+        lengths.push(b.one_of([(0, 10), (1024, 14), (17408, 22), (4_211_712, 30)])? as usize);
+    }
+    b.align()?;
+    let mut from = b.at / 8;
+    let mut found: Vec<&[u8]> = Vec::new();
+    for &len in &lengths {
+        let v = exact(b.d, from, len)?;
+        from = from.checked_add(len)?;
+        found.push(v);
+    }
+    b.at = from.checked_mul(8)?;
+    let mut out: Vec<Part> = Vec::new();
+    for i in 0..count {
+        let place = if places.is_empty() { i } else { *places.get(i)? };
+        out.push(Part { pixels: if i == empty { Vec::new() } else { copy(found.get(place)?) } });
+    }
+    Some(out)
+}
+/// The next frame, with its data.
+fn frame(b: &mut Bits<'_>, of: &Of<'_>) -> Read<Frame> {
+    let (mut it, known) = or_damaged(settings(b, of))?;
+    if !known {
+        return unknown(b"settings of a frame in a JPEG XL picture");
+    }
+    let (count, empty) = or_damaged(count(&it, of))?;
+    it.parts = or_damaged(parts(b, count, empty))?;
+    Ok(it)
+}
+/// Without the frames that nobody sees and that no other frame needs. Going backwards, `kept` says which of the four places
+/// for frames are still read, and `halved` that for smaller frames, by how much smaller.
+fn seen(list: Vec<Frame>, moves: bool) -> Vec<Frame> {
+    let mut noisy = false;
+    for it in &list {
+        noisy = noisy || it.flags % 2 == 1;
+    }
+    if noisy {
+        // Noise depends on how many frames came before.
+        return list;
+    }
+    let mut kept = [false; 4];
+    let mut halved = [false; 8];
+    let mut out: Vec<Frame> = Vec::new();
+    let mut list = list;
+    // size: length .list
+    'frames: while let Some(it) = list.pop() {
+        let last = it.last == Some(true);
+        let still = it.time.unwrap_or(0) == 0;
+        let place = (it.saves.unwrap_or(0) % 4) as usize;
+        let smaller = match it.smaller {
+            Some(n) => (n % 4) as usize + 1,
+            None => 0,
+        };
+        let needed = if it.kind == 1 {
+            halved[smaller]
+        } else {
+            let saved = !last && (still || place > 0);
+            let read = saved && kept[place];
+            if saved {
+                kept[place] = false;
+            }
+            read || it.kind != 2 && (last || moves && !still)
+        };
+        if !needed {
+            continue;
+        }
+        if it.kind == 1 {
+            halved[smaller] = false;
+        }
+        if it.flags / 32 % 2 == 1 {
+            halved[smaller + 1] = true;
+        }
+        if it.flags / 2 % 2 == 1 {
+            // Patches can come from any place.
+            kept = [true; 4];
+        }
+        for blend in [&it.blend, &it.layers] {
+            if let Some(blend) = blend {
+                if let Some(n) = blend.below {
+                    kept[(n % 4) as usize] = true;
+                }
+            }
+        }
+        out.push(it);
+    }
+    out.reverse();
+    out
+}
+fn picture(d: &[u8], level: u8) -> Read<Jxl> {
+    if !d.starts_with(b"\xff\x0a") {
+        return damaged();
+    }
+    let mut b = Bits { d, at: 16 };
+    let (mut head, extra) = or_damaged(head(&mut b))?;
+    if extra.odd {
+        return unknown(b"an addition to a JPEG XL picture");
+    }
+    or_damaged(scaling(&mut b, &mut head)?)?;
+    if let Some(space) = extra.special {
+        let v = or_damaged(jxl_profile::read(&mut b))?;
+        let own = or_damaged(profile::read(&v)?)?;
+        head.colours = Colours::Special(space, own);
+    }
+    or_damaged(b.align())?;
+    let mut slower: u32 = 1;
+    if let Some((units, seconds, plays)) = head.moves {
+        slower = units / 100_001 + 1;
+        head.moves = Some((units / slower, seconds, plays));
+    }
+    let mut of = Of { width: head.width, height: head.height, layers: &head.layers, mixed: head.mixed, moves: head.moves.is_some(), clock: extra.clock, slower };
+    if let Some((width, height)) = extra.preview {
+        // A small picture for while the large one loads. It goes.
+        (of.width, of.height) = (width, height);
+        frame(&mut b, &of)?;
+        (of.width, of.height) = (head.width, head.height);
+    }
+    let mut frames: Vec<Frame> = Vec::new();
+    // size: 8 * length .d + 8 - .b.at
+    'frames: loop {
+        let start = b.at;
+        let it = frame(&mut b, &of)?;
+        let last = it.last == Some(true);
+        frames.push(it);
+        if frames.len() > 20_000 {
+            return unknown(b"very many frames in a JPEG XL picture");
+        }
+        // What is behind the last one goes too.
+        if last {
+            break;
+        }
+        if b.at <= start || b.at / 8 > d.len() {
+            return damaged();
+        }
+    }
+    let frames = seen(frames, head.moves.is_some());
+    Ok(Jxl { level, head, frames })
+}
+
+// ---------------------------------------------------------------- the file
+
+/// The box at `from`: its kind, its contents and where it ends.
+fn box_at(d: &[u8], from: usize) -> Option<(&[u8], &[u8], usize)>
+    ensures { (it : _) → result ≡ Some it → from < it.2 }
+{
+    let rest = tail(d, from);
+    let kind = exact(rest, 4, 4)?;
+    let (start, len) = match u32_at(rest, 0, true)? as usize {
+        0 => (8, rest.len()),
+        1 => (16, usize::try_from(u64_at(rest, 8, true)?).ok()?),
+        n => (8, n),
+    };
+    let v = exact(rest, start, len.checked_sub(start)?)?;
+    Some((kind, v, from.checked_add(start)?.checked_add(v.len())?))
+}
+pub(crate) fn read(d: &[u8]) -> Read<Jxl> {
+    // Without boxes it is the bare data of a picture.
+    if d.starts_with(b"\xff\x0a") {
+        return picture(d, 5);
+    }
+    let mut level: u8 = 5;
+    let mut pixels: Vec<u8> = Vec::new();
+    // How many parts of the picture there were, if it is in parts.
+    let mut parts: u32 = 0;
+    let mut done = false;
+    let mut from = 0;
+    // size: length .d - .from
+    'boxes: while from < d.len() {
+        let (kind, v, next) = or_damaged(box_at(d, from))?;
+        from = next;
+        match kind {
+            b"jxll" => level = at(v, 0),
+            b"jxlc" => {
+                if !pixels.is_empty() {
+                    return damaged();
+                }
+                pixels.extend_from_slice(v);
+                done = true;
+            }
+            b"jxlp" => {
+                // The number of each part, with its highest bit set for the last one.
+                let n = or_damaged(u32_at(v, 0, true))?;
+                if done || n & 0x7fff_ffff != parts {
+                    return damaged();
+                }
+                pixels.extend_from_slice(tail(v, 4));
+                parts = or_damaged(parts.checked_add(1))?;
+                done = n >> 31 == 1;
+            }
+            _ => {}
+        }
+    }
+    if pixels.is_empty() || !done {
+        return no_picture();
+    }
+    picture(&pixels, level)
+}

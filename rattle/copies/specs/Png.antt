@@ -1,0 +1,163 @@
+-- What a clean copy of a PNG file is. Read `IsSound`, and then `write`.
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, leb, not, length, take, ℕ, ⊤, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌,
+    ◌^◌
+from Rattle.base.specs use all_blocks, big16, big32, crc, stored
+from Rattle.copies.specs.Numbers use AreUpTo, numbers16, numbers32
+from Rattle.copies.types use
+    Bits, Density, Display, Gamma, Intent, Light, Primaries, Registered, about-About as About, heif-SCREENS as SCREENS,
+    png-Frame as Frame, png-Look as Look, png-Moving as Moving, png-Png as Png
+use Rattle.copies.types as types
+use Rattle.copies.specs.Exif as exif
+use Rattle.copies.specs.Xmp as xmp
+use Rattle.profile.specs as profile
+from text.TextBytes use bytes
+
+-- ---------------------------------------------------------------- what a sound picture is
+
+abbrev pub IsFrame : Frame → Type 0
+IsFrame it =
+    (it.width ≤ 1000000) × (it.height ≤ 1000000) × (it.x ≤ 1000000) × (it.y ≤ 1000000) × (it.after ≤ 2) × (it.blend ≤ 1)
+    × (it.delay ≤ 8191) × (it.per ≤ 1000)
+
+abbrev pub IsStart : Option Frame → Type 0
+IsStart None = ⊤
+IsStart (Some it) = IsFrame it
+
+abbrev pub IsLook : Look → Type 0
+IsLook (Intent n) = n ≤ 3
+IsLook (Gamma n) = n ≤ 1000000
+IsLook (Primaries list) = (length list ≡ 8) × AreUpTo 200000 list
+IsLook (Registered colours light matrix full) = (colours ≤ 22) × (light ≤ 18) × (matrix ≤ 17) × (full ≤ 1)
+IsLook (Light a b) = (a ≤ 10000) × (b ≤ 10000)
+IsLook (Display n a b) = (n ≤ 2) × (a ≤ 10000) × (b ≤ 50000)
+IsLook (Bits list) = (length list ≤ 4) × AreUpTo 16 list
+IsLook (Density x y unit) = (x ≤ 1000000) × (y ≤ 1000000) × (unit ≤ 1)
+IsLook (types.Profile it) = profile.IsSound it
+
+abbrev pub number : Look → ℕ
+number (Intent _) = 0
+number (Gamma _) = 1
+number (Primaries _) = 2
+number (Registered _ _ _ _) = 3
+number (Light _ _) = 4
+number (Display _ _ _) = 5
+number (Bits _) = 6
+number (Density _ _ _) = 7
+number (types.Profile _) = 8
+
+-- Sound looks, from number `least` on, each after the one before it. So none is there twice.
+abbrev pub AreLooks : (least : ℕ) → List Look → Type 0
+AreLooks least [] = ⊤
+AreLooks least (it ∷ rest) = (least ≤ number it) × IsLook it × AreLooks (number it + 1) rest
+
+-- The frames lie inside of the picture.
+abbrev pub AreFrames : (width height : ℕ) → List Moving → Type 0
+AreFrames width height [] = ⊤
+AreFrames width height (it ∷ rest) =
+    (IsFrame it.frame × (it.frame.x + it.frame.width ≤ width) × (it.frame.y + it.frame.height ≤ height))
+    × AreFrames width height rest
+
+abbrev pub IsDepth : ℕ → Type 0
+IsDepth n = (n ≡ 1) ⊎ ((n ≡ 2) ⊎ ((n ≡ 4) ⊎ ((n ≡ 8) ⊎ (n ≡ 16))))
+
+-- Pixels that are numbers of colours have those, and how solid the first of them are. Others can have one value or colour that
+-- is see-through, of as many bits as the pixels have.
+abbrev pub IsPalette : Png → Type 0
+IsPalette it =
+    ((it.colour ≡ 3) × (it.depth ≤ 8) × (length it.palette % 3 ≡ 0) × (length it.palette ≤ 3 * 2 ^ it.depth)
+      × (3 * length it.solid ≤ length it.palette) × (it.key ≡ []))
+    ⊎ ((it.palette ≡ []) × (it.solid ≡ []) × (length it.key ≤ 3) × AreUpTo (2 ^ it.depth - 1) it.key)
+
+abbrev pub ArePlays : Option ℕ → Type 0
+ArePlays None = ⊤
+ArePlays (Some n) = n ≤ 65535
+
+abbrev pub IsSound : Png → Type 0
+IsSound it =
+    (it.iphone ≤ 4)
+    × (it.width ≤ 1000000) × (it.height ≤ 1000000) × IsDepth it.depth × (it.colour ≤ 6) × (it.interlaced ≤ 1)
+    × AreLooks 0 it.looks × IsPalette it × ArePlays it.plays × IsStart it.first × (length it.frames < 1000000)
+    × AreFrames it.width it.height it.frames
+
+-- ---------------------------------------------------------------- the bytes of a copy
+
+-- A chunk: its length, its kind, its contents and a checksum of those two.
+abbrev pub chunk : (kind body : List ℕ) → List ℕ
+chunk kind body = big32 (length body) ++ ((kind ++ body) ++ big32 (crc (kind ++ body)))
+
+-- A chunk that is left out if there is nothing in it.
+abbrev pub some : (kind start body : List ℕ) → List ℕ
+some kind start [] = []
+some kind start (b ∷ body) = chunk kind (start ++ (b ∷ body))
+
+-- The colours of a screen: red, green, blue and white. The list has green and blue first.
+abbrev pub screen : ℕ → List ℕ
+screen n = take 4 (drop (16 * n + 8) SCREENS) ++ (take 8 (drop (16 * n) SCREENS) ++ take 4 (drop (16 * n + 12) SCREENS))
+
+-- Profiles are packed, by rules of its own in the variant for iPhones.
+abbrev pub packed : (iphone : Bool) → List ℕ → List ℕ
+packed iphone d = cond iphone (all_blocks d) (stored d)
+
+abbrev pub look : (iphone : Bool) → Look → List ℕ
+look iphone (Intent n) = chunk (bytes "sRGB") [ n ]
+look iphone (Gamma n) = chunk (bytes "gAMA") (big32 n)
+look iphone (Primaries list) = chunk (bytes "cHRM") (numbers32 list)
+look iphone (Registered colours light matrix full) = chunk (bytes "cICP") [ colours, light, matrix, full ]
+look iphone (Light a b) = chunk (bytes "cLLI") (big32 (a * 10000) ++ big32 (b * 10000))
+look iphone (Display n a b) = chunk (bytes "mDCV") (screen n ++ (big32 (a * 10000) ++ big32 b))
+look iphone (Bits list) = chunk (bytes "sBIT") list
+look iphone (Density x y unit) = chunk (bytes "pHYs") (big32 x ++ (big32 y ++ [ unit ]))
+look iphone (types.Profile it) = chunk (bytes "iCCP") (bytes "ICC" ++ ([ 0, 0 ] ++ packed iphone (profile.write it)))
+
+-- The colours of the palette, or the one that is see-through.
+abbrev pub palette : Png → List ℕ
+palette it =
+    some (bytes "PLTE") [] it.palette ++ (some (bytes "tRNS") [] it.solid ++ some (bytes "tRNS") [] (numbers16 it.key))
+
+abbrev pub looks : (iphone : Bool) → List Look → List ℕ
+looks iphone [] = []
+looks iphone (it ∷ rest) = look iphone it ++ looks iphone rest
+
+-- When and where a frame is shown. `n` counts the chunks of frames.
+abbrev pub control : (n : ℕ) → Frame → List ℕ
+control n it =
+    chunk (bytes "fcTL") (big32 n ++ (big32 it.width ++ (big32 it.height ++ (big32 it.x ++ (big32 it.y
+      ++ (big16 it.delay ++ (big16 it.per ++ [ it.after, it.blend ])))))))
+
+abbrev pub frames : List Moving → (n : ℕ) → List ℕ
+frames [] n = []
+frames (it ∷ rest) n =
+    control n it.frame ++ (chunk (bytes "fdAT") (big32 (n + 1) ++ (it.pixels ++ big32 it.sum)) ++ frames rest (n + 2))
+
+abbrev pub first : Option Frame → List ℕ
+first None = []
+first (Some it) = control 0 it
+
+-- How many frames the first picture is.
+abbrev pub firsts : Option Frame → ℕ
+firsts None = 0
+firsts (Some it) = 1
+
+abbrev pub plays : Option ℕ → (count : ℕ) → List ℕ
+plays None count = []
+plays (Some n) count = chunk (bytes "acTL") (big32 count ++ big32 n)
+
+abbrev pub head : Png → List ℕ
+head it =
+    [ 137, 80, 78, 71, 13, 10, 26, 10 ]
+      ++ (cond (eqb it.iphone 0) [] (chunk (bytes "CgBI") [ cond (leb it.iphone 2) 80 48, 0, 32, cond (eqb (it.iphone % 2) 1) 2 6 ])
+      ++ chunk (bytes "IHDR") (big32 it.width ++ (big32 it.height ++ [ it.depth, it.colour, 0, 0, it.interlaced ])))
+
+abbrev pub write : Png → About → List ℕ
+write it about =
+    head it
+      ++ (some (bytes "eXIf") [] (exif.new about)
+      ++ (some (bytes "iTXt") (bytes "XML:com.adobe.xmp" ++ [ 0, 0, 0, 0, 0 ]) (xmp.statement about)
+      ++ (looks (not (eqb it.iphone 0)) it.looks
+      ++ (palette it
+      ++ (plays it.plays (length it.frames + firsts it.first)
+      ++ (first it.first
+      ++ (chunk (bytes "IDAT") (it.pixels ++ cond (eqb it.iphone 0) (big32 it.sum) [])
+      ++ (frames it.frames (firsts it.first)
+      ++ chunk (bytes "IEND") []))))))))

@@ -1,0 +1,198 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Turns the tree of a pattern into steps for the matcher.
+
+use crate::parse::{Kind, Node, Tree};
+use crate::{ALL, DEPTH, EMPTY, Op, Regex, Set};
+
+/// A tree is never deeper than this: each level of groups has up to five nodes.
+const LEVELS: usize = DEPTH * 5;
+
+pub(crate) fn compile(tree: &Tree) -> Regex {
+    let mut re = Regex { ops: Vec::new(), groups: tree.groups.saturating_add(1), slots: 0, first: None, anchored: false };
+    let top = node(tree, tree.top);
+    if let Kind::Cat = top.kind {
+        if let Kind::Assert(0) = node(tree, top.first).kind {
+            re.anchored = true;
+        }
+    }
+    let mut set = EMPTY;
+    if !first_set(tree, tree.top, &mut set, LEVELS) {
+        re.first = Some(set);
+    }
+    re.emit(tree, tree.top, LEVELS);
+    re.ops.push(Op::Match);
+    re
+}
+fn node(tree: &Tree, i: usize) -> Node {
+    match tree.nodes.get(i) {
+        Some(&n) => n,
+        None => Node { kind: Kind::Empty, first: 0, next: 0 },
+    }
+}
+
+impl Regex {
+    fn place(&mut self) -> usize {
+        self.ops.push(Op::Match);
+        self.ops.len().saturating_sub(1)
+    }
+    fn fill(&mut self, at: usize, op: Op) {
+        if let Some(x) = self.ops.get_mut(at) {
+            *x = op;
+        }
+    }
+    // depth: depth
+    fn emit(&mut self, tree: &Tree, at: usize, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let n = node(tree, at);
+        match n.kind {
+            Kind::Empty => {}
+            Kind::In(set) => self.ops.push(match set.only() {
+                Some(b) => Op::Byte(b),
+                None => Op::In(set),
+            }),
+            Kind::Cat => {
+                let mut item = n.first;
+                let mut turns = tree.nodes.len();
+                // size: .turns
+                'items: while item != 0 && turns > 0 {
+                    turns -= 1;
+                    self.emit(tree, item, depth - 1);
+                    item = node(tree, item).next;
+                }
+            }
+            Kind::Alt => {
+                let mut jumps = Vec::new();
+                let mut item = n.first;
+                let mut turns = tree.nodes.len();
+                // size: .turns
+                'options: while item != 0 && turns > 0 {
+                    turns -= 1;
+                    let next = node(tree, item).next;
+                    if next == 0 {
+                        self.emit(tree, item, depth - 1);
+                    } else {
+                        let split = self.place();
+                        self.emit(tree, item, depth - 1);
+                        jumps.push(self.place());
+                        let after = self.ops.len();
+                        self.fill(split, Op::Split(split.saturating_add(1), after));
+                    }
+                    item = next;
+                }
+                let end = self.ops.len();
+                for &j in &jumps {
+                    self.fill(j, Op::Jump(end));
+                }
+            }
+            Kind::Repeat { min, max, greedy } => self.repeat(tree, n.first, min, max, greedy, depth - 1),
+            Kind::Group(k) => {
+                let slot = k.saturating_mul(2);
+                self.ops.push(Op::Save(slot));
+                self.emit(tree, n.first, depth - 1);
+                self.ops.push(Op::Save(slot.saturating_add(1)));
+            }
+            Kind::Assert(kind) => self.ops.push(match kind {
+                0 => Op::Start,
+                1 => Op::LineStart,
+                2 => Op::End,
+                3 => Op::LineEnd,
+                4 => Op::AbsoluteEnd,
+                5 => Op::Word(true),
+                6 => Op::Word(false),
+                _ => Op::Last,
+            }),
+            Kind::Back(k, icase) => self.ops.push(Op::Back(k, icase)),
+            Kind::Look { ahead, negate } => {
+                let look = self.place();
+                self.emit(tree, n.first, depth - 1);
+                self.ops.push(Op::Match);
+                let end = self.ops.len();
+                self.fill(look, Op::Look { ahead, negate, end });
+            }
+        }
+    }
+    // depth: depth
+    fn repeat(&mut self, tree: &Tree, inner: usize, min: usize, max: usize, greedy: bool, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        if let Kind::In(set) = node(tree, inner).kind {
+            self.ops.push(Op::Many { set, min, max, greedy });
+            return;
+        }
+        if min == 0 && max == 1 {
+            let split = self.place();
+            self.emit(tree, inner, depth - 1);
+            let end = self.ops.len();
+            let start = split.saturating_add(1);
+            self.fill(split, if greedy { Op::Split(start, end) } else { Op::Split(end, start) });
+            return;
+        }
+        let slot = self.slots;
+        let mark = slot.saturating_add(1);
+        self.slots = slot.saturating_add(2);
+        self.ops.push(Op::Zero(slot));
+        let test = self.place();
+        self.ops.push(Op::Mark(mark));
+        self.emit(tree, inner, depth - 1);
+        self.ops.push(Op::Moved(mark));
+        self.ops.push(Op::Jump(test));
+        let end = self.ops.len();
+        self.fill(test, Op::Count { slot, min, max, greedy, end });
+    }
+}
+
+/// Collects the bytes that a match can start with. True when it can match nothing at all.
+// depth: depth
+fn first_set(tree: &Tree, at: usize, set: &mut Set, depth: usize) -> bool {
+    if depth == 0 {
+        *set = ALL;
+        return true;
+    }
+    let n = node(tree, at);
+    match n.kind {
+        Kind::Empty => true,
+        Kind::Assert(_) => true,
+        Kind::Look { .. } => true,
+        Kind::Back(..) => {
+            *set = ALL;
+            true
+        }
+        Kind::In(x) => {
+            *set = set.or(x);
+            false
+        }
+        Kind::Cat => {
+            let mut item = n.first;
+            let mut turns = tree.nodes.len();
+            // size: .turns
+            'items: while item != 0 && turns > 0 {
+                turns -= 1;
+                if !first_set(tree, item, set, depth - 1) {
+                    return false;
+                }
+                item = node(tree, item).next;
+            }
+            true
+        }
+        Kind::Alt => {
+            let mut empty = false;
+            let mut item = n.first;
+            let mut turns = tree.nodes.len();
+            // size: .turns
+            'options: while item != 0 && turns > 0 {
+                turns -= 1;
+                if first_set(tree, item, set, depth - 1) {
+                    empty = true;
+                }
+                item = node(tree, item).next;
+            }
+            empty
+        }
+        Kind::Repeat { min, .. } => first_set(tree, n.first, set, depth - 1) || min == 0,
+        Kind::Group(_) => first_set(tree, n.first, set, depth - 1),
+    }
+}

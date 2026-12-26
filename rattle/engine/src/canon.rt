@@ -1,0 +1,447 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Canon's maker notes, as far as they are not plain directories and blocks.
+
+use crate::numbers::format_size;
+use crate::vm::length;
+use crate::{Dir, Et, SELF};
+use base::bytes::{cat, copy, cut, part, size, without_end};
+use base::numbers::{count_text, int_text};
+use store::names::{env, field, table};
+use store::{Conv, Field, V};
+
+/// Where the curves of a lens correction start, in units of two bytes, and how many samples each has.
+#[derive(Clone, Copy)]
+struct Curves {
+    /// The vignetting curve, unless this camera has none.
+    light: Option<usize>,
+    axis: usize,
+    distortion: usize,
+    /// A second distortion curve.
+    second: Option<usize>,
+    samples: usize,
+}
+
+impl<'f> Et<'f> {
+    /// Values one after the other, whose sizes can depend on earlier values.
+    pub(crate) fn process_serial_data(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        self.no_unknown = true;
+        let values = self.s.hash();
+        let mut at: usize = 0;
+        for index in 0..10_000usize {
+            let id = count_text(index);
+            if self.s.infos(t, &id).1 == 0 || at > d.len() {
+                break;
+            }
+            let Some(i) = self.plain_info(t, &id, depth) else { break };
+            let Some((format, count)) = self.serial_size(i, t, values, d.len(), at, depth) else { break };
+            let unit = format_size(&format);
+            let len = if unit > 0 { count.saturating_mul(unit) } else { count };
+            if at.saturating_add(len) > d.len() {
+                break;
+            }
+            let v = self.read_value(d, at, &format, Some(count), d.len().saturating_sub(at));
+            if !v.is_def() {
+                break;
+            }
+            if let V::Hash(h) = values {
+                self.s.put(h, &id, v);
+            }
+            if self.s.has(i, field::SubDirectory) {
+                if let Some(own) = self.s.sub_table(i) {
+                    let mut sub = Dir::new(part(d, at, len));
+                    sub.data_pos = dir.data_pos.wrapping_add(length(at));
+                    sub.relative = true;
+                    self.process(&mut sub, own, None, depth);
+                }
+            } else if count > 0 {
+                self.found_tag(i, v, depth);
+            }
+            at = at.saturating_add(len);
+        }
+        self.no_unknown = false;
+        true
+    }
+    /// The format of a value, and how many there are of it. None if its rule fails.
+    fn serial_size(&mut self, i: u32, t: u32, values: V, len: usize, at: usize, depth: usize) -> Option<(Vec<u8>, usize)> {
+        if depth == 0 {
+            return None;
+        }
+        let mut format = copy(b"int8u");
+        if let Some(own) = self.s.field_text(i, field::Format) {
+            format = self.s.copy(own);
+        } else {
+            let default = self.s.meta(t).format;
+            if default.len > 0 {
+                format = self.s.copy(default);
+            }
+        }
+        if let Some(Conv::Snippet(code)) = self.s.field_conv(i, field::FormatCount) {
+            let f = self.frame();
+            self.set_slot(f, env::s_self, V::Host(SELF));
+            self.set_slot(f, env::s_size, V::size(len));
+            self.set_raw(f, env::h_val, values);
+            let r = self.snippet(code, f, depth - 1);
+            self.release(f);
+            return match r {
+                Ok(v) => Some((format, self.s.count(v))),
+                Err(_) => None,
+            };
+        }
+        let (name, count) = match cut(&format, b'[') {
+            (f, Some(rest)) => (copy(f), base::numbers::read_unsigned(without_end(rest, b"]")).unwrap_or(1)),
+            (_, None) => {
+                let count = if format.as_slice() == b"string" { len.saturating_sub(at) } else { 1 };
+                return Some((format, count));
+            }
+        };
+        Some((name, if count < 0x7fff_ffff { count as usize } else { 0x7fff_ffff }))
+    }
+
+    // ---- Custom functions
+
+    pub(crate) fn process_canon_custom(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        let len = self.size16(d, 0);
+        if len != d.len() {
+            // The D60 leaves out the size itself.
+            let model = self.text(b"Model");
+            if len.saturating_add(2) != d.len() || !self.matches_text(b"\\bD60\\b", &model) {
+                self.warn(b"Invalid CanonCustom data", depth);
+                return false;
+            }
+        }
+        for i in 1..(d.len().saturating_add(1)) / 2 {
+            let n = self.size16(d, i.saturating_mul(2));
+            self.custom_tag(t, n / 256, V::size(n % 256), 1, depth);
+        }
+        true
+    }
+    fn custom_tag(&mut self, t: u32, id: usize, v: V, count: usize, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let id = count_text(id);
+        if t == table::CanonCustom_Functions2 && self.s.infos(t, &id).1 == 0 {
+            if let Some(i) = self.plain_info(t, &id, depth) {
+                // "CanonCustom_Functions2_0x0abc" gets a better name than that of other unknown tags.
+                let name = self.s.copy(self.s.info(i).name);
+                if let Some(rest) = base::bytes::after(&name, b"CanonCustom_Functions") {
+                    let mut text = copy(b"Canon Custom Functions ");
+                    for &b in rest {
+                        text.push(if b == b'_' { b' ' } else { b });
+                    }
+                    let text = self.s.keep(&text);
+                    let new = self.s.with_field(i, field::Description, Field::S(text));
+                    self.s.add_info(t, new);
+                }
+            }
+        }
+        self.handle_as(t, &id, v, b"int32u", Some(count), depth);
+    }
+    pub(crate) fn process_canon_custom2(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 2 {
+            return false;
+        }
+        if self.size16(d, 0) != d.len() || d.len() < 8 {
+            self.warn(b"Invalid CanonCustom2 data", depth);
+            return false;
+        }
+        let mut at: usize = 8;
+        // size: length .d - .at
+        'groups: while at < d.len() && d.len() - at >= 12 {
+            let (group, len, count) = (self.size32(d, at), self.size32(d, at + 4), self.n32(d, length(at + 8)));
+            if len < 8 {
+                break;
+            }
+            let end = at.saturating_add(4).saturating_add(len);
+            at += 12;
+            if end > d.len() {
+                self.warn(&cat(&[b"Corrupted CanonCustom2 group ", &count_text(group)]), depth);
+                return false;
+            }
+            let found = length(self.custom_group(part(d, 0, end), t, at, depth));
+            if found != count {
+                let missing = count.wrapping_sub(found);
+                let t = cat(&[b"Missing ", &int_text(missing), b" entries in CanonCustom2 group ", &count_text(group), b" directory"]);
+                self.minor(&t, depth);
+            }
+            if end > at {
+                at = end;
+            }
+        }
+        if at != d.len() {
+            self.warn(b"Possibly corrupted CanonCustom2 data", depth);
+            return false;
+        }
+        true
+    }
+    /// Reads the tags of a group, which ends where `d` does. Returns how many there are.
+    fn custom_group(&mut self, d: &[u8], t: u32, from: usize, depth: usize) -> usize {
+        if depth == 0 {
+            return 0;
+        }
+        let depth = depth - 1;
+        let mut at = from;
+        let mut found: usize = 0;
+        // size: length .d - .at
+        'tags: while at < d.len() && d.len() - at > 8 {
+            let (id, mut num) = (self.size32(d, at), self.size32(d, at + 4));
+            let next = num.saturating_mul(4).saturating_add(at + 8);
+            if next > d.len() {
+                break;
+            }
+            if id == 0x70c && num == 0x66 && next + 8 < d.len() && self.size32(d, next + 4) == 0x70f {
+                self.minor(b"Fixed incorrect CanonCustom tag 0x70c size", depth);
+                num += 1;
+            }
+            at += 8;
+            let v = self.read_value(d, at, b"int32s", Some(num), num.saturating_mul(4));
+            self.custom_tag(t, id, v, num, depth);
+            at = at.saturating_add(num.saturating_mul(4));
+            found = found.saturating_add(1);
+        }
+        found
+    }
+
+    // ---- Creative filters
+
+    pub(crate) fn process_canon_filters(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 8 {
+            return false;
+        }
+        let mut at: usize = 8;
+        // Damaged sizes make filters overlap. That should not take much more work than reading all of the data.
+        let mut left = d.len().saturating_mul(4);
+        let mut problem = Vec::new();
+        for i in 0..self.size32(d, 4) {
+            let name = count_text(i);
+            let (len, params) = (self.size32(d, at.saturating_add(4)), self.size32(d, at.saturating_add(8)));
+            let next = at.saturating_add(4).saturating_add(len);
+            let mut end = true;
+            if at.saturating_add(12) > d.len() {
+                problem = cat(&[b"Truncated data for filter ", &name]);
+            } else if next > d.len() {
+                problem = cat(&[b"Invalid size (", &count_text(len), b") for filter ", &name]);
+            } else if let Some(t) = self.filter_params(d, at.saturating_add(12), t, params, &name, &mut left, depth) {
+                // The next filter may still be fine.
+                problem = t;
+                end = left == 0;
+            } else {
+                end = false;
+            }
+            if end {
+                break;
+            }
+            at = next;
+        }
+        if !problem.is_empty() {
+            self.minor(&problem, depth);
+        }
+        true
+    }
+    /// Reads the settings of one filter. Returns what is wrong with them.
+    fn filter_params(&mut self, d: &[u8], from: usize, t: u32, count: usize, filter: &[u8], left: &mut usize, depth: usize) -> Option<Vec<u8>> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let mut at = from;
+        for j in 0..count {
+            let has_entry = at.saturating_add(12) <= d.len() && *left > 0;
+            let (id, n) = (self.size32(d, at), self.size32(d, at.saturating_add(4)));
+            at = at.saturating_add(8);
+            let len = n.saturating_mul(4);
+            if !has_entry || at.saturating_add(len) > d.len() {
+                let what: &[u8] = if has_entry { b"Truncated value for filter " } else { b"Truncated data for filter " };
+                return Some(cat(&[what, filter, b" param ", &count_text(j)]));
+            }
+            *left = left.saturating_sub(len).saturating_sub(8);
+            if !self.spend(len.saturating_add(8), depth) {
+                return None;
+            }
+            let v = self.read_value(d, at, b"int32s", Some(n), len);
+            self.handle(t, &count_text(id), v, depth);
+            at = at.saturating_add(len);
+        }
+        None
+    }
+
+    // ---- Lens corrections, whose layout differs between generations of cameras
+
+    /// The unit of two bytes at a position.
+    fn unit(&self, d: &[u8], i: usize) -> usize {
+        self.size16(d, i.saturating_mul(2))
+    }
+    /// The distortion curve starts with this, for the centre of the image.
+    fn is_centre(&self, d: &[u8], i: usize) -> bool {
+        self.unit(d, i) == 16384
+    }
+    fn find_curves(&self, d: &[u8]) -> Option<Curves> {
+        if d.len() < 200 {
+            return None;
+        }
+        let sized = self.unit(d, 1) == d.len();
+        let first = self.unit(d, 8);
+        let (light, axis, distortion, most): (usize, usize, usize, usize) = if self.unit(d, 2) == 352 && self.is_centre(d, 545) {
+            (246, 523, 545, 22)
+        } else if sized && first != 0 && self.is_centre(d, 366) {
+            (67, 183, 366, 40)
+        } else if sized && first == 0 && self.is_centre(d, 368) {
+            (69, 185, 368, 16)
+        } else if sized {
+            return self.find_curves_r6(d);
+        } else {
+            return None;
+        };
+        // The distances from the centre get larger and larger.
+        let mut n: usize = 0;
+        let mut previous = 0;
+        for i in 0..most {
+            let x = self.unit(d, i.saturating_add(axis));
+            if x <= previous {
+                break;
+            }
+            previous = x;
+            n = n.saturating_add(1);
+        }
+        if n < 4 || n.saturating_add(distortion).saturating_add(1).saturating_mul(2) > d.len() {
+            return None;
+        }
+        Some(Curves { light: Some(light), axis, distortion, second: None, samples: n })
+    }
+    fn find_curves_r6(&self, d: &[u8]) -> Option<Curves> {
+        let n = self.unit(d, 415);
+        if self.unit(d, 0) % 256 != 96 || !self.is_centre(d, 416) || n < 5 || n > 25 || !self.text(b"Model").ends_with(b"EOS R6") {
+            return None;
+        }
+        let second = self.skip_zeros(d, 416 + n);
+        let axis = self.skip_zeros(d, second.saturating_add(n));
+        let first = self.unit(d, axis);
+        if !self.is_centre(d, second)
+            || axis.saturating_add(n).saturating_sub(1).saturating_mul(2) > d.len()
+            || first == 0
+            || self.unit(d, axis.saturating_add(1)) <= first
+        {
+            return None;
+        }
+        Some(Curves { light: None, axis, distortion: 416, second: Some(second), samples: n - 1 })
+    }
+    fn skip_zeros(&self, d: &[u8], from: usize) -> usize {
+        let mut i = from;
+        // size: length .d - .i
+        'units: while i < d.len() / 2 && self.unit(d, i) == 0 {
+            i += 1;
+        }
+        i
+    }
+    /// Reads the block with the places that were found for the curves, instead of those in the table.
+    pub(crate) fn process_vignetting(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let found = self.find_curves(dir.bytes());
+        // The tags with a value before each curve, the last of which follows them all.
+        let ids: &[&[u8]] = if t == table::Canon_VignettingCorr { &[b"12", b"104", b"220", b"403"] } else { &[b"0", b"102", b"218", b"401", b"462"] };
+        let mut old = Vec::new();
+        'ids: for &id in ids {
+            let (i, count) = self.s.infos(t, id);
+            if count == 1 {
+                // Without the code that would look for the curves by itself.
+                let new = self.s.with_field(i, field::Hook, Field::Flag);
+                self.s.add_info(t, new);
+                old.push(i);
+            }
+        }
+        match found {
+            Some(c) => {
+                // The others also have the centre.
+                let n = c.samples;
+                let more = n.saturating_add(1);
+                let curves = [(c.light, more), (Some(c.axis), n), (Some(c.distortion), more), (c.second, more)];
+                let mut k: usize = 0;
+                'curves: for &(at, n) in &curves {
+                    let (Some(&id), Some(&next)) = (ids.get(k), ids.get(k.saturating_add(1))) else { break };
+                    k = k.saturating_add(1);
+                    if let Some(at) = at {
+                        let place = base::numbers::read_int(next).unwrap_or(0);
+                        self.change(t, id, field::ShiftTo, Field::I(length(at).wrapping_sub(place).wrapping_mul(2)));
+                        let format = self.s.keep(&cat(&[b"int16s[", &count_text(n), b"]"]));
+                        self.change(t, next, field::Format, Field::S(format));
+                    } else {
+                        // There is no such curve. The tag still has to say where the next one is, but is not read.
+                        let format = self.s.keep(b"int16s");
+                        self.change(t, next, field::Format, Field::S(format));
+                        self.change(t, next, field::SubDirectory, Field::Flag);
+                        self.change(t, next, field::Pruned, Field::I(1));
+                    }
+                }
+            }
+            // Past the end, so that none of them is read.
+            None => if let Some(&id) = ids.first() {
+                self.change(t, id, field::ShiftTo, Field::I(1_000_000));
+            },
+        }
+        let ok = self.process_binary(dir, t, depth - 1);
+        'restored: for &i in &old {
+            self.s.add_info(t, i);
+        }
+        ok
+    }
+    /// Gives a field of a tag another value.
+    fn change(&mut self, t: u32, id: &[u8], f: u8, x: Field) {
+        let (i, count) = self.s.infos(t, id);
+        if count == 1 {
+            let new = self.s.with_field(i, f, x);
+            self.s.add_info(t, new);
+        }
+    }
+
+    /// EXIF blocks, each with its size and a number.
+    pub(crate) fn process_exif_info(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        let mut at = size(dir.start);
+        let end = at.saturating_add(size(dir.size()));
+        // size: length .d - .at
+        'blocks: while at.saturating_add(8) < end && at < d.len() {
+            let len = self.size32(d, at);
+            let id = count_text(self.size32(d, at.saturating_add(4)));
+            if len < 8 || at.saturating_add(len) > end || self.s.infos(t, &id).1 == 0 {
+                break;
+            }
+            let from = length(at).wrapping_add(8);
+            let mut sub = Dir::new(d);
+            sub.base = dir.base.wrapping_add(from);
+            sub.data_pos = from.wrapping_neg();
+            sub.start = from;
+            sub.len = Some(length(len).wrapping_sub(8));
+            self.handle_data(t, &id, sub, depth);
+            at = at.saturating_add(len);
+        }
+        true
+    }
+}

@@ -1,0 +1,66 @@
+from RattleGenerated.Prelude use List, None, Option, Some, [], drop, length, take, ℕ, ⊤, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, ◌⊎◌
+from native.List use get_elem?
+from Rattle.core.specs.Text.Str use SameButCase
+from Rattle.cities.types use Cities, City, Span
+from RattleOwnership.References use RefValue
+
+-- ---- What points inside the data
+
+-- A part of data of `size` bytes.
+abbrev pub Inside : (size : ℕ) → Span → Type 0
+Inside size s = s.at + s.len ≤ size
+
+abbrev pub AllInside : (size : ℕ) → List Span → Type 0
+AllInside _ [] = ⊤
+AllInside size (s ∷ rest) = Inside size s × AllInside size rest
+
+-- A city whose name is inside the data, and whose country, region and subregion are in lists of these lengths.
+abbrev pub Fits : (size countries regions subregions : ℕ) → City → Type 0
+Fits size countries regions subregions c =
+    Inside size c.name × (c.country < countries) × (c.region < regions) × (c.subregion < subregions)
+
+abbrev pub AllFit : (size countries regions subregions : ℕ) → List City → Type 0
+AllFit _ _ _ _ [] = ⊤
+AllFit size countries regions subregions (c ∷ rest) =
+    Fits size countries regions subregions c × AllFit size countries regions subregions rest
+
+abbrev pub FitsIn : Cities → City → Type 0
+FitsIn all c = Fits (length all.d) (length all.countries) (length all.regions) (length all.subregions) c
+
+abbrev pub AllBelow : (limit : ℕ) → List ℕ → Type 0
+AllBelow _ [] = ⊤
+AllBelow limit (n ∷ rest) = (n < limit) × AllBelow limit rest
+
+-- ---- What a search by name finds
+
+abbrev pub text : List ℕ → Span → List ℕ
+text d s = take s.len (drop s.at d)
+
+-- A line of a list, or nothing if the list is shorter.
+abbrev pub line : List ℕ → List Span → ℕ → List ℕ
+line d list i = elim (get_elem? list i) [ Some s ↦ text d s | None ↦ [] ]
+
+-- Whether `place` is the code of the city's country, or the name of its country, region or subregion.
+abbrev pub LiesIn : (d : List ℕ) (countries regions subregions : List Span) → City → (place : List ℕ) → Type 0
+LiesIn d countries regions subregions c place =
+    SameButCase (take 2 (line d countries c.country)) place
+    ⊎ SameButCase (drop 2 (line d countries c.country)) place
+    ⊎ SameButCase (line d regions c.region) place
+    ⊎ SameButCase (line d subregions c.subregion) place
+
+abbrev pub LiesInAll : (d : List ℕ) (countries regions subregions : List Span) → City → List (RefValue (List ℕ)) → Type 0
+LiesInAll _ _ _ _ _ [] = ⊤
+LiesInAll d countries regions subregions c (place ∷ rest) =
+    LiesIn d countries regions subregions c place.now × LiesInAll d countries regions subregions c rest
+
+abbrev pub IsNamed : Cities → City → (name : List ℕ) → (places : List (RefValue (List ℕ))) → Type 0
+IsNamed all c name places =
+    SameButCase (text all.d c.name) name × LiesInAll all.d all.countries all.regions all.subregions c places
+
+abbrev pub IsNamedAt : Cities → (i : ℕ) → (name : List ℕ) → (places : List (RefValue (List ℕ))) → Type 0
+IsNamedAt all i name places = (c : City) × (get_elem? all.cities i ≡ Some c) × IsNamed all c name places
+
+-- How many of a list have some property.
+abbrev pub Counted : {A : Type 0} → (A → Type 0) → List A → ℕ → Type 0
+Counted _ [] n = n ≡ 0
+Counted P (x ∷ rest) n = (P x × ((m : ℕ) × (n ≡ m + 1) × Counted P rest m)) ⊎ (¬ (P x) × Counted P rest n)

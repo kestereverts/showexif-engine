@@ -1,0 +1,190 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Reads the rows of a picture, one channel after the other, and makes them smaller.
+
+use crate::Shape;
+use base::bytes::{exact, tail};
+use base::floats::from_single_bits;
+
+#[derive(Drop)]
+pub struct Rows<'a> {
+    /// The rows that are still to come.
+    data: &'a [u8],
+    /// Packed rows have a table in front with their sizes. This is what is left of it.
+    sizes: Option<&'a [u8]>,
+    /// Whether those sizes have 4 bytes, and not 2.
+    large: bool,
+}
+impl<'a> Rows<'a> {
+    /// `data` starts with how the rows are stored. It has to have as many as are used, so that a small file can't ask for
+    /// much room.
+    pub fn new(data: &'a [u8], shape: &Shape, channels: usize, used: usize, large: bool) -> Option<Rows<'a>> {
+        let rest = tail(data, 2);
+        match crate::number16(data, 0)? {
+            0 => {
+                let size = used.checked_mul(shape.height)?.checked_mul(shape.row_size())?;
+                Some(Rows { data: exact(rest, 0, size)?, sizes: None, large })
+            }
+            1 => {
+                let size = channels.checked_mul(shape.height)?.checked_mul(if large { 4 } else { 2 })?;
+                Some(Rows { data: tail(rest, size), sizes: Some(exact(rest, 0, size)?), large })
+            }
+            _ => None,
+        }
+    }
+    /// The next row as it is stored.
+    fn next(&mut self, row_size: usize) -> Option<&'a [u8]>
+        ensures {
+            (row : _) → result ≡ Some row → self.old.sizes ≡ None → length row.now ≡ row_size
+        }
+    {
+        let size = match self.sizes {
+            None => row_size,
+            Some(sizes) => {
+                self.sizes = Some(tail(sizes, if self.large { 4 } else { 2 }));
+                if self.large { crate::number32(sizes, 0)? } else { crate::number16(sizes, 0)? }
+            }
+        };
+        let row = exact(self.data, 0, size)?;
+        self.data = tail(self.data, size);
+        Some(row)
+    }
+    /// The next row with one byte after the other. `unpacked` has room for it.
+    fn read<'b>(&mut self, row_size: usize, unpacked: &'b mut Vec<u8>) -> Option<&'b [u8]>
+    where
+        'a: 'b,
+        ensures { (row : _) → result ≡ Some row → row_size ≤ length row.now }
+    {
+        let is_packed = self.sizes.is_some();
+        let row = self.next(row_size)?;
+        if !is_packed {
+            return Some(row);
+        }
+        unpack(row, row_size, unpacked)?;
+        Some(&unpacked[..])
+    }
+    /// Adds the bytes of the next channel, a byte for each pixel of the smaller picture.
+    pub fn read_channel(&mut self, shape: &Shape, out: &mut Vec<u8>) -> Option<()>
+        ensures { result ≡ Some tt → length out.new ≡ length out.old + shape.now.w * shape.now.h }
+    {
+        let s = *shape;
+        let row_size = s.row_size();
+        let mut unpacked = Vec::new();
+        let mut sums: Vec<u32> = Vec::with_capacity(s.w);
+        // inv: (length .sums ≡ .i) × specs.AllAtMost 0 .sums
+        'sums: for i in 0..s.w {
+            sums.push(0);
+        }
+        // inv: (length .sums ≡ .s.w) × specs.AllAtMost 0 .sums × (length .out.old ≡ length .args.out.old + .s.w * .line)
+        for line in 0..s.h {
+            if s.average && s.factor > 1 {
+                // inv: (length .sums ≡ .s.w) × specs.AllAtMost (.part * (255 * .s.factor)) .sums
+                'parts: for part in 0..s.factor {
+                    add(self.read(row_size, &mut unpacked)?, shape, &mut sums);
+                }
+                average(&mut sums, s.factor, out);
+            } else {
+                pick(self.read(row_size, &mut unpacked)?, shape, out);
+                'others: for _ in 1..s.factor {
+                    self.next(row_size)?;
+                }
+            }
+        }
+        // The last rows can be too few for a row of the smaller picture.
+        'rest: for _ in s.h * s.factor..s.height {
+            self.next(row_size)?;
+        }
+        Some(())
+    }
+}
+
+/// PackBits. A row that turns out shorter than it should be means damage.
+fn unpack(d: &[u8], size: usize, out: &mut Vec<u8>) -> Option<()>
+    ensures { result ≡ Some tt → size ≤ length out.new }
+{
+    out.clear();
+    let mut at = 0;
+    // size: length .d - .at
+    'runs: while out.len() < size {
+        let n = *d.get(at)?;
+        at += 1;
+        if n < 128 {
+            out.extend_from_slice(exact(d, at, n as usize + 1)?);
+            at += n as usize + 1;
+        } else if n > 128 {
+            let &b = d.get(at)?;
+            'times: for _ in 0..257 - n as usize {
+                out.push(b);
+            }
+            at += 1;
+        }
+    }
+    Some(())
+}
+
+/// A pixel as a byte.
+#[inline(always)]
+fn sample(row: &[u8], depth: usize, x: usize) -> u8
+    requires { (x + 1) * depth ≤ 8 * length row.now }
+    requires { (depth ≡ 1) ⊎ (depth ≡ 8) ⊎ (depth ≡ 16) ⊎ (depth ≡ 32) }
+{
+    match depth {
+        1 => if (row[x / 8] >> (7 - x % 8)) & 1 == 1 { 0 } else { 255 },
+        8 => row[x],
+        16 => row[2 * x],
+        _ => {
+            let i = 4 * x;
+            crate::colour::encode(from_single_bits(u32::from_be_bytes([row[i], row[i + 1], row[i + 2], row[i + 3]])))
+        }
+    }
+}
+/// Adds one row to the picture, with the first of every few pixels.
+fn pick(row: &[u8], shape: &Shape, out: &mut Vec<u8>)
+    requires { shape.now.width * shape.now.depth ≤ 8 * length row.now }
+    ensures { length out.new ≡ length out.old + shape.now.w }
+{
+    let s = *shape;
+    if s.depth == 8 && s.factor == 1 {
+        out.extend_from_slice(&row[..s.w]);
+        return;
+    }
+    // inv: length .out.old ≡ length .args.out.old + .x
+    for x in 0..s.w {
+        out.push(sample(row, s.depth, x * s.factor));
+    }
+}
+/// Adds the pixels of a row to the sums of those that become one.
+fn add(row: &[u8], shape: &Shape, sums: &mut Vec<u32>)
+    requires { shape.now.width * shape.now.depth ≤ 8 * length row.now }
+    requires { (length sums.old ≡ shape.now.w) × specs.AllAtMost 1415250 sums.old }
+    ensures same { length sums.new ≡ shape.now.w }
+    ensures most { (m : ℕ) → specs.AllAtMost m sums.old → specs.AllAtMost (m + 255 * shape.now.factor) sums.new }
+{
+    let s = *shape;
+    // inv: (length .sums.old ≡ .s.w) × specs.Added .x (255 * .s.factor) .args.sums.old .sums.old
+    for x in 0..s.w {
+        let mut sum: u32 = 0;
+        // inv: .sum ≤ 255 * .k
+        for k in 0..s.factor {
+            sum += sample(row, s.depth, x * s.factor + k) as u32;
+        }
+        sums[x] += sum;
+    }
+}
+/// Adds a row of averages, and starts the sums anew.
+fn average(sums: &mut Vec<u32>, factor: usize, out: &mut Vec<u8>)
+    requires { (0 < factor) × (factor ≤ 75) × specs.AllAtMost (255 * (factor * factor)) sums.old }
+    ensures none { specs.AllAtMost 0 sums.new }
+    ensures { (length sums.new ≡ length sums.old) × (length out.new ≡ length out.old + length sums.old) }
+{
+    let count = (factor * factor) as u32;
+    let mut x = 0;
+    // inv: (length .sums.old ≡ length .args.sums.old) × (.x ≤ length .sums.old)
+    //      × (length .out.old ≡ length .args.out.old + .x) × specs.Emptied .x (255 * (.factor * .factor)) .sums.old
+    // size: length .sums - .x
+    'sums: while x < sums.len() {
+        out.push(((sums[x] + count / 2) / count) as u8);
+        sums[x] = 0;
+        x += 1;
+    }
+}

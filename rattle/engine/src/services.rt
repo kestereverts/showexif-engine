@@ -1,0 +1,788 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Functions of ExifTool that translated code calls but that are written here.
+
+
+use crate::{Dir, Et, LIMIT, Lookup, SELF};
+use base::bytes::{at, cat, copy, place, starts_at, tail};
+use base::floats::F;
+use base::numbers::{count_text, int_text};
+use store::names::{native as n, table};
+use store::{EMPTY, Info, Text, V};
+
+impl<'f> Et<'f> {
+    /// Calls one of these, and adds what it returns to `out`.
+    pub(crate) fn native(&mut self, id: u32, args: Vec<V>, list: bool, out: &mut Vec<V>, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        // Methods and plain functions share these: leave out the object that they were called on.
+        let mut args = args;
+        if let Some(&V::Host(SELF)) = args.first() {
+            if id != LIMIT {
+                let _object = args.remove(0);
+            }
+        }
+        let a = arg(&args, 0);
+        match id {
+            n::ReadValue => {
+                let d = self.s.text_of(self.s.deref(a));
+                let from = self.s.count(arg(&args, 1));
+                let size = if arg(&args, 4).is_def() { self.s.count(arg(&args, 4)) } else { d.len().saturating_sub(from) };
+                let count = if arg(&args, 3).is_def() { Some(self.s.count(arg(&args, 3))) } else { None };
+                let format = self.s.text_of(arg(&args, 2));
+                let v = self.read_value(&d, from, &format, count, size);
+                if list && count != Some(1) {
+                    out.extend_from_slice(&self.words(v));
+                } else {
+                    out.push(v);
+                }
+            }
+            n::GetGroup => {
+                let key = self.s.text_of(a);
+                let (g0, g1) = match self.find_tag(&key) {
+                    Some(tag) => self.groups(tag),
+                    None => (EMPTY, EMPTY),
+                };
+                let which = arg(&args, 1);
+                if which.is_def() && self.s.int(which) == 1 {
+                    out.push(V::Str(g1));
+                } else {
+                    out.push(V::Str(g0));
+                    if list && !which.is_def() {
+                        out.push(V::Str(g1));
+                    }
+                }
+            }
+            n::GetValue => {
+                let key = self.s.text_of(a);
+                let Some(tag) = self.find_tag(&key) else { return };
+                let Some((v, p)) = self.both(tag, depth) else { return };
+                let kind = arg(&args, 1);
+                out.push(if self.s.equals(kind, b"Raw") {
+                    match self.tag(tag) {
+                        Some(t) => t.value,
+                        None => V::Undef,
+                    }
+                } else if self.s.equals(kind, b"ValueConv") {
+                    v
+                } else {
+                    p
+                });
+            }
+            n::GroupMatches => {
+                let mut tags = Vec::new();
+                let keys = match arg(&args, 1) {
+                    V::Arr(k) => self.s.copy_list(k),
+                    k => {
+                        let mut one = Vec::new();
+                        one.push(k);
+                        one
+                    }
+                };
+                for &k in &keys {
+                    let k = self.s.text_of(k);
+                    if let Some(tag) = self.find_tag(&k) {
+                        tags.push(tag);
+                    }
+                }
+                let group = self.s.text_of(a);
+                let mut any = false;
+                'found: for &tag in &self.group_matches(&group, &tags) {
+                    if let Some(t) = self.tag(tag) {
+                        out.push(V::Str(t.key));
+                        any = true;
+                    }
+                    if !list {
+                        break;
+                    }
+                }
+                if !any && !list {
+                    out.push(V::Undef);
+                }
+            }
+            _ => {
+                let v = self.service(id, a, &args, depth);
+                out.push(v);
+            }
+        }
+    }
+    /// Those that return one value.
+    fn service(&mut self, id: u32, a: V, args: &[V], depth: usize) -> V {
+        if depth == 0 {
+            return V::Undef;
+        }
+        let depth = depth - 1;
+        let b = arg(args, 1);
+        match id {
+            LIMIT => {
+                let t = self.s.str(a);
+                if t.len > 60 {
+                    let short = cat(&[self.s.bytes(self.s.slice(t, 0, 55)), b"[...]"]);
+                    self.s.text(&short)
+                } else {
+                    a
+                }
+            }
+            n::Decode => {
+                if !a.is_def() {
+                    return V::Undef;
+                }
+                let from = self.or_utf8(b);
+                let to = self.or_utf8(arg(args, 3));
+                let order = self.s.text_of(arg(args, 2));
+                let t = self.s.text_of(a);
+                let t = self.decode(&t, &from, &order, &to, depth);
+                self.s.text(&t)
+            }
+            n::Encode => {
+                let to = self.s.text_of(b);
+                let order = self.s.text_of(arg(args, 2));
+                let t = self.s.text_of(a);
+                let t = self.decode(&t, b"UTF8", &order, &to, depth);
+                self.s.text(&t)
+            }
+            n::Options => {
+                let name = self.s.text_of(a);
+                self.option(&name)
+            }
+            n::Warn => {
+                let kind = self.s.int(b);
+                let prefix: &[u8] = if kind & 3 == 0 { b"" } else if kind & 3 == 2 { b"[Minor] " } else { b"[minor] " };
+                let t = self.s.text_of(a);
+                self.warn_as(&t, prefix, depth);
+                V::Int(1)
+            }
+            n::Error => {
+                let t = self.s.text_of(a);
+                self.fail(&t, depth);
+                V::Int(1)
+            }
+            n::FoundTag => {
+                let found = match a {
+                    V::Info(i) => {
+                        let (g0, g1) = (self.optional(arg(args, 2)), self.optional(arg(args, 3)));
+                        self.found_in(i, b, g0, g1, depth)
+                    }
+                    _ => {
+                        let name = self.s.text_of(a);
+                        self.found(&name, b, depth)
+                    }
+                };
+                match found {
+                    Some(tag) => match self.tag(tag) {
+                        Some(t) => V::Str(t.key),
+                        None => V::Undef,
+                    },
+                    None => V::Undef,
+                }
+            }
+            n::HandleTag => {
+                if let V::Table(t) = a {
+                    let id = self.s.text_of(b);
+                    self.handle(t, &id, arg(args, 2), depth);
+                }
+                V::Undef
+            }
+            n::GetTagTable => {
+                let name = self.s.text_of(a);
+                let short = base::bytes::after(&name, b"Image::ExifTool::").unwrap_or(&name);
+                match self.s.table_named(short) {
+                    Some(t) => V::Table(t),
+                    None => V::Undef,
+                }
+            }
+            n::GetTagInfo => {
+                let V::Table(t) = a else { return V::Undef };
+                let id = self.s.text_of(b);
+                match self.tag_info(t, &id, None, b"", 0, depth) {
+                    Lookup::Definition(i) => V::Info(i),
+                    _ => V::Undef,
+                }
+            }
+            n::ExtractBinary => {
+                let tag = self.s.text_of(arg(args, 2));
+                match self.extract_binary(self.s.int(a), self.s.int(b), &tag, depth) {
+                    Some(d) => self.s.text(&d),
+                    None => V::Undef,
+                }
+            }
+            n::ExtractImage => {
+                let tag = self.s.text_of(arg(args, 2));
+                let v = self.get(b"EXIF_POS");
+                if v.is_def() && self.s.truthy(b) {
+                    self.as_number(a, b"numeric ge (>=)");
+                    if self.s.int(a) >= self.s.int(v) {
+                        self.as_number(b, b"addition (+)");
+                    }
+                }
+                let v = self.extract_image(self.s.int(a), self.s.int(b), &tag, depth);
+                self.with_size_text(v, b)
+            }
+            n::SetByteOrder => {
+                let order = self.s.text_of(a);
+                V::bool(self.set_order(&order))
+            }
+            n::GetByteOrder => {
+                let order = self.order();
+                self.s.text(order)
+            }
+            n::ToggleByteOrder => {
+                self.big = !self.big;
+                V::Undef
+            }
+            n::Get8u => self.number_in(a, b, b"int8u"),
+            n::Get8s => self.number_in(a, b, b"int8s"),
+            n::Get16u => self.number_in(a, b, b"int16u"),
+            n::Get16s => self.number_in(a, b, b"int16s"),
+            n::Get32u => self.number_in(a, b, b"int32u"),
+            n::Get32s => self.number_in(a, b, b"int32s"),
+            n::Get64u => self.number_in(a, b, b"int64u"),
+            n::GetFloat => self.number_in(a, b, b"float"),
+            n::GetDouble => self.number_in(a, b, b"double"),
+            n::GetRational64u => self.number_in(a, b, b"rational64u"),
+            n::GetRational64s => self.number_in(a, b, b"rational64s"),
+            n::Set16u | n::Set32u => self.write_number(a, b, arg(args, 2), id == n::Set16u),
+            n::SetFileType => {
+                let kind = self.s.text_of(a);
+                self.set_file_type(if a.is_def() { Some(&kind) } else { None }, None, depth);
+                V::Undef
+            }
+            n::OverrideFileType => {
+                let (kind, mime) = (self.s.text_of(a), self.s.text_of(b));
+                let ext = self.s.text_of(arg(args, 2));
+                if self.override_type(&kind, if b.is_def() { Some(&mime) } else { None }) {
+                    self.replace_value(b"FileTypeExtension", &base::bytes::upper(&ext));
+                }
+                V::Undef
+            }
+            n::GetGUID => {
+                let t = self.s.text_of(a);
+                if t.len() != 16 {
+                    return a;
+                }
+                let guid = guid_text(&t);
+                self.s.text(&guid)
+            }
+            n::IsUTF8 => {
+                let t = self.s.text_of(self.s.deref(a));
+                V::Int(base::utf8::kind(&t))
+            }
+            n::GetTagName => {
+                let t = self.s.text_of(a);
+                self.s.text(base::bytes::cut(&t, b' ').0)
+            }
+            n::SetPriorityDir => {
+                self.set_priority_dir();
+                V::Undef
+            }
+            n::timegm | n::timelocal => {
+                // sec, min, hour, day, month from 0, year
+                let year = self.s.int(arg(args, 5));
+                let year = if year < 1000 { year.wrapping_add(1900) } else { year };
+                let month = self.s.int(arg(args, 4)).wrapping_add(1);
+                let (day, hour) = (self.s.int(arg(args, 3)), self.s.int(arg(args, 2)));
+                V::Int(base::calendar::timegm(year, month, day, hour, self.s.int(b), self.s.int(a)))
+            }
+            n::DecodeBase64 => {
+                let d = base64(&self.s.text_of(a));
+                let v = self.s.text(&d);
+                self.s.cell(v)
+            }
+            n::NextTagKey => {
+                let t = self.s.text_of(a);
+                let next = match crate::tags::copy_number(&t) {
+                    Some(k) => {
+                        let open = base::bytes::rfind(&t, b" (").unwrap_or(t.len());
+                        let next = base::numbers::read_int(k).unwrap_or(0).wrapping_add(1);
+                        cat(&[base::bytes::part(&t, 0, open), b" (", &int_text(next), b")"])
+                    }
+                    None => cat(&[&t, b" (1)"]),
+                };
+                if self.has_tag(&next) { self.s.text(&next) } else { V::Undef }
+            }
+            n::ProcessBinaryPLIST => {
+                let V::Hash(h) = a else { return V::Undef };
+                let d = self.s.text_of(self.s.deref(self.s.member(a, b"DataPt")));
+                let t = match b {
+                    V::Table(t) => Some(t),
+                    _ => None,
+                };
+                let order = self.big;
+                let v = self.binary_plist(&d, t, depth);
+                self.big = order;
+                self.s.put(h, b"Value", v);
+                V::bool(v.is_def())
+            }
+            n::ProcessDirectory => {
+                let (V::Hash(_), V::Table(t)) = (a, b) else { return V::Undef };
+                let d = self.s.text_of(self.s.deref(self.s.member(a, b"DataPt")));
+                let mut dir = Dir::new(&d);
+                dir.start = self.s.int(self.s.member(a, b"DirStart"));
+                dir.relative = true;
+                V::bool(self.process(&mut dir, t, None, depth))
+            }
+            n::ExtractMPImages => {
+                self.extract_mp_images(depth);
+                V::Undef
+            }
+            n::MakeTiffHeader => {
+                let d = tiff_header(self.s.int(a), self.s.int(b), self.s.int(arg(args, 2)), self.s.int(arg(args, 3)));
+                self.s.text(&d)
+            }
+            n::FixOffsets => {
+                // Sanyo's pointers are useless, but the values follow each other after the directory.
+                if self.s.int(arg(args, 3)) != 0x100 {
+                    let (end, size) = (self.s.int(b), self.s.int(arg(args, 2)));
+                    self.fixed_offset = Some((end, end.wrapping_add(size).wrapping_add(size & 1)));
+                }
+                V::Undef
+            }
+            n::ReadODD => {
+                let from = self.s.int(a);
+                if from == 0 {
+                    return V::Undef;
+                }
+                let d = tail(self.file, base::bytes::size(from));
+                match original_decision_data(d, self.big) {
+                    Ok(n) => {
+                        let v = self.s.text(base::bytes::part(d, 0, n));
+                        self.s.cell(v)
+                    }
+                    Err(e) => {
+                        self.warn(&e, depth);
+                        V::Undef
+                    }
+                }
+            }
+            n::CalcRotation => self.rotation(),
+            n::ParseItemLocation => {
+                let d = self.s.text_of(a);
+                self.parse_item_location(&d, depth);
+                V::Undef
+            }
+            n::ParseItemInfoEntry => {
+                let d = self.s.text_of(a);
+                self.parse_item_info(&d, depth);
+                V::Undef
+            }
+            n::ParseItemPropAssoc => {
+                let d = self.s.text_of(a);
+                self.parse_item_properties(&d, depth);
+                V::Undef
+            }
+            n::ParseContentDescribes => {
+                let d = self.s.text_of(a);
+                self.parse_content_describes(&d, depth);
+                V::Undef
+            }
+            n::SetARW => {
+                self.set_text(b"TIFF_TYPE", b"ARW");
+                self.override_type(b"ARW", None);
+                let v = self.s.text_of(self.s.deref(a));
+                if v.len() != 4 || !self.is(b"Model", b"DSLR-A100") {
+                    return V::Int(1);
+                }
+                // The original files of this camera have the position of the image here, not that of a directory.
+                let mut dir = Dir::new(b"");
+                dir.start = self.n32(&v, 0);
+                dir.raf = Some(self.file);
+                V::bool(self.is_valid_ifd(&dir, false))
+            }
+            n::Decipher => {
+                if let V::Ref(c) = a {
+                    let mut d = self.s.text_of(self.s.load(c));
+                    crate::sony::decipher(&mut d);
+                    let v = self.s.text(&d);
+                    self.s.set_cell(c, v);
+                }
+                V::Undef
+            }
+            n::ConvertDateTime | n::ConvertFileName => a,
+            n::VPrint | n::HDump | n::EEWarn => V::Int(1),
+            _ => V::Undef,
+        }
+    }
+    fn or_utf8(&self, v: V) -> Vec<u8> {
+        if v.is_def() { self.s.text_of(v) } else { copy(b"UTF8") }
+    }
+    fn optional(&mut self, v: V) -> Option<Text> {
+        if v.is_def() { Some(self.s.str(v)) } else { None }
+    }
+    /// A number in binary data that code refers to.
+    fn number_in(&mut self, d: V, from: V, format: &[u8]) -> V {
+        let t = self.s.deref(d);
+        let t = self.s.str(t);
+        let from = self.s.count(from);
+        // Perl reads these with a template that skips to the position first.
+        let skips = match format {
+            b"int8u" | b"int8s" | b"int16u" | b"int32u" => 0,
+            b"rational64u" => 4,
+            _ => return self.number_near(t, from, format),
+        };
+        if from.saturating_add(skips) > t.len as usize {
+            self.failed = Some(b"'x' outside of string in unpack");
+            return V::Undef;
+        }
+        self.number_near(t, from, format)
+    }
+    fn number_near(&mut self, t: Text, from: usize, format: &[u8]) -> V {
+        // Only as many bytes as the longest format takes.
+        let d = self.s.copy(self.s.slice(t, from, 16));
+        self.number(&d, 0, crate::numbers::format(format)).unwrap_or(V::Undef)
+    }
+    /// Writes a number over binary data that code refers to, if there is any, and returns its bytes.
+    fn write_number(&mut self, v: V, into: V, from: V, short: bool) -> V {
+        let n = (self.s.int(v) & 0xffff_ffff) as u32;
+        let mut b = Vec::new();
+        if short {
+            let n = (n & 0xffff) as u16;
+            b.extend_from_slice(&if self.big { n.to_be_bytes() } else { n.to_le_bytes() });
+        } else {
+            b.extend_from_slice(&if self.big { n.to_be_bytes() } else { n.to_le_bytes() });
+        }
+        if let V::Ref(c) = into {
+            let d = self.s.text_of(self.s.load(c));
+            let from = self.s.count(from);
+            if from <= d.len() && b.len() <= d.len().saturating_sub(from) {
+                let new = cat(&[base::bytes::part(&d, 0, from), &b, tail(&d, from.saturating_add(b.len()))]);
+                let v = self.s.text(&new);
+                self.s.set_cell(c, v);
+            }
+        }
+        self.s.text(&b)
+    }
+
+    /// A note of a size, with the text of that size. In a damaged file it may be more than a number.
+    fn with_size_text(&mut self, v: V, size: V) -> V {
+        let V::Ref(c) = v else { return v };
+        let t = self.s.text_of(size);
+        let (old, new) = (self.s.text_of(self.s.load(c)), cat(&[b"Binary data ", &t, b" bytes"]));
+        if old != cat(&[b"Binary data ", &int_text(self.s.int(size)), b" bytes"]) {
+            return v;
+        }
+        let new = self.s.text(&new);
+        self.s.cell(new)
+    }
+    /// An embedded image, or a note of its size when it was not asked for.
+    pub(crate) fn extract_image(&mut self, offset: i64, len: i64, tag: &[u8], depth: usize) -> V {
+        if depth == 0 || len <= 0 || self.is(b"FILE_TYPE", b"XMP") {
+            return V::Undef;
+        }
+        let depth = depth - 1;
+        let from = offset.wrapping_sub(self.int(b"EXIF_POS"));
+        let mut d = Vec::new();
+        let mut have = false;
+        if from >= 0 && self.exif.len > 0 {
+            if let Some(b) = base::bytes::exact(self.s.bytes(self.exif), place(from), place(len)) {
+                d = copy(b);
+                have = true;
+            }
+        }
+        if !have {
+            match self.extract_binary(offset, len, tag, depth) {
+                Some(b) => d = b,
+                None => return V::Undef,
+            }
+            // Some files of the Sony A100 give a position that lost its high bits.
+            let wrong = tag == b"ThumbnailImage" && offset < 0x1_0000 && self.is(b"TIFF_TYPE", b"ARW") && self.is(b"Model", b"DSLR-A100");
+            if wrong && !d.starts_with(b"\xff\xd8\xff") && !d.starts_with(b"Binary data") {
+                if let Some(b) = self.extract_binary(offset.wrapping_add(0x1_0000), len, tag, depth) {
+                    if b.starts_with(b"\xff\xd8\xff") {
+                        d = b;
+                        self.minor(b"Adjusted incorrect A100 ThumbnailOffset", depth);
+                    }
+                }
+            }
+        }
+        if d.as_slice() == b"none" {
+            return V::Undef;
+        }
+        // Some Minolta cameras get the first byte wrong.
+        if starts_at(&d, 1, b"\xd8\xff\xdb") {
+            if let Some(b) = d.first_mut() {
+                *b = 0xff;
+            }
+        }
+        if self.is_requested(tag) && !d.starts_with(b"\xff\xd8\xff") && !d.starts_with(b"Binary data") {
+            self.minor(&cat(&[tag, b" is not a valid JPEG image"]), depth);
+            return V::Undef;
+        }
+        let v = self.s.text(&d);
+        self.s.cell(v)
+    }
+    /// Whether this is the one binary tag that was asked for.
+    pub(crate) fn is_requested(&self, tag: &[u8]) -> bool {
+        match self.request {
+            Some(r) => self.s.bytes(r).eq_ignore_ascii_case(tag),
+            None => false,
+        }
+    }
+    /// Data from anywhere in the file, or a note of its size unless it was asked for.
+    pub(crate) fn extract_binary(&mut self, offset: i64, len: i64, tag: &[u8], depth: usize) -> Option<Vec<u8>> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let preview = tag == b"PreviewImage";
+        if preview {
+            self.set(b"PreviewImageStart", V::Int(offset));
+            self.set(b"PreviewImageLength", V::Int(len));
+        }
+        if !tag.is_empty() && !self.is_requested(tag) {
+            return Some(cat(&[b"Binary data ", &int_text(len), b" bytes"]));
+        }
+        if offset >= 0 {
+            if let Some(d) = base::bytes::exact(self.file, place(offset), base::bytes::size(len)) {
+                return Some(copy(d));
+            }
+        }
+        if preview && !self.building {
+            self.set(b"PreviewError", V::Int(1));
+        } else {
+            let what = if tag.is_empty() { b"binary data" } else { tag };
+            self.warn_if(&cat(&[b"Error reading ", what, b" from file"]), preview, depth);
+        }
+        None
+    }
+    pub(crate) fn found_binary(&mut self, name: &[u8], d: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let v = if self.request.is_some() { self.s.text(d) } else { self.s.text(&cat(&[b"Binary data ", &count_text(d.len()), b" bytes"])) };
+        self.found(name, v, depth - 1);
+    }
+    /// The pictures that a list in the file points to, for each entry of the list.
+    fn extract_mp_images(&mut self, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut preview = false;
+        for i in 1..1000usize {
+            let number = cat(&[b" (", &count_text(i), b")"]);
+            let more = self.has_tag(&cat(&[b"MPImageStart", &number]));
+            let suffix = if more { number } else { Vec::new() };
+            let offset = self.value_of(&cat(&[b"MPImageStart", &suffix]), depth);
+            let len = self.value_of(&cat(&[b"MPImageLength", &suffix]), depth);
+            let kind = self.value_of(&cat(&[b"MPImageType", &suffix]), depth);
+            let (offset, len, kind) = (self.s.int(offset), self.s.int(len), self.s.int(kind));
+            if offset != 0 && len != 0 {
+                let mut tag = cat(&[b"MPImage", &count_text(i)]);
+                if !preview && kind & 0x0f_0000 == 0x01_0000 {
+                    tag = copy(b"PreviewImage");
+                    preview = true;
+                }
+                let v = self.extract_image(offset, len, &tag, depth);
+                if v.is_def() {
+                    self.add_composite(&tag);
+                    let (mut g0, mut g1) = (EMPTY, EMPTY);
+                    if let Some(from) = self.find_tag(&cat(&[b"MPImageStart", &suffix])) {
+                        let groups = self.groups(from);
+                        g0 = groups.0;
+                        g1 = groups.1;
+                    }
+                    if let Lookup::Definition(info) = self.tag_info(table::Extra, &tag, None, b"", 0, depth) {
+                        self.found_in(info, v, Some(g0), Some(g1), depth);
+                    }
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+    }
+    /// Makes sure that there is a definition for a picture's name.
+    fn add_composite(&mut self, tag: &[u8]) {
+        if self.s.infos(table::Extra, tag).1 > 0 {
+            return;
+        }
+        let (own, name) = (self.s.keep(b"Composite"), self.s.keep(tag));
+        let draft = self.s.draft(table::Extra, name, name);
+        let i = self.s.new_info(Info { g0: own, g1: own, ..draft }, &[]);
+        self.s.add_info(table::Extra, i);
+    }
+
+    /// How far the picture of a film is turned, by the matrix of its track.
+    fn rotation(&mut self) -> V {
+        let mut track = None;
+        for i in 0..1000usize {
+            let Some((group, v)) = self.nth(b"HandlerType", i) else { break };
+            if self.s.equals(v, b"vide") {
+                track = Some(group);
+                break;
+            }
+        }
+        let Some(track) = track else { return V::Undef };
+        'matrices: for i in 0..1000usize {
+            let Some((group, v)) = self.nth(b"MatrixStructure", i) else { break };
+            if !self.s.is(group, self.s.bytes(track)) {
+                continue;
+            }
+            let m = self.words(v);
+            let (a, b) = (self.s.num(arg(&m, 0)), self.s.num(arg(&m, 1)));
+            if m.len() < 2 || (a == 0.0 && b == 0.0) {
+                return V::Undef;
+            }
+            // ExifTool's own value of pi, so that the last digits are the same.
+            let mut angle: F = base::floats::atan2(b, a) * 180.0 / 3.14159;
+            if angle < 0.0 {
+                angle += 360.0;
+            }
+            return V::Num((angle * 1000.0 + 0.5).trunc() / 1000.0);
+        }
+        V::Undef
+    }
+    /// The group and the value of a copy of a tag.
+    fn nth(&mut self, name: &[u8], i: usize) -> Option<(Text, V)> {
+        let key = if i == 0 { copy(name) } else { cat(&[name, b" (", &count_text(i), b")"]) };
+        let tag = self.find_tag(&key)?;
+        let t = self.tag(tag)?;
+        if !self.s.truthy(t.value) {
+            return None;
+        }
+        Some((self.groups(tag).1, t.value))
+    }
+}
+/// The text of a GUID, of which the first three numbers have their lowest byte first.
+pub(crate) fn guid_text(d: &[u8]) -> Vec<u8> {
+    let order: [usize; 16] = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+    let mut out = Vec::new();
+    let mut n: usize = 0;
+    for &i in &order {
+        if n == 4 || n == 6 || n == 8 || n == 10 {
+            out.push(b'-');
+        }
+        base::numbers::push_based(&mut out, at(d, i) as u64, 16, 2, true);
+        n = n.saturating_add(1);
+    }
+    out
+}
+pub(crate) fn arg(args: &[V], i: usize) -> V {
+    match args.get(i) {
+        Some(&v) => v,
+        None => V::Undef,
+    }
+}
+pub(crate) fn base64(t: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut bits: u32 = 0;
+    let mut n: u32 = 0;
+    let mut count: usize = 0;
+    let mut last: u8 = 0;
+    // inv: .n < 8
+    for &b in t {
+        let v = if b >= b'A' && b <= b'Z' {
+            b - b'A'
+        } else if b >= b'a' && b <= b'z' {
+            b - b'a' + 26
+        } else if b >= b'0' && b <= b'9' {
+            b - b'0' + 52
+        } else if b == b'+' {
+            62
+        } else if b == b'/' {
+            63
+        } else if base::bytes::is_space(b) || b == b'=' {
+            continue;
+        } else {
+            break;
+        };
+        count = count.wrapping_add(1);
+        last = v;
+        bits = ((bits & 0xffff) << 6) | v as u32;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push(((bits >> n) & 255) as u8);
+        }
+    }
+    if count & 3 == 1 && count % 60 != 1 {
+        // Perl reads lines of sixty letters. It takes a letter that is left over for the length of another line.
+        base::bytes::fill(&mut out, last as usize, 0);
+    }
+    out
+}
+fn push32(out: &mut Vec<u8>, n: i64) {
+    out.extend_from_slice(&((n & 0xffff_ffff) as u32).to_le_bytes());
+}
+fn push16(out: &mut Vec<u8>, n: i64) {
+    out.extend_from_slice(&((n & 0xffff) as u16).to_le_bytes());
+}
+/// A header for raw pixels, as in thermal images, so that they can be opened as a TIFF.
+fn tiff_header(w: i64, h: i64, channels: i64, bits: i64) -> Vec<u8> {
+    let size = w.wrapping_mul(h).wrapping_mul(channels).wrapping_mul(bits.wrapping_add(7) / 8);
+    let one = channels == 1;
+    let entries: [(i64, i64, i64, i64); 14] = [
+        (0xfe, 4, 1, 0),
+        (0x100, 4, 1, w),
+        (0x101, 4, 1, h),
+        (0x102, 3, channels, if one { bits } else { 0xb6 }),
+        (0x103, 3, 1, 1),
+        (0x106, 3, 1, if one { 1 } else { 2 }),
+        (0x111, 4, 1, 0xcc),
+        (0x115, 3, 1, channels),
+        (0x116, 4, 1, h),
+        (0x117, 4, 1, size),
+        (0x11a, 5, 1, 0xbc),
+        (0x11b, 5, 1, 0xc4),
+        (0x11c, 3, 1, 1),
+        (0x128, 3, 1, 2),
+    ];
+    let mut out = copy(b"II\x2a\0\x08\0\0\0\x0e\0");
+    for &(tag, kind, count, v) in &entries {
+        push16(&mut out, tag);
+        push16(&mut out, kind);
+        push32(&mut out, count);
+        push32(&mut out, v);
+    }
+    push32(&mut out, 0);
+    'bits: for _i in 0..3u32 {
+        push16(&mut out, bits);
+    }
+    'resolution: for _j in 0..2u32 {
+        push32(&mut out, 72);
+        push32(&mut out, 1);
+    }
+    out
+}
+/// The size of the data with which Canon cameras prove that a photo is unchanged.
+fn original_decision_data(d: &[u8], big: bool) -> Result<usize, Vec<u8>> {
+    match decision_size(d, big) {
+        Some(Ok(n)) => if n <= d.len() { Ok(n) } else { Err(copy(b"Invalid original decision data")) },
+        Some(Err(version)) => Err(cat(&[b"Unsupported original decision data version ", &count_text(version)])),
+        None => Err(copy(b"Invalid original decision data")),
+    }
+}
+/// The size by its own numbers, or a version that isn't known. None if it isn't such data.
+fn decision_size(d: &[u8], big: bool) -> Option<Result<usize, usize>> {
+    if d.len() < 8 || !d.starts_with(b"\xff\xff\xff\xff") || at(d, 5) != 0 || at(d, 6) != 0 {
+        return None;
+    }
+    let mut big = big;
+    let mut version = base::bytes::u32_at(d, 4, big)?;
+    if version > 20 {
+        big = !big;
+        version = base::bytes::u32_at(d, 4, big)?;
+    }
+    if version == 1 || version == 2 {
+        let count = base::bytes::u32_at(d, 28, big)?;
+        if count == 0 || count >= 20 {
+            return None;
+        }
+        return Some(Ok(32 + 32 * count as usize));
+    }
+    if version != 3 {
+        return Some(Err(version as usize));
+    }
+    let mut from: usize = 8;
+    for i in 0..3u32 {
+        let len = base::bytes::u32_at(d, from, big)?;
+        if len > 65536 + 4 {
+            return None;
+        }
+        let len = len as usize;
+        from = from.saturating_add(4).saturating_add(if i == 2 && len >= 4 { len - 4 } else { len });
+    }
+    Some(Ok(from))
+}

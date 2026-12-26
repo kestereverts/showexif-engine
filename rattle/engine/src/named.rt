@@ -1,0 +1,53 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Names and definitions for tags that ExifTool's tables don't have.
+
+use base::bytes::{at, is_letter, is_lower, is_upper, tail};
+
+/// With a capital after anything but a letter: "crop 2x wide" becomes "crop 2X Wide".
+fn capitals_between(t: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(t.len());
+    let mut after_letter = true;
+    for &b in t {
+        out.push(if after_letter { b } else { b.to_ascii_uppercase() });
+        after_letter = is_letter(b);
+    }
+    out
+}
+/// The name that ExifTool makes of an ID with more than letters: "HDR AE info" becomes HDR_AEInfo.
+pub(crate) fn made_name(id: &[u8]) -> Vec<u8> {
+    // An underscore between words in capitals.
+    let mut t = Vec::with_capacity(id.len());
+    let mut i = 0;
+    // size: length .id - .i
+    'words: while i < id.len() {
+        t.push(id[i]);
+        let more = tail(id, i.saturating_add(1));
+        let c = at(more, 2);
+        if is_upper(id[i]) && at(more, 0) == b' ' && is_upper(at(more, 1)) && (is_upper(c) || c == b' ') {
+            t.push(b'_');
+            t.push(at(more, 1));
+            t.push(c);
+            i = i.saturating_add(3);
+        }
+        i = i.saturating_add(1);
+    }
+    let t = capitals_between(&t);
+    // But none between a small letter and a capital.
+    let mut out = Vec::with_capacity(t.len());
+    let mut before = 0;
+    'joints: for i in 0..t.len() {
+        let b = t[i];
+        if !(b == b'_' && is_lower(before) && is_upper(at(&t, i.saturating_add(1)))) {
+            out.push(b);
+        }
+        before = b;
+    }
+    let plain = crate::small::plain_name(&out);
+    let first = at(&plain, 0);
+    if plain.len() < 2 || first == b'-' || base::bytes::is_digit(first) { base::bytes::cat(&[b"Tag", &plain]) } else { crate::small::tag_name(&plain) }
+}
+/// Whether a byte is between words. A vertical tab counts too, as in Perl.
+pub(crate) fn is_gap(b: u8) -> bool {
+    base::bytes::is_space(b) || b == 11
+}

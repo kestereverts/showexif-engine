@@ -1,0 +1,40 @@
+-- What a clean copy can't have in it. These say nothing of the code: they show that the statement in `specs` is strict enough,
+-- by things that once got through.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, [], refl, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.base.specs use after_zero, before_zero, text_of
+from Rattle.copies.types use about-COUNT as COUNT, about-SOURCES as SOURCES
+use Rattle.profile.specs as profile
+from text.TextBytes use bytes
+
+-- Four letters, read as a number, are no fraction of a colour profile, and no size of a picture. A letter is at least 65, and
+-- so is an `A`; even a space or a digit is too large.
+abbrev pub spelled : (a b c d : ℕ) → ℕ
+spelled a b c d = a * 16777216 + (b * 65536 + (c * 256 + d))
+
+pub no_letters_in_fractions : (limit a b c d : ℕ) → limit ≤ 16 → 32 ≤ a → a < 128 → b < 256 → c < 256 → d < 256
+    → profile.IsWithin limit (spelled a b c d) → ⊥
+no_letters_in_fractions limit a b c d = omega
+
+pub no_letters_in_sizes : (a b c d : ℕ) → 32 ≤ a → spelled a b c d ≤ 1000000 → ⊥
+no_letters_in_sizes a b c d = omega
+
+-- The source types are the words of the IPTC and nothing else. These are all of them, by their number.
+abbrev pub words : List (List ℕ)
+words =
+    [ bytes "digitalCapture", bytes "computationalCapture", bytes "negativeFilm", bytes "positiveFilm", bytes "print"
+    , bytes "minorHumanEdits", bytes "humanEdits", bytes "compositeWithTrainedAlgorithmicMedia"
+    , bytes "algorithmicallyEnhanced", bytes "softwareImage", bytes "digitalArt", bytes "digitalCreation"
+    , bytes "dataDrivenMedia", bytes "trainedAlgorithmicMedia", bytes "algorithmicMedia", bytes "screenCapture"
+    , bytes "virtualRecording", bytes "composite", bytes "compositeCapture", bytes "compositeSynthetic" ]
+
+abbrev pub texts : (count : ℕ) (list : List ℕ) → List (List ℕ)
+texts zero list = []
+texts (suc count) list = before_zero list ∷ texts count (after_zero list)
+
+pub sources_are_words : texts COUNT SOURCES ≡ words
+sources_are_words = refl
+
+-- And there is nothing behind them in the list.
+pub no_more_sources : text_of SOURCES COUNT ≡ []
+no_more_sources = refl

@@ -1,0 +1,717 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Takes the picture out of a JPEG file. What this gives is checked again, so a mistake here can lose something, but can't
+//! let anything through, except in the data of pixels: `jpeg_scan` says where that ends, and which symbols and steps nothing
+//! uses, and nobody checks that.
+//!
+//! Decoders are lenient with damaged files, and libjpeg is what most programs have. So this follows its rules.
+
+use crate::fail::{Read, damaged, fail, no_picture, or_damaged, unknown};
+use crate::jpeg::{Codes, Component, Frame, Jpeg, Part, SCANS, Scan, Steps, nothing};
+use crate::jpeg_scan::{Mode, Plan, Seen, follow};
+use base::bytes::{at, be16, copy, exact, find_from, part, starts_at, tail, u16_at};
+
+/// The codes of the standard, for files that leave them out, as videos do: how many there are of each length, and what
+/// they stand for.
+const LIGHT_DC: [u8; 28] = *b"\x00\x01\x05\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b";
+const COLOUR_DC: [u8; 28] = *b"\x00\x03\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b";
+const LIGHT_AC: [u8; 178] = *b"\x00\x02\x01\x03\x03\x02\x04\x03\x05\x05\x04\x04\x00\x00\x01\x7d\x01\x02\x03\x00\x04\x11\x05\x12\x21\x31\x41\x06\x13\x51\x61\x07\x22\x71\x14\x32\x81\x91\xa1\x08\x23\x42\xb1\xc1\x15\x52\xd1\xf0\x24\x33\x62\x72\x82\x09\x0a\x16\x17\x18\x19\x1a\x25\x26\x27\x28\x29\x2a\x34\x35\x36\x37\x38\x39\x3a\x43\x44\x45\x46\x47\x48\x49\x4a\x53\x54\x55\x56\x57\x58\x59\x5a\x63\x64\x65\x66\x67\x68\x69\x6a\x73\x74\x75\x76\x77\x78\x79\x7a\x83\x84\x85\x86\x87\x88\x89\x8a\x92\x93\x94\x95\x96\x97\x98\x99\x9a\xa2\xa3\xa4\xa5\xa6\xa7\xa8\xa9\xaa\xb2\xb3\xb4\xb5\xb6\xb7\xb8\xb9\xba\xc2\xc3\xc4\xc5\xc6\xc7\xc8\xc9\xca\xd2\xd3\xd4\xd5\xd6\xd7\xd8\xd9\xda\xe1\xe2\xe3\xe4\xe5\xe6\xe7\xe8\xe9\xea\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa";
+const COLOUR_AC: [u8; 178] = *b"\x00\x02\x01\x02\x04\x04\x03\x04\x07\x05\x04\x04\x00\x01\x02\x77\x00\x01\x02\x03\x11\x04\x05\x21\x31\x06\x12\x41\x51\x07\x61\x71\x13\x22\x32\x81\x08\x14\x42\x91\xa1\xb1\xc1\x09\x23\x33\x52\xf0\x15\x62\x72\xd1\x0a\x16\x24\x34\xe1\x25\xf1\x17\x18\x19\x1a\x26\x27\x28\x29\x2a\x35\x36\x37\x38\x39\x3a\x43\x44\x45\x46\x47\x48\x49\x4a\x53\x54\x55\x56\x57\x58\x59\x5a\x63\x64\x65\x66\x67\x68\x69\x6a\x73\x74\x75\x76\x77\x78\x79\x7a\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x92\x93\x94\x95\x96\x97\x98\x99\x9a\xa2\xa3\xa4\xa5\xa6\xa7\xa8\xa9\xaa\xb2\xb3\xb4\xb5\xb6\xb7\xb8\xb9\xba\xc2\xc3\xc4\xc5\xc6\xc7\xc8\xc9\xca\xd2\xd3\xd4\xd5\xd6\xd7\xd8\xd9\xda\xe2\xe3\xe4\xe5\xe6\xe7\xe8\xe9\xea\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa";
+
+/// A table with steps, and which of its 64 are used.
+#[derive(Drop)]
+struct Table {
+    steps: Vec<u16>,
+    used: u64,
+}
+/// A component as the file has it.
+#[derive(Drop)]
+struct Source {
+    id: u8,
+    across: u8,
+    down: u8,
+    /// Which steps it says that it uses, and which of the found tables that was in its first scan.
+    slot: u8,
+    table: Option<usize>,
+}
+/// What a file has once for all of its pictures.
+#[derive(Drop)]
+pub(crate) struct Tables {
+    steps: Vec<Vec<u16>>,
+    codes: Vec<Codes>,
+    interval: u16,
+}
+/// What was found so far.
+#[derive(Drop)]
+struct Found {
+    /// The tables in force, by their number. Codes for the first number of a block come before those for the others.
+    steps: Vec<Vec<u16>>,
+    codes: Vec<Codes>,
+    interval: u16,
+    jfif: bool,
+    adobe: Option<u8>,
+    /// The pieces of the profile: their number, how many there should be, and where they are.
+    pieces: Vec<(u8, u8, usize, usize)>,
+    /// None before the frame. Its components are in `sources`.
+    frame: Option<Frame>,
+    sources: Vec<Source>,
+    /// The tables that the components use.
+    tables: Vec<Table>,
+    scans: Vec<Scan>,
+    seen: Seen,
+    /// How many of the lowest bits are missing of each number of a block, for each component.
+    known: Vec<u8>,
+    /// The codes that the copy has by now.
+    given: Vec<Codes>,
+}
+
+fn standard(ac: bool, slot: u8, table: &[u8]) -> Codes {
+    Codes { ac, slot, counts: copy(part(table, 0, 16)), symbols: copy(tail(table, 16)) }
+}
+fn empty(ac: bool, slot: u8) -> Codes {
+    Codes { ac, slot, counts: vec![0; 16], symbols: Vec::new() }
+}
+/// What a decoder has before the first scan, which is like no codes at all, not even codes without symbols.
+fn no_codes() -> Vec<Codes> {
+    let mut out: Vec<Codes> = Vec::new();
+    for slot in 0..8u8 {
+        out.push(Codes { ac: slot >= 4, slot: slot % 4, counts: Vec::new(), symbols: Vec::new() });
+    }
+    out
+}
+fn start() -> Found {
+    let mut codes = vec![standard(false, 0, &LIGHT_DC), standard(false, 1, &COLOUR_DC), empty(false, 2), empty(false, 3)];
+    codes.push(standard(true, 0, &LIGHT_AC));
+    codes.push(standard(true, 1, &COLOUR_AC));
+    codes.push(empty(true, 2));
+    codes.push(empty(true, 3));
+    Found {
+        steps: vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+        codes,
+        interval: 0,
+        jfif: false,
+        adobe: None,
+        pieces: Vec::new(),
+        frame: None,
+        sources: Vec::new(),
+        tables: Vec::new(),
+        scans: Vec::new(),
+        seen: Seen { blocks: Vec::new(), all: vec![0; 4], left: 0 },
+        known: Vec::new(),
+        given: no_codes(),
+    }
+}
+
+// ---------------------------------------------------------------- tables
+
+fn steps(found: &mut Found, body: &[u8]) {
+    let mut rest = body;
+    // size: length .rest
+    'tables: loop {
+        let Some(&first) = rest.first() else { return };
+        let is_wide = first >= 16;
+        let len: usize = if is_wide { 128 } else { 64 };
+        let Some(v) = exact(rest, 1, len) else { return };
+        let mut list: Vec<u16> = Vec::with_capacity(64);
+        for i in 0..64usize {
+            list.push(if is_wide { u16_at(v, 2 * i, true).unwrap_or(1) } else { at(v, i) as u16 });
+        }
+        if let Some(place) = found.steps.get_mut((first % 16) as usize) {
+            *place = list;
+        }
+        rest = tail(rest, 1 + len);
+    }
+}
+fn codes(found: &mut Found, body: &[u8]) {
+    let mut rest = body;
+    // size: length .rest
+    'tables: loop {
+        let Some(&first) = rest.first() else { return };
+        let counts = part(rest, 1, 16);
+        let mut sum: usize = 0;
+        // inv: .sum + 256 * length .n-iterator ≤ 256 * length .counts.now
+        for &n in counts {
+            sum += n as usize;
+        }
+        let Some(symbols) = exact(tail(rest, 17), 0, sum) else { return };
+        if sum > 256 || rest.len() < 17 {
+            return;
+        }
+        let (ac, slot) = (first / 16 == 1, first % 16);
+        if first < 32 && slot < 4 {
+            if let Some(place) = found.codes.get_mut(if ac { 4 + slot as usize } else { slot as usize }) {
+                *place = Codes { ac, slot, counts: copy(counts), symbols: copy(symbols) };
+            }
+        }
+        rest = tail(rest, 17 + sum);
+    }
+}
+// ---------------------------------------------------------------- the frame
+
+/// The height that some files only say after the first scan.
+fn late_height(d: &[u8], from: usize) -> u16 {
+    match find_from(d, from, b"\xff\xdc\0\x04") {
+        Some(i) => u16_at(tail(d, i), 4, true).unwrap_or(0),
+        None => 0,
+    }
+}
+fn frame(found: &mut Found, d: &[u8], from: usize, kind: u8, body: &[u8]) -> Read<()> {
+    let [precision, _, _, _, _, count, rest @ ..] = body else { return damaged() };
+    let (height, width) = (or_damaged(u16_at(body, 1, true))?, or_damaged(u16_at(body, 3, true))?);
+    let height = if height == 0 { late_height(d, from) } else { height };
+    if height == 0 || width == 0 || *count == 0 || *count > 4 {
+        return damaged();
+    }
+    for i in 0..*count as usize {
+        let [id, size, slot] = or_damaged(exact(rest, 3 * i, 3))? else { return damaged() };
+        let (across, down) = (*size / 16, *size % 16);
+        if across == 0 || across > 4 || down == 0 || down > 4 {
+            return damaged();
+        }
+        found.sources.push(Source { id: *id, across, down, slot: *slot, table: None });
+    }
+    found.known = nothing(64 * *count as usize);
+    found.frame = Some(Frame { kind, precision: *precision, width, height, components: Vec::new() });
+    Ok(())
+}
+/// What the note of Adobe has to say, so that programs show the colours that they show for this file. By libjpeg's rules:
+/// JFIF files have lightness and two colours, then Adobe's own note counts, and then the names of the components.
+fn transform(found: &Found, kind: u8) -> Option<u8> {
+    let is_lossless = kind == 3;
+    match found.sources[..] {
+        [ref r, ref g, ref b] => {
+            if found.jfif {
+                return if is_lossless || found.adobe.is_some() { Some(1) } else { None };
+            }
+            match found.adobe {
+                Some(0) => Some(0),
+                Some(_) => Some(1),
+                None => match (r.id, g.id, b.id) {
+                    (b'R', b'G', b'B') => Some(0),
+                    (1, 2, 3) => None,
+                    _ => if is_lossless { Some(1) } else { None },
+                },
+            }
+        }
+        [_, _, _, _] => match found.adobe {
+            Some(0) => Some(0),
+            Some(_) => Some(2),
+            None => None,
+        },
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------- scans
+
+/// The coded data from `from` up to the next marker that isn't a part of it, without the zeros after bytes of 255, and
+/// where that marker is.
+fn coded(d: &[u8], from: usize) -> (Vec<u8>, Vec<(u8, Vec<u8>)>, usize) {
+    let mut first: Vec<u8> = Vec::new();
+    let mut restarts: Vec<(u8, Vec<u8>)> = Vec::new();
+    let mut now: Vec<u8> = Vec::new();
+    // The mark before the data in `now`, and whether that has ended.
+    let mut mark: Option<u8> = None;
+    let mut is_over = false;
+    let mut start = from;
+    let mut i = from;
+    // inv: (.start ≤ .i) × (.from ≤ .i)
+    // size: length .d - .i
+    'bytes: while i < d.len() {
+        if d[i] != 0xff {
+            i += 1;
+            continue;
+        }
+        if !is_over {
+            now.extend_from_slice(part(d, start, i - start));
+        }
+        let first_of_them = i;
+        i += 1;
+        // inv: (.first_of_them < .i) × (.i ≤ length .d.now)
+        // size: length .d - .i
+        'fill: while i < d.len() && d[i] == 0xff {
+            i += 1;
+        }
+        let marker = at(d, i);
+        if i >= d.len() || marker >= 0xc0 && (marker < 0xd0 || marker > 0xd7) {
+            start = i;
+            i = if i < d.len() { i - 1 } else { i };
+            break;
+        }
+        i += 1;
+        start = i;
+        if marker == 0 {
+            if !is_over {
+                now.push(0xff);
+            }
+        } else if marker >= 0xd0 {
+            match mark {
+                None => first = now,
+                Some(mark) => restarts.push((mark, now)),
+            }
+            now = Vec::new();
+            mark = Some(marker - 0xd0);
+            is_over = false;
+        } else {
+            // Decoders find no more data after a marker without a meaning.
+            is_over = true;
+        }
+    }
+    if !is_over && i >= d.len() {
+        now.extend_from_slice(part(d, start, d.len()));
+    }
+    match mark {
+        None => first = now,
+        Some(mark) => restarts.push((mark, now)),
+    }
+    (first, restarts, i)
+}
+/// `n / by`, rounded up.
+fn up(n: usize, by: usize) -> Option<usize> {
+    n.checked_add(by)?.checked_sub(1)?.checked_div(by)
+}
+/// How many units a scan has in one direction. A unit has a block of each of its components, or more.
+fn units(size: u16, own: u8, most: u8, is_alone: bool, block: usize) -> Option<usize> {
+    let size = size as usize;
+    if is_alone {
+        return up(up(size.checked_mul(own as usize)?, most as usize)?, block);
+    }
+    up(size, block.checked_mul(most as usize)?)
+}
+/// How the data of a scan is divided.
+fn plan(found: &Found, frame: &Frame, parts: &[Part], mode: Mode, from: u8, to: u8) -> Option<Plan> {
+    let (mut across, mut down) = (1, 1);
+    for it in &found.sources {
+        across = if it.across > across { it.across } else { across };
+        down = if it.down > down { it.down } else { down };
+    }
+    let first = found.sources.get(parts.first()?.component as usize)?;
+    let is_alone = parts.len() == 1;
+    let block = if frame.kind == 3 { 1 } else { 8 };
+    let wide = units(frame.width, first.across, across, is_alone, block)?;
+    let count = wide.checked_mul(units(frame.height, first.down, down, is_alone, block)?)?;
+    let mut blocks: Vec<Part> = Vec::new();
+    for &it in parts {
+        let own = found.sources.get(it.component as usize)?;
+        let times = if is_alone { 1 } else { own.across as u32 * own.down as u32 };
+        for _i in 0..times {
+            blocks.push(it);
+        }
+    }
+    Some(Plan { mode, from: from as u32, to: to as u32, blocks, units: count, interval: found.interval as usize })
+}
+/// Makes room for what is known of each block of a progressive picture. A complete one has a bit or more for each block,
+/// so a file that is much too small for its size isn't worth the memory.
+fn room(found: &mut Found, frame: &Frame, most: usize) -> Read<()> {
+    let mut left = most;
+    // inv: .left ≤ .most
+    for i in 0..found.sources.len() {
+        let alone = [Part { component: (i % 4) as u8, dc: 0, ac: 0 }];
+        let count = or_damaged(plan(found, frame, &alone, Mode::First, 0, 0))?.units;
+        left = or_damaged(left.checked_sub(count))?;
+        found.seen.blocks.push(vec![0; count]);
+    }
+    // No program looks at a block this often.
+    found.seen.left = or_damaged((most - left).checked_mul(16))?;
+    Ok(())
+}
+/// Which numbers and bits a scan has, and how to follow it. Decoders of files that aren't progressive don't look at that.
+fn mode(kind: u8, parts: usize, last: &[u8]) -> Read<(Mode, u8, u8, u8, u8)> {
+    let [from, to, bits] = last else { return damaged() };
+    let (from, to, high, low) = (*from, *to, *bits / 16, *bits % 16);
+    match kind {
+        0 | 1 => return Ok((Mode::All, 0, 63, 0, 0)),
+        3 => return Ok((Mode::First, from % 8, 0, 0, low)),
+        _ => {}
+    }
+    let fits = if from == 0 { to == 0 } else { from <= to && to <= 63 && parts == 1 };
+    if !fits || low > 13 || (high > 0 && low + 1 != high) {
+        return damaged();
+    }
+    let mode = match (from > 0, high > 0) {
+        (false, false) => Mode::First,
+        (false, true) => Mode::FirstBit,
+        (true, false) => Mode::Others,
+        (true, true) => Mode::OthersBit,
+    };
+    Ok((mode, from, to, high, low))
+}
+/// Which of the tables has these steps, or the number of tables.
+fn place_of(list: &[Table], steps: &[u16]) -> usize {
+    let mut n: usize = 0;
+    // inv: .n + length .it-iterator ≤ length .list.now
+    for it in list {
+        if it.steps[..] == *steps {
+            return n;
+        }
+        n += 1;
+    }
+    n
+}
+/// Notes which steps the components of a scan use: those that were in force at their first one.
+fn choose(found: &mut Found, parts: &[Part]) -> Read<()> {
+    for p in parts {
+        let Some(it) = found.sources.get_mut(p.component as usize) else { return damaged() };
+        if it.table.is_some() {
+            continue;
+        }
+        let Some(steps) = found.steps.get(it.slot as usize) else { return damaged() };
+        if steps.len() != 64 {
+            return damaged();
+        }
+        let n = place_of(&found.tables, steps);
+        if n == found.tables.len() {
+            let mut new: Vec<u16> = Vec::new();
+            new.extend_from_slice(steps);
+            found.tables.push(Table { steps: new, used: 0 });
+        }
+        it.table = Some(n);
+    }
+    Ok(())
+}
+/// Notes which bits a scan has sent. False if it isn't its turn: they were sent before, or something before them wasn't.
+/// Encoders don't make such scans, and what a later one overwrites can be anything.
+fn is_turn(found: &mut Found, kind: u8, parts: &[Part], scan: (u8, u8, u8, u8)) -> bool {
+    let (from, to, high, low) = scan;
+    let (from, to) = if kind == 2 { (from as usize, to as usize) } else { (0, 63) };
+    let was = if high == 0 { 16 } else { high };
+    for p in parts {
+        let place = 64 * p.component as usize;
+        if from > 0 && found.known.get(place) == Some(&16) {
+            return false;
+        }
+        for i in from..=to {
+            let Some(known) = found.known.get_mut(place + i % 64) else { return false };
+            if *known != was {
+                return false;
+            }
+            *known = low;
+        }
+    }
+    true
+}
+/// The codes with these numbers that a copy doesn't have yet.
+fn new_codes(found: &mut Found, slots: &[bool], list: Vec<Codes>) -> Vec<Codes> {
+    let mut out: Vec<Codes> = Vec::new();
+    for it in list {
+        if slots.get(it.slot as usize) != Some(&true) {
+            continue;
+        }
+        let Some(given) = found.given.get_mut(if it.ac { 4 } else { 0 } + (it.slot % 4) as usize) else { continue };
+        if given.counts[..] == it.counts[..] && given.symbols[..] == it.symbols[..] {
+            continue;
+        }
+        *given = Codes { ac: it.ac, slot: it.slot, counts: copy(&it.counts), symbols: copy(&it.symbols) };
+        out.push(it);
+    }
+    out
+}
+/// The components of a scan, and which codes they use, as far as this kind of scan uses any.
+fn parts_of(found: &Found, count: usize, body: &[u8], mode: Mode) -> Option<Vec<Part>>
+    requires { count ≤ 4 }
+{
+    let mut parts: Vec<Part> = Vec::new();
+    for i in 0..count {
+        let [id, slots] = exact(body, 1 + 2 * i, 2)? else { return None };
+        let mut component: u8 = 0;
+        // size: 4 - .component
+        'names: while component < 4 && found.sources.get(component as usize)?.id != *id {
+            component += 1;
+        }
+        let (dc, ac) = (*slots / 16, *slots % 16);
+        parts.push(match mode {
+            Mode::All => Part { component, dc, ac },
+            Mode::First => Part { component, dc, ac: 0 },
+            Mode::FirstBit => Part { component, dc: 0, ac: 0 },
+            Mode::Others | Mode::OthersBit => Part { component, dc: 0, ac },
+        });
+    }
+    Some(parts)
+}
+fn set(list: &mut Vec<bool>, n: u8) {
+    if let Some(it) = list.get_mut(n as usize) {
+        *it = true;
+    }
+}
+/// Reads the scan whose segment has this body, with its data from `from` on. Returns where that ends.
+fn scan(found: &mut Found, frame: &Frame, d: &[u8], from: usize, body: &[u8]) -> Read<usize> {
+    let count = at(body, 0) as usize;
+    if count == 0 || count > 4 {
+        return damaged();
+    }
+    let (mode, first, last, high, low) = mode(frame.kind, count, part(body, 1 + 2 * count, 3))?;
+    let parts = or_damaged(parts_of(found, count, body, mode))?;
+    let (mut dc, mut ac): (Vec<bool>, Vec<bool>) = (vec![false; 4], vec![false; 4]);
+    for p in &parts {
+        if p.dc > 3 || p.ac > 3 {
+            return damaged();
+        }
+        if matches!(mode, Mode::All | Mode::First) {
+            set(&mut dc, p.dc);
+        }
+        if matches!(mode, Mode::All | Mode::Others | Mode::OthersBit) {
+            set(&mut ac, p.ac);
+        }
+    }
+    if !is_turn(found, frame.kind, &parts, (first, last, high, low)) {
+        return unknown(b"a scan that sends the same again");
+    }
+    if frame.kind != 3 {
+        choose(found, &parts)?;
+    }
+    if (frame.kind == 2) && found.scans.is_empty() {
+        let most = or_damaged(d.len().checked_mul(8))?;
+        room(found, frame, or_damaged(most.checked_add(1 << 20))?)?;
+    }
+    let plan = or_damaged(plan(found, frame, &parts, mode, first, last))?;
+    if frame.kind == 2 && matches!(mode, Mode::OthersBit) {
+        found.seen.left = match found.seen.left.checked_sub(plan.units) {
+            Some(left) => left,
+            None => return unknown(b"very many scans"),
+        };
+    }
+    let (pixels, restarts, end) = coded(d, from);
+    let interval = if plan.interval < plan.units { found.interval } else { 0 };
+    let (one, more) = (part_of(&found.codes, 0), part_of(&found.codes, 4));
+    let done = follow(pixels, restarts, &plan, one, more, &mut found.seen);
+    let mut it = Scan {
+        interval,
+        codes: Vec::new(),
+        parts,
+        from: first,
+        to: last,
+        high,
+        low,
+        pixels: done.pixels,
+        restarts: done.restarts,
+    };
+    it.codes = new_codes(found, &dc, done.dc);
+    let mut more = new_codes(found, &ac, done.ac);
+    it.codes.append(&mut more);
+    found.scans.push(it);
+    Ok(end)
+}
+/// Four of the codes.
+fn part_of(list: &[Codes], from: usize) -> &[Codes] {
+    if list.len() < 4 || from > list.len() - 4 { &[] } else { &list[from..from + 4] }
+}
+
+// ---------------------------------------------------------------- the profile
+
+/// The pieces of the profile in their order. None if one is missing, since no program uses the others then.
+fn joined(found: &Found, d: &[u8]) -> Option<Vec<u8>> {
+    let mut all: Vec<u8> = Vec::new();
+    let count = found.pieces.len();
+    if count == 0 || count > 255 {
+        return None;
+    }
+    let mut number: usize = 0;
+    for _i in 0..count {
+        number = number.checked_add(1)?;
+        let mut n: usize = 0;
+        // size: length .found.pieces - .n
+        'which: while found.pieces.get(n)?.0 as usize != number {
+            n += 1;
+        }
+        let &(_, total, from, len) = found.pieces.get(n)?;
+        if total as usize != count {
+            return None;
+        }
+        all.extend_from_slice(part(d, from, len));
+    }
+    Some(all)
+}
+/// The most bytes of a profile that a file has room for.
+const ROOM: usize = 255 * 65_519;
+fn profile(found: &Found, d: &[u8]) -> Read<Option<profile::Profile>> {
+    let Some(all) = joined(found, d) else { return Ok(None) };
+    let Some(it) = profile::read(&all)? else { return Ok(None) };
+    // One that shares its parts can get larger.
+    if all.len() > ROOM / 8 && profile::is_sound(&it) && profile::write(&it).len() > ROOM {
+        return fail(b"The colour profile is too large");
+    }
+    Ok(Some(it))
+}
+
+// ---------------------------------------------------------------- the file
+
+/// The steps, with the step before it for each that no block uses.
+fn only_used(table: &Table) -> Steps {
+    let mut last: u16 = 1;
+    let mut small: Vec<u8> = Vec::new();
+    let mut large: Vec<u16> = Vec::new();
+    let mut k: usize = 0;
+    // inv: .k + length .n-iterator ≤ length .table.now.steps
+    for &n in &table.steps {
+        if k == 0 || (table.used >> if k < 64 { k } else { 63 }) % 2 == 1 {
+            last = n;
+        }
+        if last < 256 {
+            small.push(last as u8);
+        }
+        large.push(last);
+        k += 1;
+    }
+    if small.len() == large.len() { Steps::Small(small) } else { Steps::Large(large) }
+}
+/// Which numbers of a block aren't zero in some block of a component.
+fn numbers_of(seen: &Seen, component: usize) -> u64 {
+    let mut all = seen.all.get(component).copied().unwrap_or(0);
+    if let Some(blocks) = seen.blocks.get(component) {
+        for &numbers in blocks {
+            all |= numbers;
+        }
+    }
+    all
+}
+/// Makes the picture of what was found.
+fn made(found: Found, frame: Frame, profile: Option<profile::Profile>) -> Jpeg {
+    let transform = transform(&found, frame.kind);
+    let mut found = found;
+    let mut frame = frame;
+    let mut i: usize = 0;
+    // inv: .i + length .it-iterator ≤ length .found.sources
+    for it in &found.sources {
+        let n = it.table.unwrap_or(0);
+        frame.components.push(Component { across: it.across, down: it.down, steps: (n % 4) as u8 });
+        if let Some(table) = found.tables.get_mut(n) {
+            table.used |= numbers_of(&found.seen, i);
+            // Decoders guess the first ones from the blocks around, if a progressive picture doesn't have all of their bits.
+            // Those guesses are made with the steps, so they change how it looks.
+            for k in 1..10usize {
+                if found.known.get(64 * (i % 4) + k).copied().unwrap_or(0) > 0 {
+                    table.used |= 1 << k as u32;
+                }
+            }
+        }
+        i += 1;
+    }
+    let mut steps: Vec<Steps> = Vec::new();
+    for table in &found.tables {
+        steps.push(only_used(table));
+    }
+    Jpeg { frame, transform, profile, steps, scans: found.scans }
+}
+/// Whether there was a scan of each component.
+fn is_complete(found: &Found) -> bool {
+    let mut seen = !found.scans.is_empty();
+    for it in &found.sources {
+        // Those of pictures without loss have no steps.
+        seen = seen && (it.table.is_some() || found.tables.is_empty());
+    }
+    seen
+}
+/// Reads a segment that isn't a scan. False for one of a kind that isn't known.
+fn segment(found: &mut Found, d: &[u8], from: usize, marker: u8, body: &[u8]) -> Read<bool> {
+    let is_first = found.scans.is_empty();
+    match marker {
+        0xdb => steps(found, body),
+        0xc4 => codes(found, body),
+        0xdd => found.interval = or_damaged(u16_at(body, 0, true))?,
+        // No arithmetic coding (from 0xc9 on): few programs show it, and it can't be told where its data ends.
+        0xc0 | 0xc1 | 0xc2 | 0xc3 => {
+            if found.frame.is_some() {
+                return Ok(false);
+            }
+            frame(found, d, from, marker % 16, body)?;
+        }
+        0xe0 => if is_first && body.len() >= 14 && starts_at(body, 0, b"JFIF\0") {
+            found.jfif = true;
+        },
+        0xee => if is_first && body.len() >= 12 && starts_at(body, 0, b"Adobe") {
+            found.adobe = Some(at(body, 11));
+        },
+        0xe2 => if is_first && body.len() > 14 && starts_at(body, 0, b"ICC_PROFILE\0") {
+            found.pieces.push((at(body, 12), at(body, 13), or_damaged(from.checked_add(14))?, body.len() - 14));
+        },
+        // Notes of all kinds, and the height, which `frame` has read already.
+        _ => return Ok(marker == 0xcc || marker == 0xdc || (marker >= 0xe1 && marker <= 0xef) || marker == 0xfe),
+    }
+    Ok(true)
+}
+/// Reads all segments of a file up to its end. What comes after that belongs to something else.
+fn segments(found: &mut Found, d: &[u8]) -> Read<()> {
+    let mut i = 2;
+    // size: length .d - .i
+    'segments: while i < d.len() {
+        let marker = at(tail(d, i), 1);
+        if d[i] != 0xff || marker == 0xff {
+            i += 1;
+            continue;
+        }
+        if marker <= 1 || (marker >= 0xd0 && marker <= 0xd8) {
+            i += 2;
+            continue;
+        }
+        if marker == 0xd9 {
+            return Ok(());
+        }
+        let (Some(size), rest) = (be16(tail(d, i), 2), d.len() - i) else { break };
+        // Once the picture is there, whatever isn't understood can't change it.
+        if size < 2 || size > rest || rest - size < 2 {
+            return if is_complete(found) { Ok(()) } else { damaged() };
+        }
+        let from = i + 4;
+        let body = part(d, from, size - 2);
+        i += 2 + size;
+        if marker == 0xda {
+            if found.scans.len() >= SCANS {
+                return unknown(b"more than 100 scans");
+            }
+            let Some(frame) = found.frame.take() else { return no_picture() };
+            let end = scan(found, &frame, d, i, body)?;
+            found.frame = Some(frame);
+            i = if end > i { end } else { i };
+            continue;
+        }
+        if !segment(found, d, from, marker, body)? {
+            return if is_complete(found) { Ok(()) } else { unknown(&name(marker)) };
+        }
+    }
+    Ok(())
+}
+fn name(marker: u8) -> Vec<u8> {
+    let mut out = copy(b"marker ");
+    base::numbers::push_based(&mut out, marker as u64, 16, 1, false);
+    out
+}
+/// Codes and steps that a file of another format has once for all of its pictures, in the form of a JPEG file. Without any
+/// for no bytes.
+pub(crate) fn tables(d: &[u8]) -> Read<Tables> {
+    let mut found = start();
+    if !d.is_empty() {
+        segments(&mut found, d)?;
+    }
+    if found.frame.is_some() {
+        return damaged();
+    }
+    Ok(Tables { steps: found.steps, codes: found.codes, interval: found.interval })
+}
+/// The picture of a file, or of a part of another file, which has these tables.
+pub(crate) fn read(tables: Option<&Tables>, d: &[u8]) -> Read<Jpeg> {
+    if !starts_at(d, 0, b"\xff\xd8") {
+        return damaged();
+    }
+    let mut found = start();
+    let is_part = tables.is_some();
+    if let Some(it) = tables {
+        found.steps = Vec::new();
+        for list in &it.steps {
+            let mut new: Vec<u16> = Vec::with_capacity(64);
+            new.extend_from_slice(list);
+            found.steps.push(new);
+        }
+        found.codes = Vec::new();
+        for one in &it.codes {
+            found.codes.push(Codes { ac: one.ac, slot: one.slot, counts: copy(&one.counts), symbols: copy(&one.symbols) });
+        }
+        found.interval = it.interval;
+    }
+    segments(&mut found, d)?;
+    let Some(frame) = found.frame.take() else { return no_picture() };
+    if found.scans.is_empty() {
+        return no_picture();
+    }
+    let profile = if is_part { None } else { profile(&found, d)? };
+    Ok(made(found, frame, profile))
+}

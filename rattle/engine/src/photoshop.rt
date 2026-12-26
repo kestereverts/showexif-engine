@@ -1,0 +1,387 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Photoshop resources, and the IPTC records inside them.
+
+use crate::vm::length;
+use crate::{Dir, Et, Lookup};
+use base::bytes::{all_ascii, all_zero, at, be16, be32, cat, exact, part, tail};
+use base::numbers::{count_text, hex_text};
+use store::names::{field, table};
+use store::{Field, V};
+
+/// What IPTC texts are written in.
+#[derive(Clone, Copy)]
+enum Charset {
+    Latin,
+    Utf8,
+    Unsupported,
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_photoshop(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if self.is(b"FILE_TYPE", b"JPEG") && !self.s.is(dir.parent, b"APP13") {
+            self.add_low_priority(b"*");
+        }
+        self.big = true;
+        let mut ok = false;
+        let mut i: usize = 0;
+        // Each block takes twelve bytes at least.
+        for _i in 0..d.len() / 12 + 1 {
+            if i.saturating_add(8) >= d.len() {
+                break;
+            }
+            let kind = part(d, i, 4);
+            let own = match kind {
+                b"8BIM" => t,
+                b"PHUT" | b"DCSR" | b"AgHg" | b"MeSa" => table::Photoshop_Unknown,
+                _ => {
+                    self.warn(&cat(&[b"Bad Photoshop IRB resource \"", &shown(kind), b"\""]), depth);
+                    break;
+                }
+            };
+            let id = count_text(be16(d, i.saturating_add(4)).unwrap_or(0));
+            let name = at(d, i.saturating_add(6)) as usize;
+            i = i.saturating_add(7 + name + if name % 2 == 0 { 1 } else { 0 });
+            let Some(size) = be32(d, i) else {
+                self.warn(b"Bad Photoshop resource block", depth);
+                break;
+            };
+            i = i.saturating_add(4);
+            let Some(v) = exact(d, i, size) else {
+                self.warn(&cat(&[b"Bad Photoshop resource data size ", &count_text(size)]), depth);
+                break;
+            };
+            ok = true;
+            let mut sub = Dir::new(dir.data);
+            sub.data_pos = dir.data_pos;
+            sub.start = dir.start.wrapping_add(length(i));
+            sub.len = Some(length(size));
+            sub.base = dir.base;
+            sub.parent = dir.name;
+            if let Some(info) = self.info_for(own, &id, part(v, 0, 1024), depth) {
+                self.handle_info(info, sub, own, depth);
+            }
+            i = i.saturating_add(size).saturating_add(size % 2);
+        }
+        if let (Some(a), Some(b)) = (self.stored_text(b"IPTCDigest"), self.stored_text(b"CurrentIPTCDigest")) {
+            if a != b {
+                self.warn(b"IPTCDigest is not current. XMP may be out of sync", depth);
+            }
+        }
+        self.drop_low_priority(b"*");
+        ok
+    }
+    /// The value of a tag as it was stored, as a text.
+    pub(crate) fn stored_text(&self, name: &[u8]) -> Option<Vec<u8>> {
+        let t = self.tag(self.find_tag(name)?)?;
+        Some(self.s.text_of(t.value))
+    }
+
+    /// Counts the IPTC blocks of a file. The first is in the usual group, others get a group of their own.
+    fn begin_iptc(&mut self, d: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut path = Vec::new();
+        for &p in &self.path {
+            if !path.is_empty() {
+                path.push(b'-');
+            }
+            path.extend_from_slice(self.s.bytes(p));
+        }
+        let p = path.as_slice();
+        let known = p == b"JPEG-APP13-Photoshop-IPTC" || p == b"TIFF-IFD0-IPTC" || p == b"PSD-IPTC";
+        let has_place = p.starts_with(b"JPEG") || p.starts_with(b"TIFF") || p.starts_with(b"PSD");
+        if (known || !has_place) && !self.s.truthy(self.get(b"STD_IPTC")) {
+            self.set(b"STD_IPTC", V::Int(1));
+            if known {
+                self.found_text(b"CurrentIPTCDigest", &md5(d), depth);
+            }
+            return;
+        }
+        let n = self.int(b"IPTC_COUNT").wrapping_add(1);
+        self.set(b"IPTC_COUNT", V::Int(n));
+        self.add_low_priority(b"IPTC");
+        self.set_group1 = Some(self.s.keep(&cat(&[b"+", &base::numbers::int_text(n.wrapping_add(1))])));
+    }
+    pub(crate) fn process_iptc(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if t == table::IPTC_Main {
+            self.begin_iptc(d, depth);
+        }
+        let ok = if d.len() >= 4 && at(d, 0) != 0x1c && at(d, 3) == 0x1c {
+            self.warn(b"IPTC data was improperly byte-swapped", depth);
+            self.read_iptc(&unswapped(d), t, depth)
+        } else {
+            self.read_iptc(d, t, depth)
+        };
+        self.set_group1 = None;
+        self.drop_low_priority(b"IPTC");
+        ok
+    }
+    fn read_iptc(&mut self, d: &[u8], t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let mut charset = Charset::Latin;
+        let mut ok = false;
+        // The record that was read last, and its table.
+        let mut record: Option<(u8, u32)> = None;
+        let mut i: usize = 0;
+        for _i in 0..d.len() / 5 {
+            let Some([mark, rec, tag, a, b]) = exact(d, i, 5) else { break };
+            let (mark, rec, tag) = (*mark, *rec, *tag);
+            let mut len = *a as usize * 256 + *b as usize;
+            if mark != 0x1c {
+                if !all_zero(tail(d, i)) {
+                    self.warn(&cat(&[b"Bad IPTC data tag (marker ", &hex_text(mark as u64, 1), b")"]), depth);
+                }
+                break;
+            }
+            i = i.saturating_add(5);
+            if len >= 0x8000 {
+                // The length itself has a length.
+                let Some(size) = exact(d, i, if len <= 0x8008 { len - 0x8000 } else { d.len() }) else { return false };
+                i = i.saturating_add(size.len());
+                len = 0;
+                'digits: for &x in size {
+                    len = len.saturating_mul(256).saturating_add(x as usize);
+                }
+            }
+            let Some(v) = exact(d, i, len) else { return false };
+            i = i.saturating_add(len);
+            let known = match record {
+                Some((r, own)) => if r == rec { Some(own) } else { None },
+                None => None,
+            };
+            let own = match known {
+                Some(own) => own,
+                None => {
+                    let (first, count) = self.s.infos(t, &count_text(rec as usize));
+                    let found = if count > 0 { self.s.sub_table(first) } else { None };
+                    let Some(own) = found else {
+                        self.warn(&cat(&[b"Unrecognized IPTC record ", &count_text(rec as usize), b" (ignored)"]), depth);
+                        continue;
+                    };
+                    record = Some((rec, own));
+                    own
+                }
+            };
+            ok = true;
+            self.read_iptc_value(own, rec, tag, v, &mut charset, depth);
+        }
+        ok
+    }
+    fn read_iptc_value(&mut self, own: u32, rec: u8, tag: u8, v: &[u8], charset: &mut Charset, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let id = count_text(tag as usize);
+        if self.s.infos(own, &id).1 == 0 {
+            let prefix = self.s.meta(own).prefix;
+            let prefix = self.s.copy(prefix);
+            let name = self.s.keep(&cat(&[&prefix, b"_", &id]));
+            let description = self.s.keep(&cat(&[&crate::tags::describe(&prefix), b" ", &id]));
+            let key = self.s.keep(&id);
+            let draft = self.s.draft(own, key, name);
+            let i = self.s.new_info(draft, &[(field::Description, Field::S(description)), (field::Unknown, Field::I(1))]);
+            self.s.add_info(own, i);
+        }
+        let Lookup::Definition(i) = self.tag_info(own, &id, None, b"", 0, depth) else { return };
+        let mut format = Vec::new();
+        if let Some(f) = self.s.field_text(i, field::Format) {
+            format = self.s.copy(f);
+        } else if v.len() <= 4 && v.len() != 3 && has_low(v) {
+            format.extend_from_slice(b"int");
+        }
+        if format.starts_with(b"int") {
+            let value = if v.len() <= 8 { V::unsigned(whole(v)) } else { self.s.text(v) };
+            self.found_tag(i, value, depth);
+            return;
+        }
+        if !format.starts_with(b"string") && !format.starts_with(b"digits") {
+            self.found_text_tag(i, v, depth);
+            return;
+        }
+        let t = without_zeros(v);
+        if !format.starts_with(b"string") {
+            self.found_text_tag(i, t, depth);
+            return;
+        }
+        if rec == 1 && tag == 90 {
+            // CodedCharacterSet
+            *charset = if t == b"\x1b%G" {
+                Charset::Utf8
+            } else if t.starts_with(b"\x1b\x25") {
+                Charset::Unsupported
+            } else {
+                Charset::Latin
+            };
+        } else if rec != 1 && rec < 7 && !all_ascii(t) {
+            match *charset {
+                Charset::Unsupported => {
+                    self.warn(b"Some IPTC characters not converted (unsupported CodedCharacterSet)", depth);
+                    *charset = Charset::Utf8;
+                }
+                Charset::Latin => {
+                    if shifts(t) {
+                        self.warn(b"Some IPTC characters not converted (ISO 2022 shifting not supported)", depth);
+                    } else {
+                        let t = self.decode(t, b"Latin", b"", b"UTF8", depth);
+                        self.found_text_tag(i, &t, depth);
+                        return;
+                    }
+                }
+                Charset::Utf8 => {}
+            }
+        }
+        self.found_text_tag(i, t, depth);
+    }
+    /// Stores a text under a definition.
+    pub(crate) fn found_text_tag(&mut self, i: u32, t: &[u8], depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let v = self.s.text(t);
+        self.found_tag(i, v, depth - 1)
+    }
+
+    pub(crate) fn process_channel_options(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let count = base::bytes::size(dir.size()) / 13;
+        dir.len = Some(13);
+        for i in 0..count {
+            self.set_group1 = Some(self.s.keep(&cat(&[b"Channel", &count_text(i)])));
+            self.process_binary(dir, t, depth);
+            dir.start = dir.start.wrapping_add(13);
+        }
+        self.set_group1 = None;
+        true
+    }
+}
+/// Letters as they are, and other bytes by their numbers.
+fn shown(d: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &b in d {
+        if base::bytes::is_word(b) {
+            out.push(b);
+        } else {
+            out.extend_from_slice(b"\\x");
+            base::numbers::push_based(&mut out, b as u64, 16, 2, false);
+        }
+    }
+    out
+}
+/// Puts the bytes of each group of four in the other order. A last group that isn't full is as if filled with zeros.
+fn unswapped(d: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(d.len().saturating_add(4));
+    for i in 0..d.len().div_ceil(4) {
+        let from = i.saturating_mul(4);
+        out.push(at(d, from.saturating_add(3)));
+        out.push(at(d, from.saturating_add(2)));
+        out.push(at(d, from.saturating_add(1)));
+        out.push(at(d, from));
+    }
+    out.truncate(d.len());
+    out
+}
+fn has_low(d: &[u8]) -> bool {
+    for &b in d {
+        if b <= 8 {
+            return true;
+        }
+    }
+    false
+}
+/// Whether a text changes between character sets halfway.
+fn shifts(d: &[u8]) -> bool {
+    for &b in d {
+        if b == 0x14 || b == 0x15 || b == 0x1b {
+            return true;
+        }
+    }
+    false
+}
+/// A whole number of up to eight bytes.
+pub(crate) fn whole(d: &[u8]) -> u64 {
+    let mut n: u64 = 0;
+    for &b in d {
+        n = n.wrapping_shl(8) | b as u64;
+    }
+    n
+}
+pub(crate) fn without_zeros(d: &[u8]) -> &[u8] {
+    let mut n = d.len();
+    // size: .n
+    'zeros: while n > 0 && at(d, n - 1) == 0 {
+        n -= 1;
+    }
+    part(d, 0, n)
+}
+
+const TURNS: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+/// The first 32 bits of the fraction of the sine of each number from 1 to 64.
+const SINES: [u32; 64] = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+];
+/// IPTC blocks come with an MD5 digest, which tells whether they changed without Photoshop knowing.
+pub(crate) fn md5(d: &[u8]) -> Vec<u8> {
+    let mut m = base::bytes::copy(d);
+    m.push(0x80);
+    let fill = (120 - m.len() % 64) % 64;
+    base::bytes::fill(&mut m, fill, 0);
+    m.extend_from_slice(&(d.len() as u64).wrapping_mul(8).to_le_bytes());
+    let mut h = [0x6745_2301u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+    for k in 0..m.len() / 64 {
+        h = md5_block(h, part(&m, k.saturating_mul(64), 64));
+    }
+    let mut out = Vec::new();
+    'words: for &x in &h {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out
+}
+fn md5_block(h: [u32; 4], block: &[u8]) -> [u32; 4] {
+    let [mut a, mut b, mut c, mut e] = h;
+    for i in 0..64usize {
+        let (f, g) = if i < 16 {
+            ((b & c) | (!b & e), i)
+        } else if i < 32 {
+            ((e & b) | (!e & c), (5 * i + 1) % 16)
+        } else if i < 48 {
+            (b ^ c ^ e, (3 * i + 5) % 16)
+        } else {
+            (c ^ (b | !e), 7 * i % 16)
+        };
+        let w = base::bytes::u32_at(block, 4 * g, false).unwrap_or(0);
+        let x = a.wrapping_add(f).wrapping_add(SINES[i]).wrapping_add(w);
+        a = e;
+        e = c;
+        c = b;
+        b = b.wrapping_add(x.rotate_left(TURNS[i / 16 * 4 + i % 4]));
+    }
+    let [p, q, r, s] = h;
+    [p.wrapping_add(a), q.wrapping_add(b), r.wrapping_add(c), s.wrapping_add(e)]
+}

@@ -1,0 +1,133 @@
+-- What a decoder of AV1 has to know, as numbers, and the headers that say it.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, ltb, not, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌, ◌≤◌, ◌⊎◌
+from Rattle.copies.specs.Bits use bytes, ended, fixed, flag
+from Rattle.copies.types use Split, Whole, av1-Av1 as Av1, av1-Frame as Frame, av1-Paint as Paint
+
+-- ---------------------------------------------------------------- what sound settings are
+
+abbrev pub AreHeaders : List Frame → Type 0
+AreHeaders [] = ⊤
+AreHeaders (Whole pixels ∷ rest) = AreHeaders rest
+AreHeaders (Split header pixels ∷ rest) = (length header ≤ 256) × AreHeaders rest
+
+-- So many layers at most, each once.
+abbrev pub AreFrames : (layers : ℕ) → List Frame → Type 0
+AreFrames layers list = (1 ≤ length list) × (length list ≤ layers) × AreHeaders list
+
+abbrev pub IsSound : Av1 → Type 0
+IsSound it =
+    (it.profile ≤ 2) × (1 ≤ it.layers) × (it.layers ≤ 4) × (it.level ≤ 31) × (it.width_bits ≤ 15) × (it.height_bits ≤ 15)
+    × (it.width ≤ 65535) × (it.height ≤ 65535) × (it.order ≤ 8) × (it.screen ≤ 2) × (it.whole ≤ 2)
+    × (it.paint.primaries ≤ 22) × (it.paint.light ≤ 18) × (it.paint.matrix ≤ 17) × (it.paint.place ≤ 2)
+
+-- A picture is as large as its coded one, or up to `more` pixels smaller. Layers can be smaller than the largest one.
+abbrev pub IsSize : Av1 → (size : ℕ × ℕ) (more : ℕ) → Type 0
+IsSize it size more =
+    (size.0 ≤ it.width + 1) × (size.1 ≤ it.height + 1)
+    × ((2 ≤ it.layers) ⊎ ((it.width + 1 ≤ size.0 + more) × (it.height + 1 ≤ size.1 + more)))
+
+-- ---------------------------------------------------------------- the bits of the header (sequence_header_obu)
+
+abbrev pub is_some : ℕ → Bool
+is_some n = ltb 0 n
+
+-- The layers of the largest choice: a bit for each from 0 on, and one that says that it is no film.
+abbrev pub mask : (layers : ℕ) → ℕ
+mask layers = cond (ltb layers 2) 0 (cond (eqb layers 2) 769 (cond (eqb layers 3) 1793 3841))
+
+abbrev pub is_high : Av1 → Bool
+is_high it = it.high && ltb 7 it.level
+
+abbrev pub point : Av1 → (mask : ℕ) → List ℕ
+point it mask = fixed 12 mask ++ (fixed 5 it.level ++ cond (ltb 7 it.level) (flag it.high) [])
+
+-- How many choices there are. The first one is all layers, and each other one has one layer less.
+abbrev pub choices_in : Av1 → ℕ
+choices_in it = cond (it.choice && (ltb 1 it.layers && ltb it.layers 5)) it.layers 1
+
+abbrev pub points : Av1 → List ℕ
+points it =
+    fixed 5 (choices_in it - 1) ++ (point it (mask it.layers) ++ (cond (ltb 3 (choices_in it)) (point it 1793) []
+      ++ (cond (ltb 2 (choices_in it)) (point it 769) [] ++ cond (ltb 1 (choices_in it)) (point it 257) [])))
+
+abbrev pub start : Av1 → List ℕ
+start it =
+    fixed 3 it.profile ++ (flag it.still ++ (flag it.reduced
+      ++ cond it.reduced (fixed 5 it.level) (fixed 2 0 ++ points it)))
+
+abbrev pub size : Av1 → List ℕ
+size it =
+    fixed 4 it.width_bits ++ (fixed 4 it.height_bits ++ (fixed (it.width_bits % 16 + 1) it.width ++ (fixed (it.height_bits % 16 + 1) it.height
+      ++ cond it.reduced [] (flag false))))
+
+-- Never, always, or whatever each picture says.
+abbrev pub choice : ℕ → List ℕ
+choice n = cond (eqb n 2) (flag true) (flag false ++ flag (is_some n))
+
+abbrev pub choices : Av1 → List ℕ
+choices it = choice it.screen ++ cond (is_some it.screen) (choice it.whole) []
+
+abbrev pub layers : Av1 → List ℕ
+layers it =
+    flag it.interintra ++ (flag it.masked ++ (flag it.warped ++ (flag it.dual ++ (flag (is_some it.order)
+      ++ (cond (is_some it.order) (flag it.joint ++ flag it.motion) [] ++ (choices it
+      ++ cond (is_some it.order) (fixed 3 (it.order - 1)) []))))))
+
+abbrev pub tools : Av1 → List ℕ
+tools it =
+    flag it.large ++ (flag it.filter_intra ++ (flag it.edge_filter ++ (cond it.reduced [] (layers it)
+      ++ (flag it.superres ++ (flag it.cdef ++ flag it.restoration)))))
+
+abbrev pub is_direct : Paint → Bool
+is_direct it = eqb it.primaries 1 && eqb it.light 13 && eqb it.matrix 0
+
+abbrev pub colours : (profile : ℕ) → Paint → List ℕ
+colours profile it =
+    cond it.grey (flag it.full)
+      (cond (is_direct it) []
+        (flag it.full ++ (cond (eqb profile 2 && it.twelve) (flag it.narrow ++ cond it.narrow (flag it.low) []) []
+          ++ cond (it.narrow && it.low) (fixed 2 it.place) []))
+      ++ flag it.separate)
+
+abbrev pub paint : (profile : ℕ) → Paint → List ℕ
+paint profile it =
+    flag it.ten ++ (cond (eqb profile 2 && it.ten) (flag it.twelve) [] ++ (cond (eqb profile 1) [] (flag it.grey)
+      ++ (flag true ++ (fixed 8 it.primaries ++ (fixed 8 it.light ++ (fixed 8 it.matrix ++ colours profile it))))))
+
+abbrev pub bits : Av1 → List ℕ
+bits it = start it ++ (size it ++ (tools it ++ (paint it.profile it.paint ++ flag it.grain)))
+
+-- ---------------------------------------------------------------- the bytes in the file
+
+-- A size, with seven bits in each byte, the smallest first (leb128).
+abbrev pub long : (limit n : ℕ) → List ℕ
+long zero n = []
+long (suc limit) n = cond (ltb n 128) [ n ] ((n % 128 + 128) ∷ long limit (n / 128))
+
+abbrev pub header : Av1 → List ℕ
+header it = [ 10 ] ++ (long 10 (length (ended (bits it))) ++ ended (bits it))
+
+-- What a file says about the picture (av1C).
+abbrev pub settings : Av1 → List ℕ
+settings it = bytes
+    (fixed 8 129 ++ (fixed 3 it.profile ++ (fixed 5 it.level ++ (flag (is_high it) ++ (flag it.paint.ten
+      ++ (flag it.paint.twelve ++ (flag it.paint.grey ++ (flag it.paint.narrow ++ (flag it.paint.low
+      ++ (fixed 2 it.paint.place ++ fixed 8 0))))))))))
+
+-- A part of a picture. All layers but the first have their number in it.
+abbrev pub piece : (kind layer : ℕ) (pixels : List ℕ) → List ℕ
+piece kind layer pixels =
+    cond (eqb layer 0) [ kind * 8 + 2 ] [ kind * 8 + 6, layer * 8 ] ++ (long 10 (length pixels) ++ pixels)
+
+abbrev pub frame : (layer : ℕ) → Frame → List ℕ
+frame layer (Whole pixels) = piece 6 layer pixels
+frame layer (Split header pixels) = piece 3 layer header ++ piece 4 layer pixels
+
+abbrev pub frames : (layer : ℕ) → List Frame → List ℕ
+frames layer [] = []
+frames layer (it ∷ rest) = frame layer it ++ frames (layer + 1) rest
+
+abbrev pub whole : Av1 → List Frame → List ℕ
+whole it list = header it ++ frames 0 list

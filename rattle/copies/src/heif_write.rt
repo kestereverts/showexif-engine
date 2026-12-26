@@ -1,0 +1,848 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Writes a new HEIC or AVIF file: what it is, tables of what is in it, and then all contents, one after the other. What each
+//! function adds is defined in `specs/Heif.antt`, by the name of the function.
+
+use crate::about::About;
+use crate::av1::{self, Av1, Frame};
+use crate::gain_map::Fact;
+use crate::heif::{BRANDS, Clip, Coded, Grid, Heif, Helper, Picture, SCREENS, Style, Toned, USES, View};
+use crate::hevc::{Hevc, size16};
+use crate::{exif, gain_map, hevc, jpeg, xmp};
+use base::bytes::{copy, part};
+use base::lists::text_of;
+use base::write::{add, add8, add16, add32, add_size};
+
+/// The most bytes that a copy can have, or almost.
+const MOST: usize = 1_000_000_000;
+
+/// An item as the tables have it: its kind, whether it is hidden, its links to others, its properties, and its contents.
+type Row = (Vec<u8>, bool, Vec<u8>, Vec<u8>, Vec<u8>);
+
+/// A box: its size, its kind, and what is in it.
+fn boxed(out: &mut Vec<u8>, kind: &[u8], body: &[u8])
+    ensures { out.new ≡ out.old ++ specs.heif.boxed kind.now body.now }
+{
+    add_size(out, body.len() + 8);
+    add(out, kind);
+    add(out, body);
+}
+/// A box that also has a version and flags.
+fn full(out: &mut Vec<u8>, kind: &[u8], flags: u32, body: &[u8])
+    ensures { out.new ≡ out.old ++ specs.heif.full kind.now flags body.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    add32(&mut v, flags);
+    add(&mut v, body);
+    boxed(out, kind, &v);
+}
+
+// ---------------------------------------------------------------- how a picture looks
+
+fn extent(it: Option<(u32, u32)>) -> Vec<u8>
+    ensures { result ≡ specs.heif.extent it }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if let Some(it) = it {
+        let mut v: Vec<u8> = Vec::new();
+        add32(&mut v, it.0);
+        add32(&mut v, it.1);
+        full(&mut out, b"ispe", 0, &v);
+    }
+    out
+}
+/// A number of times, and then as many times the same number.
+fn counted(times: u8, n: u8) -> Vec<u8>
+    ensures { result ≡ specs.heif.counted times n }
+{
+    let mut v: Vec<u8> = Vec::new();
+    add8(&mut v, times);
+    // inv: .v ++ specs.heif.same (._i-end - ._i) .n ≡ specs.heif.counted .times .n
+    for _i in 0..times {
+        add8(&mut v, n);
+    }
+    v
+}
+fn depths(it: Option<(u8, u8)>) -> Vec<u8>
+    ensures { result ≡ specs.heif.depths it }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if let Some(it) = it {
+        full(&mut out, b"pixi", 0, &counted(it.0, it.1));
+    }
+    out
+}
+fn shape(it: Option<(u32, u32)>) -> Vec<u8>
+    ensures { result ≡ specs.heif.shape it }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if let Some(it) = it {
+        let mut v: Vec<u8> = Vec::new();
+        add32(&mut v, it.0);
+        add32(&mut v, it.1);
+        boxed(&mut out, b"pasp", &v);
+    }
+    out
+}
+fn coloured(it: Option<(u8, u8, u8, bool)>) -> Vec<u8>
+    ensures { result ≡ specs.heif.coloured it }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if let Some(it) = it {
+        let mut v: Vec<u8> = Vec::new();
+        add(&mut v, b"nclx");
+        add16(&mut v, it.0 as u16);
+        add16(&mut v, it.1 as u16);
+        add16(&mut v, it.2 as u16);
+        add8(&mut v, if it.3 { 128 } else { 0 });
+        boxed(&mut out, b"colr", &v);
+    }
+    out
+}
+fn helper(name: Option<u8>) -> Vec<u8>
+    ensures { result ≡ specs.heif.helper name }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if let Some(n) = name {
+        let mut v: Vec<u8> = Vec::new();
+        add(&mut v, &text_of(&USES, n as usize));
+        add8(&mut v, 0);
+        full(&mut out, b"auxC", 0, &v);
+    }
+    out
+}
+fn shine(it: Option<(u16, u16)>) -> Vec<u8>
+    ensures { result ≡ specs.heif.shine it }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if let Some(it) = it {
+        let mut v: Vec<u8> = Vec::new();
+        add16(&mut v, it.0);
+        add16(&mut v, it.1);
+        boxed(&mut out, b"clli", &v);
+    }
+    out
+}
+fn screen(it: Option<(u8, u16, u16)>) -> Vec<u8>
+    ensures { result ≡ specs.heif.screen it }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if let Some(it) = it {
+        let mut v: Vec<u8> = Vec::new();
+        add(&mut v, part(&SCREENS, 16 * it.0 as usize, 16));
+        add32(&mut v, it.1 as u32 * 10_000);
+        add32(&mut v, it.2 as u32);
+        boxed(&mut out, b"mdcv", &v);
+    }
+    out
+}
+fn layer(it: Option<u16>) -> Vec<u8>
+    ensures { result ≡ specs.heif.layer it }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if let Some(n) = it {
+        let mut v: Vec<u8> = Vec::new();
+        add16(&mut v, n);
+        boxed(&mut out, b"lsel", &v);
+    }
+    out
+}
+/// A property that is one byte.
+fn small(kind: &[u8], it: Option<u8>) -> Vec<u8>
+    ensures { result ≡ specs.heif.small kind.now it }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if let Some(n) = it {
+        boxed(&mut out, kind, &[n]);
+    }
+    out
+}
+fn half(out: &mut Vec<u8>, it: (u32, bool))
+    ensures { out.new ≡ out.old ++ specs.heif.half it }
+{
+    add32(out, it.0);
+    add32(out, if it.1 { 2 } else { 1 });
+}
+fn clip(it: Option<Clip>) -> Vec<u8>
+    ensures { result ≡ specs.heif.clip it }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if let Some(it) = it {
+        let mut v: Vec<u8> = Vec::new();
+        half(&mut v, it.width);
+        half(&mut v, it.height);
+        half(&mut v, it.right);
+        half(&mut v, it.down);
+        boxed(&mut out, b"clap", &v);
+    }
+    out
+}
+/// All properties but the profile, each with whether a program that doesn't know it may not show the picture. Those that
+/// aren't there are empty.
+fn facts_of(it: &Style, name: Option<u8>, setting: Vec<u8>) -> Vec<(bool, Vec<u8>)>
+    ensures { result ≡ specs.heif.facts_of it.now name setting }
+{
+    let mut out: Vec<(bool, Vec<u8>)> = Vec::new();
+    out.push((true, setting));
+    out.push((false, extent(it.extent)));
+    out.push((false, depths(it.depths)));
+    out.push((false, shape(it.shape)));
+    out.push((false, coloured(it.coloured)));
+    out.push((false, helper(name)));
+    out.push((false, shine(it.shine)));
+    out.push((false, screen(it.screen)));
+    out
+}
+fn turns_of(it: &Style) -> Vec<(bool, Vec<u8>)>
+    ensures { result ≡ specs.heif.turns_of it.now }
+{
+    let mut out: Vec<(bool, Vec<u8>)> = Vec::new();
+    out.push((true, layer(it.layer)));
+    out.push((true, small(b"a1op", it.choice)));
+    out.push((true, clip(it.clip)));
+    out.push((true, small(b"irot", it.turn)));
+    out.push((true, small(b"imir", it.mirror)));
+    out
+}
+/// Adds the properties that are there to all others, and their numbers to `uses`.
+fn dress(looks: &mut Vec<Vec<u8>>, uses: &mut Vec<u8>, list: &[(bool, Vec<u8>)])
+    ensures looks { looks.new ≡ looks.old ++ specs.heif.filled list.now }
+    ensures uses { uses.new ≡ uses.old ++ specs.heif.numbers list.now (length looks.old) }
+{
+    // inv: (.looks.old ++ specs.heif.filled .it-iterator ≡ .args.looks.old ++ specs.heif.filled .list.now)
+    //      × (.uses.old ++ specs.heif.numbers .it-iterator (length .looks.old)
+    //        ≡ .args.uses.old ++ specs.heif.numbers .list.now (length .args.looks.old))
+    for it in list {
+        if !it.1.is_empty() {
+            size16(uses, looks.len() + 1 + if it.0 { 32768 } else { 0 });
+            looks.push(copy(&it.1));
+        }
+    }
+}
+/// Which properties an item has. The profiles come before all others.
+fn style(looks: &mut Vec<Vec<u8>>, it: &Style, name: Option<u8>, setting: Vec<u8>) -> Vec<u8>
+    ensures looks { looks.new ≡ looks.old ++ specs.heif.style it.now name setting }
+    ensures uses { result ≡ specs.heif.uses it.now name setting (length looks.old) }
+{
+    let mut v: Vec<u8> = Vec::new();
+    if let Some(n) = it.profile {
+        size16(&mut v, n as usize + 1);
+    }
+    dress(looks, &mut v, &facts_of(it, name, setting));
+    dress(looks, &mut v, &turns_of(it));
+    let mut out: Vec<u8> = Vec::new();
+    add8(&mut out, (v.len() / 2 % 256) as u8);
+    add(&mut out, &v);
+    out
+}
+
+// ---------------------------------------------------------------- pictures
+
+fn pieces(list: &[Vec<u8>], kind: u8) -> Vec<u8>
+    requires { kind < 64 }
+    ensures { result ≡ specs.heif.pieces list.now kind }
+{
+    let mut out: Vec<u8> = Vec::new();
+    // inv: .out ++ specs.heif.pieces .v-iterator .kind ≡ specs.heif.pieces .list.now .kind
+    for v in list {
+        hevc::slice(&mut out, kind, v);
+    }
+    out
+}
+fn all_pieces(list: &[Vec<Vec<u8>>], kind: u8) -> Vec<Vec<u8>>
+    requires { kind < 64 }
+    ensures { result ≡ specs.heif.all_pieces list.now kind }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    // inv: .out ++ specs.heif.all_pieces .it-iterator .kind ≡ specs.heif.all_pieces .list.now .kind
+    for it in list {
+        out.push(pieces(it, kind));
+    }
+    out
+}
+fn all_layers(settings: &Av1, list: &[Vec<Frame>]) -> Vec<Vec<u8>>
+    requires { specs.av1.IsSound settings.now × specs.heif.AreLayers settings.now.layers list.now }
+    ensures { result ≡ specs.heif.all_layers settings.now list.now }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    // inv: (.out ++ specs.heif.all_layers .settings.now .it-iterator ≡ specs.heif.all_layers .settings.now .list.now)
+    //      × specs.heif.AreLayers .settings.now.layers .it-iterator
+    for it in list {
+        out.push(av1::whole(settings, it));
+    }
+    out
+}
+/// The contents of all parts.
+fn bodies(count: usize, it: &Coded) -> Vec<Vec<u8>>
+    requires { specs.heif.IsCoded count it.now }
+    ensures { result ≡ specs.heif.bodies it.now }
+{
+    match it {
+        Coded::Slices(settings, list) => all_pieces(list, if settings.sequence.film.is_some() { 21 } else { 20 }),
+        Coded::Layers(settings, list) => all_layers(settings, list),
+        Coded::Photo(it) => {
+            let mut out: Vec<Vec<u8>> = Vec::new();
+            out.push(jpeg::image(it));
+            out
+        }
+    }
+}
+fn kind(it: &Coded) -> &'static [u8]
+    ensures { result.now ≡ specs.heif.kind it.now }
+{
+    match it {
+        Coded::Slices(_, _) => b"hvc1",
+        Coded::Layers(_, _) => b"av01",
+        Coded::Photo(_) => b"jpeg",
+    }
+}
+/// What a decoder has to know.
+fn setting(it: &Coded) -> Vec<u8>
+    ensures { result ≡ specs.heif.setting it.now }
+{
+    match it {
+        Coded::Slices(it, _) => hevc_box(it),
+        Coded::Layers(it, _) => av1_box(it),
+        Coded::Photo(_) => Vec::new(),
+    }
+}
+fn hevc_box(it: &Hevc) -> Vec<u8>
+    ensures { result ≡ specs.heif.hevc_box it.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    boxed(&mut out, b"hvcC", &hevc::settings(it));
+    out
+}
+fn av1_box(it: &Av1) -> Vec<u8>
+    ensures { result ≡ specs.heif.av1_box it.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    boxed(&mut out, b"av1C", &av1::settings(it));
+    out
+}
+fn grid(it: &Grid, size: Option<(u32, u32)>) -> Vec<u8>
+    ensures { result ≡ specs.heif.grid it.now size }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let Some(size) = size else { return out };
+    if size.0 < 65536 && size.1 < 65536 {
+        add(&mut out, &[0, 0, it.rows, it.columns]);
+        add16(&mut out, size.0 as u16);
+        add16(&mut out, size.1 as u16);
+    } else {
+        add(&mut out, &[0, 1, it.rows, it.columns]);
+        add32(&mut out, size.0);
+        add32(&mut out, size.1);
+    }
+    out
+}
+/// Items that only differ in what is in them.
+fn parts(rows: &mut Vec<Row>, list: &[Vec<u8>], kind: &[u8], hidden: bool, links: &[u8], uses: &[u8])
+    ensures { rows.new ≡ rows.old ++ specs.heif.parts list.now kind.now hidden links.now uses.now }
+{
+    // inv: .rows.old ++ specs.heif.parts .v-iterator .kind.now .hidden .links.now .uses.now
+    //      ≡ .args.rows.old ++ specs.heif.parts .list.now .kind.now .hidden .links.now .uses.now
+    for v in list {
+        rows.push((copy(kind), hidden, copy(links), copy(uses), copy(v)));
+    }
+}
+/// The number of an item in the file, where the first one has number 1.
+fn number(out: &mut Vec<u8>, n: usize)
+    ensures { out.new ≡ out.old ++ specs.heif.number n }
+{
+    size16(out, n % 65536 + 1);
+}
+/// That one item has something to do with another one.
+fn link(kind: &[u8], from: usize, to: usize) -> Vec<u8>
+    ensures { result ≡ specs.heif.link kind.now from to }
+{
+    let mut v: Vec<u8> = Vec::new();
+    number(&mut v, from);
+    size16(&mut v, 1);
+    number(&mut v, to);
+    let mut out: Vec<u8> = Vec::new();
+    boxed(&mut out, kind, &v);
+    out
+}
+/// That an item is made of the `count` items after it.
+fn made_of(from: usize, count: usize) -> Vec<u8>
+    requires { count ≤ 65536 }
+    ensures { result ≡ specs.heif.made_of from count }
+{
+    let mut v: Vec<u8> = Vec::new();
+    number(&mut v, from);
+    size16(&mut v, count);
+    // inv: .v ++ specs.heif.up_from (.from + 1 + .i) (.i-end - .i) ≡ specs.heif.list_from .from .count
+    for i in 0..count {
+        size16(&mut v, from % 65536 + 2 + i);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    boxed(&mut out, b"dimg", &v);
+    out
+}
+/// How many parts a grid has.
+fn count(it: &Grid) -> usize
+    ensures value { result ≡ specs.heif.count it.now }
+    ensures size { result ≤ 65536 }
+{
+    (it.rows as usize + 1) * (it.columns as usize + 1)
+}
+/// Adds a picture and its parts.
+fn picture(profiles: usize, rows: &mut Vec<Row>, looks: &mut Vec<Vec<u8>>, it: &Picture, name: Option<u8>, links: Vec<u8>, hidden: bool)
+    requires { specs.heif.IsPicture profiles it.now }
+    ensures rows {
+        rows.new ≡ rows.old ++ specs.heif.picture it.now name links hidden (length rows.old) (length looks.old)
+    }
+    ensures looks { looks.new ≡ looks.old ++ specs.heif.picture_looks it.now name }
+{
+    match &it.grid {
+        None => {
+            let uses = style(looks, &it.looks, name, setting(&it.coded));
+            parts(rows, &bodies(1, &it.coded), kind(&it.coded), hidden, &links, &uses);
+        }
+        Some(g) => {
+            let uses = style(looks, &it.looks, name, Vec::new());
+            let mut links = links;
+            let count = count(g);
+            add(&mut links, &made_of(rows.len(), count));
+            rows.push((copy(b"grid"), hidden, links, uses, grid(g, it.looks.extent)));
+            let uses = style(looks, &g.looks, name, setting(&it.coded));
+            parts(rows, &bodies(count, &it.coded), kind(&it.coded), true, b"", &uses);
+        }
+    }
+}
+/// What XMP says about an item, as an item of its own.
+fn facts(rows: &mut Vec<Row>, list: &[Fact], about: usize)
+    ensures { rows.new ≡ rows.old ++ specs.heif.facts list.now about (length rows.old) }
+{
+    if !list.is_empty() {
+        let links = link(b"cdsc", rows.len(), about);
+        rows.push((copy(b"mime\0application/rdf+xml"), true, links, Vec::new(), gain_map::xmp(list)));
+    }
+}
+fn helper_links(it: &Helper, from: usize, to: usize) -> Vec<u8>
+    ensures { result ≡ specs.heif.helper_links it.now from to }
+{
+    let mut links = link(b"auxl", from, to);
+    if it.darkens {
+        add(&mut links, &link(b"prem", to, from));
+    }
+    links
+}
+fn helper_rows(profiles: usize, rows: &mut Vec<Row>, looks: &mut Vec<Vec<u8>>, it: &Helper, about: usize)
+    requires { specs.heif.IsHelper profiles it.now }
+    ensures rows { rows.new ≡ rows.old ++ specs.heif.helper_rows it.now about (length rows.old) (length looks.old) }
+    ensures looks { looks.new ≡ looks.old ++ specs.heif.picture_looks it.now.picture (Some it.now.name) }
+{
+    let n = rows.len();
+    picture(profiles, rows, looks, &it.picture, Some(it.name), helper_links(it, n, about), true);
+    facts(rows, &it.facts, n);
+}
+/// Adds all helpers of picture `about`. Gives the number of the last one, or `about` if there is none.
+fn helpers(profiles: usize, rows: &mut Vec<Row>, looks: &mut Vec<Vec<u8>>, list: &[Helper], about: usize) -> usize
+    requires { specs.heif.AreHelpers profiles 0 list.now }
+    ensures rows { rows.new ≡ rows.old ++ specs.heif.helpers list.now about (length rows.old) (length looks.old) }
+    ensures looks { looks.new ≡ looks.old ++ specs.heif.helpers_looks list.now }
+    ensures last { result ≡ specs.heif.last list.now about about (length rows.old) (length looks.old) }
+{
+    let mut last = about;
+    let mut least: u8 = 0;
+    // inv: (.rows.old ++ specs.heif.helpers .it-iterator .about (length .rows.old) (length .looks.old)
+    //        ≡ .args.rows.old ++ specs.heif.helpers .list.now .about (length .args.rows.old) (length .args.looks.old))
+    //      × (.looks.old ++ specs.heif.helpers_looks .it-iterator ≡ .args.looks.old ++ specs.heif.helpers_looks .list.now)
+    //      × (specs.heif.last .it-iterator .last .about (length .rows.old) (length .looks.old)
+    //        ≡ specs.heif.last .list.now .about .about (length .args.rows.old) (length .args.looks.old))
+    //      × specs.heif.AreHelpers .profiles .least .it-iterator
+    for it in list {
+        last = rows.len();
+        helper_rows(profiles, rows, looks, it, about);
+        least = kind_after(it.name);
+    }
+    last
+}
+fn kind_after(name: u8) -> u8
+    ensures { result ≡ specs.heif.use_of name + 1 }
+{
+    if name < 2 {
+        1
+    } else if name < 4 {
+        2
+    } else {
+        3
+    }
+}
+/// That programs can choose between two items, the best one first, or that they are for the left and the right eye.
+fn group(out: &mut Vec<u8>, kind: &[u8], id: u32, first: usize, second: usize)
+    ensures { out.new ≡ out.old ++ specs.heif.group kind.now id first second }
+{
+    let mut v: Vec<u8> = Vec::new();
+    add32(&mut v, id);
+    add32(&mut v, 2);
+    size16(&mut v, 0);
+    number(&mut v, first);
+    size16(&mut v, 0);
+    number(&mut v, second);
+    full(out, kind, 0, &v);
+}
+fn toned_links(from: usize, base: usize, map: usize) -> Vec<u8>
+    ensures { result ≡ specs.heif.toned_links from base map }
+{
+    let mut v: Vec<u8> = Vec::new();
+    number(&mut v, from);
+    size16(&mut v, 2);
+    number(&mut v, base);
+    number(&mut v, map);
+    let mut out: Vec<u8> = Vec::new();
+    boxed(&mut out, b"dimg", &v);
+    out
+}
+fn toned_row(it: &Toned, links: Vec<u8>, uses: Vec<u8>) -> Row
+    ensures { result ≡ specs.heif.toned_row it.now links uses }
+{
+    let mut v: Vec<u8> = Vec::new();
+    gain_map::tone(&mut v, &it.tone);
+    (copy(b"tmap"), it.choice == 0, links, uses, v)
+}
+/// Adds picture `base` made brighter, by one that comes with it or by item `last`.
+fn toned(profiles: usize, rows: &mut Vec<Row>, looks: &mut Vec<Vec<u8>>, it: &Toned, base: usize, last: usize)
+    requires { specs.heif.IsToned profiles (Some it.now) }
+    ensures rows { rows.new ≡ rows.old ++ specs.heif.toned it.now base last (length rows.old) (length looks.old) }
+    ensures looks { looks.new ≡ looks.old ++ specs.heif.toned_looks it.now }
+{
+    let n = rows.len();
+    let uses = style(looks, &it.looks, None, Vec::new());
+    match &it.map {
+        None => rows.push(toned_row(it, toned_links(n, base, last), uses)),
+        Some(map) => {
+            rows.push(toned_row(it, toned_links(n, base, n + 1), uses));
+            picture(profiles, rows, looks, map, None, Vec::new(), true);
+        }
+    }
+}
+/// The choice between a picture and the brighter one, if programs are told about it.
+fn choice(out: &mut Vec<u8>, it: &Option<Toned>, id: u32, base: usize, bright: usize)
+    ensures { out.new ≡ out.old ++ specs.heif.choice it.now id base bright }
+{
+    let Some(it) = it else { return };
+    if it.choice == 1 {
+        group(out, b"altr", id, bright, base);
+    } else if it.choice == 2 {
+        group(out, b"altr", id, base, bright);
+    }
+}
+/// Adds a picture with all that belongs to it. Its groups get number `id`, which no item has.
+fn view(profiles: usize, rows: &mut Vec<Row>, looks: &mut Vec<Vec<u8>>, groups: &mut Vec<u8>, it: &View, id: u32)
+    requires { specs.heif.IsView profiles it.now }
+    ensures rows { rows.new ≡ rows.old ++ specs.heif.view it.now (length rows.old) (length looks.old) }
+    ensures looks { looks.new ≡ looks.old ++ specs.heif.view_looks it.now }
+    ensures groups { groups.new ≡ groups.old ++ specs.heif.view_groups it.now id (length rows.old) (length looks.old) }
+{
+    let n = rows.len();
+    picture(profiles, rows, looks, &it.picture, None, Vec::new(), false);
+    let last = helpers(profiles, rows, looks, &it.helpers, n);
+    choice(groups, &it.toned, id, n, rows.len());
+    if let Some(t) = &it.toned {
+        toned(profiles, rows, looks, t, n, last);
+    }
+}
+
+// ---------------------------------------------------------------- metadata
+
+/// EXIF as an item has it: with a start of its own, whose length stands before it.
+fn exif_row(rows: &mut Vec<Row>, about: &About)
+    ensures { rows.new ≡ rows.old ++ specs.heif.exif_row about.now (length rows.old) }
+{
+    let v = exif::new(about);
+    if !v.is_empty() {
+        let mut out: Vec<u8> = Vec::new();
+        add(&mut out, b"\0\0\0\x06Exif\0\0");
+        add(&mut out, &v);
+        let links = link(b"cdsc", rows.len(), 0);
+        rows.push((copy(b"Exif"), true, links, Vec::new(), out));
+    }
+}
+fn xmp_row(rows: &mut Vec<Row>, about: &About)
+    ensures { rows.new ≡ rows.old ++ specs.heif.xmp_row about.now (length rows.old) }
+{
+    let v = xmp::statement(about);
+    if !v.is_empty() {
+        let links = link(b"cdsc", rows.len(), 0);
+        rows.push((copy(b"mime\0application/rdf+xml"), true, links, Vec::new(), v));
+    }
+}
+
+// ---------------------------------------------------------------- the tables
+
+fn brands(out: &mut Vec<u8>, list: &[u8])
+    ensures { out.new ≡ out.old ++ specs.heif.brands list.now }
+{
+    // inv: .out.old ++ specs.heif.brands .n-iterator ≡ .args.out.old ++ specs.heif.brands .list.now
+    for &n in list {
+        add(out, part(&BRANDS, 4 * n as usize, 4));
+    }
+}
+fn front(it: &Heif) -> Vec<u8>
+    ensures { result ≡ specs.heif.front it.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    add(&mut v, part(&BRANDS, 4 * it.brand as usize, 4));
+    add32(&mut v, 0);
+    brands(&mut v, &it.brands);
+    let mut out: Vec<u8> = Vec::new();
+    boxed(&mut out, b"ftyp", &v);
+    out
+}
+/// That there is an item with this number. It has no name.
+fn info(out: &mut Vec<u8>, n: usize, kind: &[u8], hidden: bool)
+    ensures { out.new ≡ out.old ++ specs.heif.info n kind.now hidden }
+{
+    let mut v: Vec<u8> = Vec::new();
+    size16(&mut v, n);
+    add(&mut v, b"\0\0");
+    add(&mut v, kind);
+    add(&mut v, b"\0");
+    full(out, b"infe", if hidden { 0x0200_0001 } else { 0x0200_0000 }, &v);
+}
+fn infos(out: &mut Vec<u8>, list: &[Row])
+    requires { length list.now ≤ 65000 }
+    ensures { out.new ≡ out.old ++ specs.heif.infos list.now 1 }
+{
+    let mut n: usize = 1;
+    // inv: (.out.old ++ specs.heif.infos .it-iterator .n ≡ .args.out.old ++ specs.heif.infos .list.now 1)
+    //      × (.n + length .it-iterator ≤ 65001)
+    for it in list {
+        info(out, n, &it.0, it.1);
+        n += 1;
+    }
+}
+fn links(out: &mut Vec<u8>, list: &[Row])
+    ensures { out.new ≡ out.old ++ specs.heif.links list.now }
+{
+    // inv: .out.old ++ specs.heif.links .it-iterator ≡ .args.out.old ++ specs.heif.links .list.now
+    for it in list {
+        add(out, &it.2);
+    }
+}
+/// Which properties each item has, for those that have any.
+fn owners(out: &mut Vec<u8>, list: &[Row])
+    requires { length list.now ≤ 65000 }
+    ensures { out.new ≡ out.old ++ specs.heif.owners list.now 1 }
+{
+    let mut n: usize = 1;
+    // inv: (.out.old ++ specs.heif.owners .it-iterator .n ≡ .args.out.old ++ specs.heif.owners .list.now 1)
+    //      × (.n + length .it-iterator ≤ 65001)
+    for it in list {
+        if !it.3.is_empty() {
+            size16(out, n);
+            add(out, &it.3);
+        }
+        n += 1;
+    }
+}
+fn owning(list: &[Row]) -> usize
+    ensures { result ≡ specs.heif.owning list.now }
+{
+    let mut n: usize = 0;
+    // inv: (.n + specs.heif.owning .it-iterator ≡ specs.heif.owning .list.now) × (.n + length .it-iterator ≤ length .list.now)
+    for it in list {
+        if !it.3.is_empty() {
+            n += 1;
+        }
+    }
+    n
+}
+/// The start of the tables, which is the same in each file: that this is a picture, and that the first item is the main one.
+fn handler(out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.heif.handler }
+{
+    full(out, b"hdlr", 0, b"\0\0\0\0pict\0\0\0\0\0\0\0\0\0\0\0\0\0");
+    full(out, b"pitm", 0, &[0, 1]);
+}
+fn all_infos(rows: &[Row]) -> Vec<u8>
+    requires { length rows.now ≤ 65000 }
+    ensures { result ≡ specs.heif.all_infos rows.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    size16(&mut v, rows.len());
+    infos(&mut v, rows);
+    let mut out: Vec<u8> = Vec::new();
+    full(&mut out, b"iinf", 0, &v);
+    out
+}
+fn all_links(rows: &[Row]) -> Vec<u8>
+    ensures { result ≡ specs.heif.all_links rows.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    links(&mut v, rows);
+    let mut out: Vec<u8> = Vec::new();
+    if !v.is_empty() {
+        full(&mut out, b"iref", 0, &v);
+    }
+    out
+}
+fn all_looks(looks: &[Vec<u8>], rows: &[Row]) -> Vec<u8>
+    requires { length rows.now ≤ 65000 }
+    ensures { result ≡ specs.heif.all_looks looks.now rows.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    joined(&mut v, looks);
+    let mut both: Vec<u8> = Vec::new();
+    boxed(&mut both, b"ipco", &v);
+    let mut v: Vec<u8> = Vec::new();
+    add_size(&mut v, owning(rows));
+    owners(&mut v, rows);
+    full(&mut both, b"ipma", 1, &v);
+    let mut out: Vec<u8> = Vec::new();
+    boxed(&mut out, b"iprp", &both);
+    out
+}
+fn all_groups(groups: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.heif.all_groups groups.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if !groups.is_empty() {
+        boxed(&mut out, b"grpl", groups);
+    }
+    out
+}
+/// All tables but the one of places.
+fn tables(rows: &[Row], looks: &[Vec<u8>], groups: &[u8]) -> Vec<u8>
+    requires { length rows.now ≤ 65000 }
+    ensures { result ≡ specs.heif.tables rows.now looks.now groups.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    handler(&mut out);
+    add(&mut out, &all_infos(rows));
+    add(&mut out, &all_links(rows));
+    add(&mut out, &all_looks(looks, rows));
+    add(&mut out, &all_groups(groups));
+    out
+}
+
+// ---------------------------------------------------------------- the whole file
+
+fn joined(out: &mut Vec<u8>, list: &[Vec<u8>])
+    ensures { out.new ≡ out.old ++ specs.heif.joined list.now }
+{
+    // inv: .out.old ++ specs.heif.joined .v-iterator ≡ .args.out.old ++ specs.heif.joined .list.now
+    for v in list {
+        add(out, v);
+    }
+}
+/// Where everything is: the items one after the other, from `start` on. Also gives where the last one ends. None if that is
+/// too far.
+fn spots(list: &[Row], start: usize) -> Option<(Vec<u8>, usize)>
+    requires { length list.now ≤ 65000 }
+    ensures {
+        (it : List ℕ × ℕ) → result ≡ Some it
+        → (it.0 ≡ specs.heif.spots list.now 1 start) × (it.1 ≡ start + length (specs.heif.contents list.now)) × (start ≤ it.1)
+    }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut n: usize = 1;
+    let mut at = start;
+    // inv: (.out ++ specs.heif.spots .it-iterator .n .at ≡ specs.heif.spots .list.now 1 .start)
+    //      × (.at + length (specs.heif.contents .it-iterator) ≡ .start + length (specs.heif.contents .list.now)) × (.start ≤ .at)
+    //      × (.n + length .it-iterator ≤ 65001)
+    for it in list {
+        let len = it.4.len();
+        if at > MOST || len > MOST {
+            return None;
+        }
+        size16(&mut out, n);
+        add(&mut out, &[0, 0, 0, 1]);
+        add_size(&mut out, at);
+        add_size(&mut out, len);
+        at += len;
+        n += 1;
+    }
+    Some((out, at))
+}
+fn contents(out: &mut Vec<u8>, list: &[Row])
+    ensures { out.new ≡ out.old ++ specs.heif.contents list.now }
+{
+    // inv: .out.old ++ specs.heif.contents .it-iterator ≡ .args.out.old ++ specs.heif.contents .list.now
+    for it in list {
+        add(out, &it.4);
+    }
+}
+fn file(front: Vec<u8>, tables: &[u8], rows: &[Row]) -> Option<Vec<u8>>
+    requires { length rows.now ≤ 65000 }
+    ensures { (out : List ℕ) → result ≡ Some out → out ≡ specs.heif.file front tables.now rows.now }
+{
+    if front.len() > MOST || tables.len() > MOST {
+        return None;
+    }
+    // The list of places comes after these, and then the start of the contents.
+    let start = front.len() + tables.len() + 14 * rows.len() + 36;
+    let (spots, end) = spots(rows, start)?;
+    let mut places: Vec<u8> = Vec::new();
+    add(&mut places, &[0x44, 0]);
+    size16(&mut places, rows.len());
+    add(&mut places, &spots);
+    let mut meta: Vec<u8> = Vec::new();
+    add(&mut meta, tables);
+    full(&mut meta, b"iloc", 0, &places);
+    let mut out = front;
+    full(&mut out, b"meta", 0, &meta);
+    add_size(&mut out, end - start + 8);
+    add(&mut out, b"mdat");
+    contents(&mut out, rows);
+    Some(out)
+}
+fn profiles(list: &[profile::Profile]) -> Vec<Vec<u8>>
+    requires { specs.heif.AreProfiles list.now }
+    ensures { result ≡ specs.heif.profiles list.now }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    // inv: (.out ++ specs.heif.profiles .it-iterator ≡ specs.heif.profiles .list.now) × specs.heif.AreProfiles .it-iterator
+    for it in list {
+        out.push(profile_box(it));
+    }
+    out
+}
+fn profile_box(it: &profile::Profile) -> Vec<u8>
+    requires { specs.heif.IsProfile it.now }
+    ensures { result ≡ specs.heif.profile_box it.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    add(&mut v, b"prof");
+    add(&mut v, &profile::write(it));
+    let mut out: Vec<u8> = Vec::new();
+    boxed(&mut out, b"colr", &v);
+    out
+}
+/// Adds the picture for the other eye. The main one is the first item.
+fn other(profiles: usize, rows: &mut Vec<Row>, looks: &mut Vec<Vec<u8>>, groups: &mut Vec<u8>, it: &Option<View>, is_left: bool)
+    requires { specs.heif.IsOther profiles it.now }
+    ensures rows { rows.new ≡ rows.old ++ specs.heif.other it.now (length rows.old) (length looks.old) }
+    ensures looks { looks.new ≡ looks.old ++ specs.heif.other_looks it.now }
+    ensures groups { groups.new ≡ groups.old ++ specs.heif.other_groups it.now is_left (length rows.old) (length looks.old) }
+{
+    let Some(it) = it else { return };
+    let n = rows.len();
+    if is_left {
+        group(groups, b"ster", 100_002, 0, n);
+    } else {
+        group(groups, b"ster", 100_002, n, 0);
+    }
+    view(profiles, rows, looks, groups, it, 100_003);
+}
+/// The file, or none if it would be too large.
+pub(crate) fn write(it: &Heif, about: &About) -> Option<Vec<u8>>
+    requires { specs.heif.IsSound it.now }
+    ensures { (out : List ℕ) → result ≡ Some out → out ≡ specs.heif.write it.now about.now }
+{
+    let mut rows: Vec<Row> = Vec::new();
+    let mut looks = profiles(&it.profiles);
+    let mut groups: Vec<u8> = Vec::new();
+    let count = it.profiles.len();
+    view(count, &mut rows, &mut looks, &mut groups, &it.main, 100_001);
+    other(count, &mut rows, &mut looks, &mut groups, &it.other, it.is_left);
+    exif_row(&mut rows, about);
+    xmp_row(&mut rows, about);
+    if rows.len() > 65_000 {
+        return None;
+    }
+    file(front(it), &tables(&rows, &looks, &groups), &rows)
+}

@@ -1,0 +1,3 @@
+[target.wasm32-unknown-unknown]
+# Deeply nested metadata needs more than the standard 1 MB of stack.
+rustflags = ["-C", "link-arg=-zstack-size=4194304"]

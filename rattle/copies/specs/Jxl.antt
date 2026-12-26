@@ -1,0 +1,445 @@
+-- What a clean copy of a JPEG XL file is. Read `IsSound`, and then `write`. Numbers in the headers have so many bits, not
+-- bytes, so here they are lists of 0 and 1 at first, which `packed` makes bytes of.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.base.specs use big32
+from Rattle.copies.specs.Numbers use AreUpTo, boxed
+from Rattle.copies.types use
+    about-About as About, jxl-Blend as Blend, jxl-Colours as Colours, jxl-Depth as Depth, jxl-EXACT as EXACT, jxl-EXPECTED as EXPECTED, jxl-EXPONENTS as EXPONENTS,
+    jxl-Frame as Frame, jxl-Head as Head, jxl-Jxl as Jxl, jxl-Larger as Larger, jxl-Layer as Layer, jxl-Part as Part,
+    jxl-Passes as Passes, jxl-Place as Place, jxl-Registered as Registered,
+    jxl-DOTS4 as DOTS4, jxl-DOTS8 as DOTS8, jxl-SQUARES2 as SQUARES2, jxl-SQUARES4 as SQUARES4, jxl-SQUARES8 as SQUARES8,
+    Known, Special
+use Rattle.copies.specs.Exif as exif
+use Rattle.copies.specs.Xmp as xmp
+use Rattle.profile.specs as profile
+from native.List use get_or
+from text.TextBytes use bytes
+
+-- ---------------------------------------------------------------- what a sound picture is
+
+abbrev pub IsSize : ℕ → Type 0
+IsSize n = (1 ≤ n) × (n ≤ 262144)
+
+abbrev pub IsDepth : Depth → Type 0
+IsDepth it = (1 ≤ it.bits) × (it.bits ≤ 32) × (it.exponent ≤ 8) × ((it.float ≡ false) ⊎ (2 ≤ it.exponent))
+
+-- Fractions from 0 to 1 are halves of a float up to 15360, divided by 16.
+abbrev pub IsLayer : Layer → Type 0
+IsLayer it =
+    ((it.kind ≤ 6) ⊎ (it.kind ≡ 16)) × IsDepth it.depth × (it.shift ≤ 3) × (it.filter ≤ 3)
+      × (it.ink.0 ≤ 960) × (it.ink.1 ≤ 960) × (it.ink.2 ≤ 960) × (it.ink.3 ≤ 960)
+
+abbrev pub AreLayers : List Layer → Type 0
+AreLayers [] = ⊤
+AreLayers (it ∷ rest) = IsLayer it × AreLayers rest
+
+abbrev pub IsPoint : ℕ × ℕ → Type 0
+IsPoint it = (it.0 ≤ 20020) × (it.1 ≤ 20020)
+
+abbrev pub IsExponent : Option ℕ → Type 0
+IsExponent None = ⊤
+IsExponent (Some n) = n ≤ 100008
+
+abbrev pub IsRegistered : Registered → Type 0
+IsRegistered it =
+    (it.space ≤ 2) × (it.white ≤ 11) × (it.primaries ≤ 11) × (it.light ≤ 18) × (it.intent ≤ 3) × IsExponent it.gamma
+      × IsPoint it.white_at × IsPoint it.red × IsPoint it.green × IsPoint it.blue
+
+abbrev pub AreColours : Colours → Type 0
+AreColours (Known it) = IsRegistered it
+AreColours (Special space it) = (space ≤ 3) × profile.IsSound it
+
+abbrev pub IsShown : Option (ℕ × ℕ) → Type 0
+IsShown None = ⊤
+IsShown (Some it) = IsSize it.0 × IsSize it.1
+
+abbrev pub IsMoving : Option (ℕ × ℕ × ℕ) → Type 0
+IsMoving None = ⊤
+IsMoving (Some it) = (1 ≤ it.0) × (it.0 ≤ 100000) × (1 ≤ it.1) × (it.1 ≤ 1024) × (it.2 ≤ 1000)
+
+abbrev pub IsLight : Option (ℕ × Bool) → Type 0
+IsLight None = ⊤
+IsLight (Some it) = it.0 ≤ 28898
+
+abbrev pub IsHead : Head → Type 0
+IsHead it =
+    IsSize it.width × IsSize it.height × (it.turned ≤ 7) × IsShown it.shown × IsMoving it.moves × IsDepth it.depth
+      × (length it.layers ≤ 16) × AreLayers it.layers × AreColours it.colours × IsLight it.light
+      × (it.twice ≤ 1) × (it.fourfold ≤ 2) × (it.eightfold ≤ 2)
+
+abbrev pub IsAtMost : (most : ℕ) → Option ℕ → Type 0
+IsAtMost most None = ⊤
+IsAtMost most (Some n) = n ≤ most
+
+abbrev pub IsBlend : Blend → Type 0
+IsBlend it = (it.how ≤ 4) × IsAtMost 10 it.clear × IsAtMost 3 it.below
+
+abbrev pub IsSomeBlend : Option Blend → Type 0
+IsSomeBlend None = ⊤
+IsSomeBlend (Some it) = IsBlend it
+
+abbrev pub ArePasses : Option Passes → Type 0
+ArePasses None = ⊤
+ArePasses (Some it) =
+    (length it.shifts ≤ 6) × (length it.sizes ≤ 4) × (length it.after ≤ 4)
+      × AreUpTo 3 it.shifts × AreUpTo 3 it.sizes × AreUpTo 7 it.after
+
+-- A frame that is shown lies inside of the picture. Others have no position.
+abbrev pub IsInside : (width height : ℕ) → Option (ℕ × ℕ) → Place → Type 0
+IsInside width height None it = ⊤
+IsInside width height (Some at) it = (at.0 + it.width ≤ width) × (at.1 + it.height ≤ height)
+
+abbrev pub IsPlace : (width height : ℕ) → Option Place → Type 0
+IsPlace width height None = ⊤
+IsPlace width height (Some it) = IsSize it.width × IsSize it.height × IsInside width height it.at it
+
+abbrev pub IsLarger : Option Larger → Type 0
+IsLarger None = ⊤
+IsLarger (Some it) = (it.colours ≤ 3) × (it.layers ≤ 3)
+
+abbrev pub AreTwo : (most : ℕ) → Option (ℕ × ℕ) → Type 0
+AreTwo most None = ⊤
+AreTwo most (Some it) = (it.0 ≤ most) × (it.1 ≤ most)
+
+abbrev pub AreThree : (most : ℕ) → Option (ℕ × ℕ × ℕ) → Type 0
+AreThree most None = ⊤
+AreThree most (Some it) = (it.0 ≤ most) × (it.1 ≤ most) × (it.2 ≤ most)
+
+abbrev pub IsTime : Option ℕ → Type 0
+IsTime None = ⊤
+IsTime (Some n) = (n ≤ 1000000) ⊎ (n ≡ 4294967295)
+
+abbrev pub AreFlags : ℕ → Type 0
+AreFlags n = (n / 4 % 4 ≡ 0) × (n / 64 % 2 ≡ 0)
+
+abbrev pub AreParts : List Part → Type 0
+AreParts [] = ⊤
+AreParts (it ∷ rest) = (length it.pixels ≤ 1073741823) × AreParts rest
+
+abbrev pub IsFrame : (width height : ℕ) → Frame → Type 0
+IsFrame width height it =
+    (it.kind ≤ 3) × AreFlags it.flags × AreThree 3 it.sampling × IsLarger it.larger × IsAtMost 3 it.groups
+      × AreTwo 7 it.scales × ArePasses it.passes × IsAtMost 3 it.smaller × IsPlace width height it.place
+      × IsSomeBlend it.blend × IsSomeBlend it.layers × IsTime it.time × IsAtMost 3 it.saves × (it.rounds ≤ 3) × (it.strength ≤ 20032)
+      × AreParts it.parts
+
+abbrev pub AreFrames : (width height : ℕ) → List Frame → Type 0
+AreFrames width height [] = ⊤
+AreFrames width height (it ∷ rest) = IsFrame width height it × AreFrames width height rest
+
+abbrev pub IsSound : Jxl → Type 0
+IsSound it = ((it.level ≡ 5) ⊎ (it.level ≡ 10)) × IsHead it.head × AreFrames it.head.width it.head.height it.frames
+
+-- ---------------------------------------------------------------- bits
+
+-- The lowest `count` bits of a number, the lowest first.
+abbrev pub bits : (count n : ℕ) → List ℕ
+bits zero n = []
+bits (suc count) n = (n % 2) ∷ bits count (n / 2)
+
+abbrev pub yes : Bool → List ℕ
+yes b = [ cond b 1 0 ]
+
+-- A number of a few bits that follows another number in two bits, which says how many.
+abbrev pub sized : (starts : ℕ × ℕ × ℕ) (many : ℕ × ℕ × ℕ × ℕ) (n : ℕ) → List ℕ
+sized starts many n =
+    cond (ltb n starts.0) (bits 2 0 ++ bits many.0 n)
+      (cond (ltb n starts.1) (bits 2 1 ++ bits many.1 (n - starts.0))
+        (cond (ltb n starts.2) (bits 2 2 ++ bits many.2 (n - starts.1)) (bits 2 3 ++ bits many.3 (n - starts.2))))
+
+abbrev pub choice : ℕ → List ℕ
+choice n = sized (1, 2, 18) (0, 0, 4, 6) n
+
+abbrev pub long : (count n : ℕ) → List ℕ
+long count n = bits 2 3 ++ bits count (n - 1)
+
+-- The byte of eight bits, and all of them. What is left at the end is less than a byte: `filled` sees to it that there is
+-- nothing.
+abbrev pub packed : List ℕ → List ℕ
+packed (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ rest) =
+    (a % 2 + b % 2 * 2 + c % 2 * 4 + d % 2 * 8 + e % 2 * 16 + f % 2 * 32 + g % 2 * 64 + h % 2 * 128) ∷ packed rest
+packed _ = []
+
+abbrev pub filled : List ℕ → List ℕ
+filled list = list ++ bits ((8 - length list % 8) % 8) 0
+
+-- ---------------------------------------------------------------- the profile
+
+abbrev pub seven : ℕ → List ℕ
+seven n = [ n % 128 + 128, n / 128 % 128 + 128, n / 16384 % 128 + 128, n / 2097152 % 128 ]
+
+abbrev pub less : (v expected : List ℕ) → List ℕ
+less [] expected = []
+less (n ∷ v) [] = []
+less (n ∷ v) (a ∷ expected) = ((n + 256 - a) % 256) ∷ less v expected
+
+-- The profile in the form that this format wants: how to make it, which is to copy all but its start, and its bytes.
+abbrev pub wrapped : List ℕ → List ℕ
+wrapped v =
+    seven (length v) ++ (seven 6 ++ ([ 0, 1 ] ++ (seven (length (drop 128 v))
+      ++ (less (take 128 v) (big32 (length v) ++ EXPECTED) ++ drop 128 v))))
+
+abbrev pub turned : List ℕ → List ℕ
+turned [] = []
+turned (n ∷ v) = [ n / 128, n / 64 % 2, n / 32 % 2, n / 16 % 2, n / 8 % 2, n / 4 % 2, n / 2 % 2, n % 2 ] ++ turned v
+
+-- How many bytes there are, a code in which each byte stands for itself, and the bytes.
+abbrev pub count_of : ℕ → List ℕ
+count_of n =
+    bits 2 3 ++ (bits 12 (n % 4096) ++ (bits 1 1 ++ (bits 8 (n / 4096 % 256) ++ (bits 1 1
+      ++ (bits 8 (n / 1048576 % 256) ++ bits 1 0)))))
+
+abbrev pub code : List ℕ
+code =
+    bits 1 0 ++ (bits 3 1 ++ (bits 5 31 ++ (bits 5 15 ++ (bits 7 127 ++ (bits 2 3 ++ (bits 14 0 ++ (bits 2 1 ++ bits 14 0)))))))
+
+abbrev pub coded : List ℕ → List ℕ
+coded v = count_of (length v) ++ (code ++ turned v)
+
+-- ---------------------------------------------------------------- the header
+
+abbrev pub size : (width height : ℕ) → List ℕ
+size width height = bits 1 0 ++ (long 30 height ++ (bits 3 0 ++ long 30 width))
+
+abbrev pub shown : Option (ℕ × ℕ) → List ℕ
+shown None = yes false
+shown (Some it) = yes true ++ size it.0 it.1
+
+abbrev pub moves : Option (ℕ × ℕ × ℕ) → List ℕ
+moves None = yes false
+moves (Some it) = yes true ++ (long 30 it.0 ++ (long 10 it.1 ++ (bits 2 3 ++ (bits 32 it.2 ++ bits 1 0))))
+
+abbrev pub depth : Depth → List ℕ
+depth it = yes it.float ++ (long 6 it.bits ++ cond it.float (bits 4 (it.exponent - 1)) [])
+
+abbrev pub shift : ℕ → List ℕ
+shift n = cond (eqb n 0) (bits 2 0) (long 3 n)
+
+abbrev pub ink : ℕ × ℕ × ℕ × ℕ → List ℕ
+ink it = bits 16 (it.0 * 16) ++ (bits 16 (it.1 * 16) ++ (bits 16 (it.2 * 16) ++ bits 16 (it.3 * 16)))
+
+abbrev pub more : Layer → List ℕ
+more it =
+    cond (eqb it.kind 0) (yes it.joined)
+      (cond (eqb it.kind 2) (ink it.ink) (cond (eqb it.kind 5) (bits 2 1 ++ bits 2 it.filter) []))
+
+abbrev pub layer : Layer → List ℕ
+layer it = bits 1 0 ++ (choice it.kind ++ (depth it.depth ++ (shift it.shift ++ (bits 2 0 ++ more it))))
+
+abbrev pub each_layer : List Layer → List ℕ
+each_layer [] = []
+each_layer (it ∷ rest) = layer it ++ each_layer rest
+
+abbrev pub layers : List Layer → List ℕ
+layers list = cond (eqb (length list) 0) (bits 2 0) (long 12 (length list) ++ each_layer list)
+
+-- In a file they are millionths, and a number below zero is one less. Some are exact, from a list.
+abbrev pub coordinate : ℕ → List ℕ
+coordinate n =
+    sized (524288, 1048576, 2097152) (19, 19, 20, 21)
+      (cond (leb n 20000) (n * 100 + n % 2 * 99) (cond (leb n 20020) (get_or EXACT (n - 20001) 0) 0))
+
+abbrev pub point : ℕ × ℕ → List ℕ
+point it = coordinate it.0 ++ coordinate it.1
+
+abbrev pub white : Registered → List ℕ
+white it = choice it.white ++ cond (eqb it.white 2) (point it.white_at) []
+
+abbrev pub primaries : Registered → List ℕ
+primaries it = choice it.primaries ++ cond (eqb it.primaries 2) (point it.red ++ (point it.green ++ point it.blue)) []
+
+abbrev pub exponent : ℕ → ℕ
+exponent n = cond (leb n 100000) (n * 100) (cond (leb n 100008) (get_or EXPONENTS (n - 100001) 0) 0)
+
+abbrev pub curve_of : (gamma : Option ℕ) (light : ℕ) → List ℕ
+curve_of None light = bits 1 0 ++ choice light
+curve_of (Some n) light = bits 1 1 ++ bits 24 (exponent n)
+
+abbrev pub curve : Registered → List ℕ
+curve it = curve_of it.gamma it.light
+
+abbrev pub registered : Registered → List ℕ
+registered it =
+    bits 2 0 ++ (choice it.space ++ (cond (eqb it.space 2) [] (white it) ++ (cond (eqb it.space 0) (primaries it) []
+      ++ (cond (eqb it.space 2) [] (curve it) ++ choice it.intent))))
+
+abbrev pub colours : Colours → List ℕ
+colours (Known it) = registered it
+colours (Special space it) = bits 2 2 ++ choice space
+
+abbrev pub light : Option (ℕ × Bool) → List ℕ
+light None = yes true
+light (Some it) = yes false ++ (bits 16 it.0 ++ (bits 16 0 ++ (yes it.1 ++ bits 16 0)))
+
+abbrev pub weights : List ℕ → List ℕ
+weights [] = []
+weights (n ∷ rest) = bits 16 (cond (eqb n 0) 0 (cond (eqb n 1) 14336 15360)) ++ weights rest
+
+abbrev pub is_none : List ℕ → Bool
+is_none list = eqb (length list) 0
+
+abbrev pub twice : ℕ → List ℕ
+twice n = cond (eqb n 0) [] SQUARES2
+
+abbrev pub fourfold : ℕ → List ℕ
+fourfold n = cond (eqb n 0) [] (cond (eqb n 1) SQUARES4 DOTS4)
+
+abbrev pub eightfold : ℕ → List ℕ
+eightfold n = cond (eqb n 0) [] (cond (eqb n 1) SQUARES8 DOTS8)
+
+abbrev pub scaling : Head → List ℕ
+scaling it =
+    cond (eqb it.twice 0 && eqb it.fourfold 0 && eqb it.eightfold 0) (yes true)
+      (yes false ++ (cond it.mixed (bits 1 1) []
+        ++ (yes (not (eqb it.twice 0)) ++ (yes (not (eqb it.fourfold 0)) ++ (yes (not (eqb it.eightfold 0))
+        ++ (weights (twice it.twice) ++ (weights (fourfold it.fourfold) ++ weights (eightfold it.eightfold))))))))
+
+abbrev pub sizes : Head → List ℕ
+sizes it =
+    size it.width it.height ++ (bits 2 2 ++ (bits 3 it.turned ++ (shown it.shown ++ (bits 1 0 ++ (moves it.moves
+      ++ (depth it.depth ++ (yes it.narrow ++ layers it.layers)))))))
+
+abbrev pub profile_of : Colours → List ℕ
+profile_of (Known it) = []
+profile_of (Special space it) = coded (wrapped (profile.write it))
+
+abbrev pub all_of_head : Head → List ℕ
+all_of_head it =
+    sizes it ++ (yes it.mixed ++ (colours it.colours ++ (light it.light ++ (bits 2 0 ++ (scaling it
+      ++ profile_of it.colours)))))
+
+abbrev pub head : Head → List ℕ
+head it = packed (filled (all_of_head it))
+
+-- ---------------------------------------------------------------- frames
+
+abbrev pub some : (count : ℕ) → Option ℕ → List ℕ
+some count None = []
+some count (Some n) = bits count n
+
+abbrev pub some_yes : Option Bool → List ℕ
+some_yes None = []
+some_yes (Some b) = yes b
+
+abbrev pub each : (count : ℕ) → List ℕ → List ℕ
+each count [] = []
+each count (n ∷ rest) = bits count n ++ each count rest
+
+abbrev pub flags : ℕ → List ℕ
+flags n = sized (1, 17, 300) (0, 4, 8, 1) n
+
+abbrev pub sampling : Option (ℕ × ℕ × ℕ) → List ℕ
+sampling None = []
+sampling (Some it) = bits 2 it.0 ++ (bits 2 it.1 ++ bits 2 it.2)
+
+-- The same for each layer.
+abbrev pub times : (count : ℕ) → List ℕ → List ℕ
+times zero one = []
+times (suc count) one = one ++ times count one
+
+abbrev pub larger : (layers : ℕ) → Option Larger → List ℕ
+larger layers None = []
+larger layers (Some it) = bits 2 it.colours ++ times layers (bits 2 it.layers)
+
+abbrev pub scales : Option (ℕ × ℕ) → List ℕ
+scales None = []
+scales (Some it) = bits 3 it.0 ++ bits 3 it.1
+
+abbrev pub each_after : List ℕ → List ℕ
+each_after [] = []
+each_after (n ∷ rest) = bits 2 3 ++ (bits 3 n ++ each_after rest)
+
+abbrev pub passes : Option Passes → List ℕ
+passes None = []
+passes (Some it) =
+    sized (1, 2, 3) (0, 0, 0, 3) (length it.shifts) ++ cond (is_none it.shifts) []
+      (sized (1, 2, 3) (0, 0, 0, 1) (length it.sizes) ++ (each 2 it.shifts ++ (each 2 it.sizes ++ each_after it.after)))
+
+abbrev pub length_of : ℕ → List ℕ
+length_of n = sized (256, 2304, 18688) (8, 11, 14, 30) n
+
+abbrev pub at_of : Option (ℕ × ℕ) → List ℕ
+at_of None = []
+at_of (Some it) = length_of (it.0 % 4194304 * 2) ++ length_of (it.1 % 4194304 * 2)
+
+abbrev pub some_place : Option Place → List ℕ
+some_place None = bits 1 0
+some_place (Some it) = bits 1 1 ++ (at_of it.at ++ (length_of it.width ++ length_of it.height))
+
+abbrev pub place : (kind : ℕ) → Option Place → List ℕ
+place kind it = cond (eqb kind 1) [] (some_place it)
+
+abbrev pub clear : Option ℕ → List ℕ
+clear None = []
+clear (Some n) = sized (1, 2, 3) (0, 0, 0, 3) n
+
+abbrev pub blend : Blend → List ℕ
+blend it = sized (1, 2, 3) (0, 0, 0, 2) it.how ++ (clear it.clear ++ (some_yes it.cut ++ some 2 it.below))
+
+abbrev pub some_blend : Option Blend → List ℕ
+some_blend None = []
+some_blend (Some it) = blend it
+
+abbrev pub time : Option ℕ → List ℕ
+time None = []
+time (Some n) = bits 2 3 ++ bits 32 n
+
+abbrev pub smoothing : Frame → List ℕ
+smoothing it =
+    bits 1 0 ++ (yes it.smooth ++ (cond it.smooth (bits 1 0) [] ++ (bits 2 it.rounds
+      ++ (cond (ltb 0 it.rounds) (cond it.modular (bits 2 0 ++ bits 16 it.strength) (bits 3 0)) [] ++ bits 2 0))))
+
+abbrev pub storing : (layers : ℕ) → Frame → List ℕ
+storing layers it =
+    bits 1 0 ++ (bits 2 it.kind ++ (yes it.modular ++ (flags it.flags ++ (some_yes it.jpeg ++ (sampling it.sampling
+      ++ (larger layers it.larger ++ (some 2 it.groups ++ (scales it.scales ++ (passes it.passes ++ some 2 it.smaller)))))))))
+
+abbrev pub using : (layers : ℕ) → Frame → List ℕ
+using layers it =
+    place it.kind it.place ++ (some_blend it.blend ++ (times layers (some_blend it.layers) ++ (time it.time ++ (some_yes it.last ++ (some 2 it.saves
+      ++ some_yes it.early)))))
+
+abbrev pub all_settings : (layers : ℕ) → Frame → List ℕ
+all_settings layers it = storing layers it ++ (using layers it ++ (bits 2 0 ++ (smoothing it ++ (bits 2 0 ++ bits 1 0))))
+
+abbrev pub settings : (layers : ℕ) → Frame → List ℕ
+settings layers it = packed (filled (all_settings layers it))
+
+abbrev pub each_length : List Part → List ℕ
+each_length [] = []
+each_length (it ∷ rest) = sized (1024, 17408, 4211712) (10, 14, 22, 30) (length it.pixels) ++ each_length rest
+
+abbrev pub lengths : List Part → List ℕ
+lengths list = packed (filled (each_length list))
+
+abbrev pub parts : List Part → List ℕ
+parts [] = []
+parts (it ∷ rest) = it.pixels ++ parts rest
+
+abbrev pub frame : (layers : ℕ) → Frame → List ℕ
+frame layers it = settings layers it ++ (lengths it.parts ++ parts it.parts)
+
+abbrev pub frames : (layers : ℕ) → List Frame → List ℕ
+frames layers [] = []
+frames layers (it ∷ rest) = frame layers it ++ frames layers rest
+
+abbrev pub picture : Jxl → List ℕ
+picture it = [ 255, 10 ] ++ (head it.head ++ frames (length it.head.layers) it.frames)
+
+-- ---------------------------------------------------------------- the file
+
+-- A box that is left out if there is nothing in it. It never has more than a million bytes, which are far too many.
+abbrev pub some_box : (kind start v : List ℕ) → List ℕ
+some_box kind start [] = []
+some_box kind start (b ∷ v) = cond (ltb 1000000 (length (b ∷ v))) [] (boxed kind (start ++ (b ∷ v)))
+
+abbrev pub write : Jxl → About → List ℕ
+write it about =
+    boxed (bytes "JXL ") [ 13, 10, 135, 10 ]
+      ++ (boxed (bytes "ftyp") (bytes "jxl " ++ ([ 0, 0, 0, 0 ] ++ bytes "jxl "))
+      ++ (boxed (bytes "jxll") [ it.level ]
+      ++ (some_box (bytes "Exif") [ 0, 0, 0, 0 ] (exif.new about)
+      ++ (some_box (bytes "xml ") [] (xmp.statement about)
+      ++ boxed (bytes "jxlc") (picture it)))))

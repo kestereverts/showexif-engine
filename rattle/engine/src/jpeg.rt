@@ -1,0 +1,964 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Walks the segments of a JPEG file.
+
+use crate::segments::{Chunks, Extended, Jumbf, joined_chunks};
+use crate::vm::length;
+use crate::{Dir, Et, Lookup};
+use base::bytes::{after, at, be16, be32, cat, copy, exact, find, find_byte, part, starts_at, tail};
+use base::numbers::{count_text, hex_text};
+use store::names::table;
+use store::{Text, V};
+
+/// One segment: its marker, where it is and what it holds.
+#[derive(Clone, Copy)]
+pub(crate) struct Segment<'a> {
+    pub marker: u8,
+    /// Position of its contents.
+    pub at: usize,
+    pub data: &'a [u8],
+    /// Unexpected bytes in front of the marker.
+    pub skipped: usize,
+}
+/// Data that is spread over segments, and what else has to be remembered between them.
+#[derive(Drop)]
+pub(crate) struct Walk {
+    icc: Chunks,
+    flir: Chunks,
+    pub extended: Vec<Extended>,
+    pub jumbf: Vec<Jumbf>,
+    preview: Option<Vec<u8>>,
+    joined: Option<Vec<u8>>,
+    exif_at: i64,
+    /// Xiaomi's preview: its size, and how many parts there are and have been.
+    xiaomi: (usize, u8, u8),
+    scalado: Vec<u8>,
+    got_size: bool,
+}
+/// What is known while reading one segment.
+#[derive(Clone, Copy)]
+struct Here<'a> {
+    b: &'a [u8],
+    /// Position in the file.
+    at: i64,
+    marker: u8,
+    /// The segment as a directory.
+    dir: Dir<'a>,
+    next: Option<Segment<'a>>,
+    dji: bool,
+    infiray: bool,
+}
+impl<'a> Here<'a> {
+    fn next_is(&self, marker: u8) -> bool {
+        match self.next {
+            Some(n) => n.marker == marker,
+            None => false,
+        }
+    }
+    /// Whether the next segment is of the same kind and starts with this.
+    fn goes_on(&self, start: &[u8]) -> bool {
+        match self.next {
+            Some(n) => n.marker == self.marker && n.data.starts_with(start),
+            None => false,
+        }
+    }
+}
+/// What to do with a segment after its reader had a look at it.
+#[derive(Clone, Copy)]
+enum Then {
+    Done,
+    /// Nobody knows it.
+    Unknown,
+    /// Look it up in the table of segments.
+    General,
+}
+
+fn is_frame(m: u8) -> bool {
+    m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc
+}
+fn marker_name(m: u8) -> Vec<u8> {
+    let n = count_text((m & 15) as usize);
+    match m {
+        0xc4 => copy(b"DHT"),
+        0xc8 => copy(b"JPGA"),
+        0xcc => copy(b"DAC"),
+        0x51 => copy(b"SIZ"),
+        0xd8 => copy(b"SOI"),
+        0xd9 => copy(b"EOI"),
+        0xda => copy(b"SOS"),
+        0xdb => copy(b"DQT"),
+        0xdc => copy(b"DNL"),
+        0xdd => copy(b"DRI"),
+        0xde => copy(b"DHP"),
+        0xdf => copy(b"EXP"),
+        0 => copy(b"NULL"),
+        1 => copy(b"TEM"),
+        0xfe => copy(b"COM"),
+        _ => if is_frame(m) {
+            cat(&[b"SOF", &n])
+        } else if m >= 0xe0 && m <= 0xef {
+            cat(&[b"APP", &n])
+        } else if m >= 0xd0 && m <= 0xd7 {
+            cat(&[b"RST", &n])
+        } else if m >= 0xf0 {
+            cat(&[b"JPG", &n])
+        } else {
+            cat(&[b"marker ", &hex_text(m as u64, 2)])
+        },
+    }
+}
+/// Markers without a length, including those of JPEG 2000 codestreams.
+pub(crate) fn is_bare(m: u8) -> bool {
+    m <= 1 || (m >= 0xd0 && m <= 0xda) || (m >= 0x30 && m <= 0x3f) || m == 0x4f || m == 0x92 || m == 0x93
+}
+/// All segments up to the picture's data, and whether that is where they end. If not, the file is damaged. A `loose` list
+/// of segments has no picture: it ends where the data ends.
+fn read_segments(d: &[u8], from: usize, loose: bool) -> (Vec<Segment<'_>>, bool) {
+    let mut whole = false;
+    let mut out = Vec::new();
+    let mut i = from;
+    for _i in 0..d.len() {
+        // A segment starts at 0xff, any number of further 0xff, and the marker.
+        let Some(n) = find_byte(tail(d, i), 0xff) else {
+            whole = loose;
+            break;
+        };
+        i = i.saturating_add(n).saturating_add(1);
+        let mut skipped = n;
+        // size: length .d - .i
+        'fill: while i < d.len() && d[i] == 0xff {
+            i += 1;
+            skipped = skipped.saturating_add(1);
+        }
+        let Some(marker) = base::bytes::byte(d, i) else {
+            whole = loose;
+            break;
+        };
+        i = i.saturating_add(1);
+        let mut data: &[u8] = &[];
+        let at = i.saturating_add(2);
+        if marker == 0x74 || marker == 0x75 || marker == 0x77 {
+            let Some(len) = be32(d, i) else { break };
+            if len < 4 {
+                break;
+            }
+            i = i.saturating_add(len);
+        } else if !is_bare(marker) {
+            let Some(len) = be16(d, i) else { break };
+            if len < 2 {
+                break;
+            }
+            let Some(x) = exact(d, at, len - 2) else { break };
+            data = x;
+            i = i.saturating_add(len);
+        }
+        out.push(Segment { marker, at, data, skipped });
+        if (marker == 0xd9 && !loose) || marker == 0xda || marker == 0x93 {
+            whole = true;
+            break;
+        }
+    }
+    (out, whole)
+}
+
+impl<'f> Et<'f> {
+    /// Opens a segment as a directory with the given table.
+    fn open(&mut self, dir: Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let mut dir = dir;
+        self.process(&mut dir, t, None, depth - 1)
+    }
+    /// Reads data that was put together from several segments.
+    fn open_whole(&mut self, d: &[u8], parent: Text, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let mut dir = Dir::new(d);
+        dir.relative = true;
+        dir.parent = parent;
+        self.process(&mut dir, t, None, depth - 1)
+    }
+
+    /// `base` is where `d` starts in the file.
+    pub(crate) fn process_jpeg(&mut self, d: &[u8], base: usize, depth: usize) -> bool {
+        if depth == 0 { false } else { self.jpeg_segments(d, base, false, depth - 1) }
+    }
+    /// Reads segments as in a JPEG file, but without a picture. Some Xiaomi phones store them in HEIC files.
+    pub(crate) fn process_loose_segments(&mut self, d: &[u8], base: usize, depth: usize) -> bool {
+        if depth == 0 { false } else { self.jpeg_segments(d, base, true, depth - 1) }
+    }
+    fn jpeg_segments(&mut self, d: &[u8], base: usize, loose: bool, depth: usize) -> bool {
+        if depth == 0 || !(d.starts_with(b"\xff\xd8") || d.starts_with(b"\xff\x4f")) {
+            return false;
+        }
+        let depth = depth - 1;
+        if !self.has_tag(b"FileType") {
+            self.set_file_type(None, None, depth);
+            self.add_low_priority(b"IFD1");
+            self.big = true;
+        }
+        let (segments, whole) = read_segments(d, 2, loose);
+        let level = self.path.len();
+        let mut w = Walk {
+            icc: Chunks::new(),
+            flir: Chunks::new(),
+            extended: Vec::new(),
+            jumbf: Vec::new(),
+            preview: None,
+            joined: None,
+            exif_at: 0,
+            xiaomi: (0, 0, 0),
+            scalado: Vec::new(),
+            got_size: false,
+        };
+        let mut success = loose && whole;
+        let mut i: usize = 0;
+        for &s in &segments {
+            i = i.saturating_add(1);
+            let next = match segments.get(i) {
+                Some(&n) => Some(n),
+                None => None,
+            };
+            // ExifTool looks at the next segment first. If that is damaged, it doesn't read this one either.
+            if next.is_none() && !whole {
+                break;
+            }
+            if let Some(n) = next {
+                if n.skipped > 0 && !(loose && (n.marker == 0 || s.marker == 0 || s.marker == 0xd9)) {
+                    let name = marker_name(s.marker);
+                    self.minor(&cat(&[b"Skipped unknown ", &count_text(n.skipped), b" bytes after JPEG ", &name, b" segment"]), depth);
+                }
+            }
+            self.path.truncate(level);
+            let name = self.s.keep(&marker_name(s.marker));
+            self.path.push(name);
+            if s.marker == 0xda || (s.marker == 0xd9 && !loose) || s.marker == 0x93 {
+                self.path.truncate(level);
+                success = self.end_segments(d, &s, &mut w, depth);
+                break;
+            }
+            if is_bare(s.marker) {
+                continue;
+            }
+            let mut dir = Dir::new(s.data);
+            dir.data_pos = length(s.at.saturating_add(base));
+            dir.len = Some(length(s.data.len()));
+            dir.parent = name;
+            let here = Here {
+                b: s.data,
+                at: dir.data_pos,
+                marker: s.marker,
+                dir,
+                next,
+                dji: self.is(b"Make", b"DJI"),
+                infiray: self.s.truthy(self.get(b"HasIJPEG")),
+            };
+            match self.read_segment(&mut w, &here, depth) {
+                Then::Done => {}
+                Then::General => {
+                    let mut dir = Dir::new(s.data);
+                    dir.data_pos = here.at;
+                    dir.relative = true;
+                    self.handle_data(table::JPEG_Main, &marker_name(s.marker), dir, depth);
+                }
+                Then::Unknown => self.minor(&cat(&[b"Unknown ", &marker_name(s.marker), &readable(s.data), b" segment"]), depth),
+            }
+        }
+        if !w.jumbf.is_empty() {
+            self.warn(b"Invalid JUMBF size or missing JUMBF chunk", depth);
+        }
+        if w.icc.is_waiting() {
+            self.minor(b"Incomplete ICC_Profile record", depth);
+        }
+        if w.flir.is_waiting() {
+            self.minor(b"Incomplete FLIR record", depth);
+        }
+        if self.s.truthy(self.get(b"PreviewError")) {
+            self.minor(b"Error reading PreviewImage", depth);
+        }
+        if !success {
+            self.warn(b"JPEG format error", depth);
+        }
+        self.path.truncate(level);
+        true
+    }
+    /// The start of the picture's data ends the list of segments. What comes after the picture is read too. False if the
+    /// picture is missing, or if its end is while that has to be known.
+    fn end_segments(&mut self, d: &[u8], s: &Segment<'_>, w: &mut Walk, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        if s.marker == 0xd9 {
+            self.warn(b"Missing JPEG SOS", depth);
+            return false;
+        }
+        if s.marker != 0xda {
+            return true;
+        }
+        self.finish_extended_xmp(w, depth);
+        let start = s.at.saturating_sub(2);
+        let (size, endless) = self.process_trailers(d, Some(start), depth);
+        let end = d.len().saturating_sub(size);
+        self.leica_trailer(d, start, end, depth);
+        !endless
+    }
+    /// Reads a segment that holds a TIFF structure. Later segments without a byte order of their own follow this one.
+    fn segment_tiff(&mut self, dir: Dir<'_>, t: Option<u32>, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let ok = self.tiff_in(&dir, t, depth - 1);
+        self.set_order(part(dir.bytes(), 0, 2));
+        ok
+    }
+    fn read_segment(&mut self, w: &mut Walk, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        match h.marker {
+            0xe0 => self.app0(h, depth),
+            0xe1 => self.app1(w, h, depth),
+            0xe2 => self.app2(w, h, depth),
+            0xe3 => self.app3(w, h, depth),
+            0xe4 => self.app4(w, h, depth),
+            0xe5 => self.app5(w, h, depth),
+            0xe6 => self.app6(h, depth),
+            0xe7 => self.app7(h, depth),
+            0xe8 | 0xe9 => self.app8(h, depth),
+            0xea => self.app10(h, depth),
+            0xeb => self.app11(w, h, depth),
+            0xec => self.app12(h, depth),
+            0xed => self.app13(w, h, depth),
+            0xee => {
+                if !h.b.starts_with(b"Adobe") {
+                    return Then::Unknown;
+                }
+                self.big = true;
+                self.open(h.dir.skip(5, None), table::JPEG_Adobe, depth);
+                Then::Done
+            }
+            0xef => self.app15(h, depth),
+            0xfe => {
+                self.found_text(b"Comment", crate::photoshop::without_zeros(h.b), depth);
+                Then::Done
+            }
+            0x64 => {
+                self.codestream_comment(h.b, depth);
+                Then::Done
+            }
+            0x51 => {
+                if !w.got_size && h.b.len() >= 10 {
+                    w.got_size = true;
+                    self.found(b"ImageWidth", V::size(be32(h.b, 2).unwrap_or(0)), depth);
+                    self.found(b"ImageHeight", V::size(be32(h.b, 6).unwrap_or(0)), depth);
+                }
+                Then::Unknown
+            }
+            _ => {
+                if is_frame(h.marker) && !w.got_size && h.b.len() >= 6 {
+                    w.got_size = true;
+                    self.frame_header(h, depth);
+                }
+                Then::Done
+            }
+        }
+    }
+    fn codestream_comment(&mut self, b: &[u8], depth: usize) {
+        if depth == 0 || b.len() < 3 {
+            return;
+        }
+        let depth = depth - 1;
+        let kind = be16(b, 0).unwrap_or(0);
+        let v = if kind == 1 {
+            let t = self.decode(tail(b, 2), b"Latin", b"", b"UTF8", depth);
+            self.s.text(&t)
+        } else {
+            self.s.text(tail(b, 2))
+        };
+        let v = if kind == 0 || kind == 65535 { self.s.cell(v) } else { v };
+        self.found(b"Comment", v, depth);
+    }
+    /// The size of the picture, and how its colours are stored.
+    fn frame_header(&mut self, h: &Here<'_>, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let (b, t) = (h.b, table::JPEG_SOF);
+        self.handle(t, b"ImageWidth", V::size(be16(b, 3).unwrap_or(0)), depth);
+        self.handle(t, b"ImageHeight", V::size(be16(b, 1).unwrap_or(0)), depth);
+        self.handle(t, b"EncodingProcess", V::Int((h.marker & 15) as i64), depth);
+        self.handle(t, b"BitsPerSample", V::Int(at(b, 0) as i64), depth);
+        self.handle(t, b"ColorComponents", V::Int(at(b, 5) as i64), depth);
+        if at(b, 5) != 3 || b.len() < 15 {
+            return;
+        }
+        let f = [at(b, 7), at(b, 10), at(b, 13)];
+        let across = ratio(f[0] / 16, f[1] / 16, f[2] / 16);
+        let down = ratio(f[0] % 16, f[1] % 16, f[2] % 16);
+        if let (Some(across), Some(down)) = (across, down) {
+            self.handle_text(t, b"YCbCrSubSampling", &cat(&[&across, b" ", &down]), depth);
+        }
+    }
+
+    fn app0(&mut self, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        let b = h.b;
+        if b.starts_with(b"JFIF\0") {
+            self.big = true;
+            self.open(h.dir.skip(5, None), table::JFIF_Main, depth);
+        } else if b.starts_with(b"JFXX\0") && (at(b, 5) == 0x10 || at(b, 5) == 0x11 || at(b, 5) == 0x13) {
+            let id = count_text(at(b, 5) as usize);
+            if let Lookup::Definition(i) = self.tag_info(table::JFIF_Extension, &id, None, b"", 0, depth) {
+                self.found_text_tag(i, tail(b, 6), depth);
+            }
+        } else if (b.starts_with(b"II") || b.starts_with(b"MM")) && starts_at(b, 6, b"HEAPJPGM") {
+            self.set_group1 = Some(self.s.keep(b"CIFF"));
+            let name = self.s.keep(b"CIFF");
+            self.path.push(name);
+            self.process_crw(b, depth);
+            let _name = self.path.pop();
+            self.set_group1 = None;
+        } else if b.starts_with(b"AVI1") {
+            self.big = true;
+            self.open(h.dir.skip(4, None), table::JPEG_AVI1, depth);
+        } else if b.starts_with(b"Ocad") {
+            self.big = true;
+            self.open(h.dir.skip(4, None), table::JPEG_Ocad, depth);
+        } else {
+            return Then::Unknown;
+        }
+        Then::Done
+    }
+
+    fn app1(&mut self, w: &mut Walk, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        let b = h.b;
+        if let Some(garbage) = exif_start(b) {
+            self.app1_exif(w, h, garbage, depth);
+        } else if b.starts_with(b"http://ns.adobe.com/xmp/extension/\0") {
+            self.add_extended_xmp(w, b, depth);
+        } else if b.starts_with(b"QVCI\0") {
+            self.open(h.dir, table::Casio_QVCI, depth);
+        } else if b.starts_with(b"FLIR\0") && b.len() >= 8 {
+            let total = at(b, 7) as usize + 1;
+            if let Some(all) = joined_chunks(self, &mut w.flir, b"FLIR", at(b, 6), total, tail(b, 8), depth) {
+                let mut dir = Dir::new(&all);
+                dir.relative = true;
+                dir.parent = h.dir.parent;
+                dir.name = self.s.keep(b"FLIR");
+                self.open(dir, table::FLIR_FFF, depth);
+            }
+        } else if b.starts_with(b"PARROT\0II\x2a\0") || b.starts_with(b"PARROT\0MM\0\x2a") {
+            return Then::General;
+        } else if b.starts_with(b"http") || b.starts_with(b"XMP\0") || find(b, b"<exif:").is_some() || find(b, b"<?xpacket").is_some() {
+            let standard = after(b, b"http://ns.adobe.com/xap/1.0/\0").is_some();
+            let mut dir = h.dir.skip(if standard { 29 } else { 0 }, None);
+            dir.name = self.s.keep(if standard { b"XMP" } else { b"XML" });
+            if self.open(dir, table::XMP_Main, depth) && !standard {
+                self.warn(b"Non-standard header for APP1 XMP segment", depth);
+            }
+        } else {
+            return Then::Unknown;
+        }
+        Then::Done
+    }
+    fn app1_exif(&mut self, w: &mut Walk, h: &Here<'_>, garbage: usize, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let b = h.b;
+        let head = garbage.saturating_add(6);
+        if garbage > 0 {
+            self.minor(b"Unknown garbage at start of EXIF segment", depth);
+        } else if !b.starts_with(b"Exif\0") {
+            self.minor(b"Incorrect EXIF segment identifier", depth);
+        }
+        // Large EXIF continues in the next segment, which then lacks a TIFF header.
+        let more = match h.next {
+            Some(n) => {
+                n.marker == 0xe1
+                    && n.data.starts_with(b"Exif\0\0")
+                    && !starts_at(n.data, 6, b"MM\0\x2a")
+                    && !starts_at(n.data, 6, b"II\x2a\0")
+            }
+            None => false,
+        };
+        let earlier = std::mem::take(&mut w.joined);
+        let mut whole = Vec::new();
+        let mut at = h.at;
+        if let Some(j) = earlier {
+            whole = j;
+            whole.extend_from_slice(tail(b, head));
+            at = w.exif_at;
+        }
+        if more {
+            if whole.is_empty() {
+                whole = copy(b);
+                w.exif_at = h.at;
+                self.minor(b"File contains multi-segment EXIF", depth);
+            }
+            w.joined = Some(whole);
+            return;
+        }
+        let mut dir = Dir::new(if whole.is_empty() { b } else { &whole });
+        dir.data_pos = at;
+        dir.parent = h.dir.parent;
+        let head = length(head);
+        let dir = dir.skip(head, Some(head));
+        if !self.segment_tiff(dir, None, depth) {
+            self.warn(b"Malformed APP1 EXIF segment", depth);
+        }
+        if self.is(b"Make", b"vivo") {
+            self.vivo_filter(dir.data, depth);
+        }
+    }
+    /// Phones by vivo hide which filter was used behind the EXIF data.
+    fn vivo_filter(&mut self, d: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let comment = self.value_of(b"UserComment", depth);
+        if self.s.text_of(comment).starts_with(b"filter:") {
+            return;
+        }
+        let Some(from) = find(d, b"filter: ") else { return };
+        let d = tail(d, from);
+        if let Some(n) = find(d, b"; \n\0") {
+            self.handle_text(table::Trailer_Vivo, b"HiddenData", part(d, 0, n.saturating_add(3)), depth);
+        }
+    }
+
+    fn app2(&mut self, w: &mut Walk, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        let b = h.b;
+        let mut then = Then::Done;
+        if b.starts_with(b"ICC_PROFILE\0") && b.len() >= 14 {
+            if !w.icc.is_started() && at(b, 13) == 0 {
+                self.warn(b"ICC_Profile chunk count is zero", depth);
+            }
+            if let Some(all) = joined_chunks(self, &mut w.icc, b"ICC_Profile", at(b, 12), at(b, 13) as usize, tail(b, 14), depth) {
+                let mut dir = Dir::new(&all);
+                dir.data_pos = h.at.wrapping_add(14);
+                dir.parent = h.dir.parent;
+                self.open(dir, table::ICC_Profile_Main, depth);
+            }
+        } else if b.starts_with(b"FPXR\0") {
+            self.flashpix(h, depth);
+        } else if b.starts_with(b"MPF\0") {
+            let mut dir = h.dir.skip(4, Some(4));
+            dir.multi = Some(true);
+            self.segment_tiff(dir, Some(table::MPF_Main), depth);
+        } else if starts_at(b, 4, b"IJPEG\0") {
+            self.set(b"HasIJPEG", V::Int(1));
+            self.big = false;
+            self.open(h.dir, table::InfiRay_Version, depth);
+        } else if let Some(p) = preview_start(b) {
+            w.preview = Some(copy(p));
+        } else if b.starts_with(b"XMTH") {
+            self.xiaomi_preview(w, b, depth);
+        } else if b.starts_with(b"urn:") {
+            then = Then::General;
+        } else if let Some(p) = &mut w.preview {
+            p.extend_from_slice(b);
+        } else {
+            then = Then::Unknown;
+        }
+        if !h.next_is(0xe2) {
+            self.end_preview(w, depth);
+        }
+        then
+    }
+    fn flashpix(&mut self, h: &Here<'_>, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        self.fpxr.last = !h.goes_on(b"FPXR\0");
+        self.open(h.dir, table::FlashPix_Main, depth - 1);
+    }
+    /// Stores a preview that is complete.
+    fn end_preview(&mut self, w: &mut Walk, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        if let Some(p) = std::mem::take(&mut w.preview) {
+            self.found_binary(b"PreviewImage", &p, depth - 1);
+        }
+    }
+    fn xiaomi_preview(&mut self, w: &mut Walk, b: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let (size, parts, seen) = w.xiaomi;
+        if parts > 0 && w.joined.is_some() {
+            if let Some(j) = &mut w.joined {
+                j.extend_from_slice(tail(b, 4));
+            }
+            w.xiaomi = (size, parts, seen.wrapping_add(1));
+        } else if starts_at(b, 9, b"\xff\xd8\xff\xe1") {
+            w.joined = Some(copy(tail(b, 9)));
+            w.xiaomi = (be32(b, 4).unwrap_or(0), at(b, 8), 1);
+        }
+        let (size, parts, seen) = w.xiaomi;
+        if parts > 0 && parts == seen {
+            let j = std::mem::take(&mut w.joined).unwrap_or(Vec::new());
+            if j.len() == size {
+                self.found_binary(b"PreviewImage", &j, depth);
+            } else {
+                self.warn(b"Size error reding Xiaomi Preview", depth);
+            }
+            w.xiaomi = (0, 0, 0);
+        }
+    }
+
+    fn app3(&mut self, w: &mut Walk, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        let b = h.b;
+        let mut then = Then::Done;
+        if b.starts_with(b"Meta\0\0") || b.starts_with(b"META\0\0") || b.starts_with(b"Exif\0\0") {
+            self.segment_tiff(h.dir.skip(6, Some(6)), Some(table::Kodak_Meta), depth);
+        } else if b.starts_with(b"Stim\0") {
+            self.segment_tiff(h.dir.skip(6, Some(6)), Some(table::Stim_Main), depth);
+        } else if b.starts_with(b"_JPSJPS_") {
+            if self.is(b"FILE_TYPE", b"JPEG") {
+                self.override_type(b"JPS", None);
+            }
+            self.big = true;
+            self.open(h.dir, table::JPEG_JPS, depth);
+        } else if h.infiray || h.dji {
+            // The raw pixels of a thermal image.
+            let mut j = std::mem::take(&mut w.joined).unwrap_or(Vec::new());
+            j.extend_from_slice(b);
+            if h.next_is(0xe3) {
+                w.joined = Some(j);
+            } else {
+                let mut dir = Dir::new(&j);
+                dir.relative = true;
+                self.handle_data(table::JPEG_Main, b"APP3", dir, depth);
+            }
+        } else if b.starts_with(b"\xff\xd8\xff\xdb") {
+            w.preview = Some(copy(b));
+        } else {
+            then = Then::Unknown;
+        }
+        if !h.next_is(0xe4) {
+            self.end_preview(w, depth);
+        }
+        then
+    }
+    fn app4(&mut self, w: &mut Walk, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        let b = h.b;
+        let mut then = Then::Done;
+        if b.starts_with(b"SCALADO\0") && b.len() >= 16 {
+            w.scalado.extend_from_slice(tail(b, 16));
+            if be16(b, 10).unwrap_or(0).saturating_add(1) == be16(b, 8).unwrap_or(0) {
+                let all = std::mem::take(&mut w.scalado);
+                if be32(b, 12) != Some(all.len()) {
+                    self.minor(b"Possibly corrupted APP4 SCALADO data", depth);
+                }
+                self.open_whole(&all, h.dir.parent, table::Scalado_Main, depth);
+            }
+        } else if b.starts_with(b"Qualcomm Dual Camera Attributes") {
+            // Not read, on purpose.
+        } else if b.starts_with(b"FPXR\0") {
+            self.flashpix(h, depth);
+        } else if h.dji && b.starts_with(b"\xaa\x55\x12\x06") {
+            self.open(h.dir.skip(0, Some(0)), table::DJI_ThermalParams, depth);
+        } else if h.dji && starts_at(b, 64, b"\x2c\x01\x20\x00") {
+            self.open(h.dir.skip(32, Some(0)), table::DJI_ThermalParams2, depth);
+        } else if h.dji && starts_at(b, 32, b"\x2c\x01\x20\x00") {
+            self.open(h.dir.skip(0, Some(0)), table::DJI_ThermalParams2, depth);
+        } else if h.dji && starts_at(b, 32, b"\xaa\x55\x38\x00") {
+            self.open(h.dir.skip(32, Some(0)), table::DJI_ThermalParams3, depth);
+        } else if h.infiray && b.len() >= 120 {
+            self.big = false;
+            self.open(h.dir, table::InfiRay_Factory, depth);
+        } else if let Some(p) = &mut w.preview {
+            p.extend_from_slice(b);
+        } else {
+            then = Then::Unknown;
+        }
+        if !h.next_is(0xe5) {
+            self.end_preview(w, depth);
+        }
+        then
+    }
+    fn app5(&mut self, w: &mut Walk, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        let b = h.b;
+        if b.starts_with(b"RMETA\0") {
+            self.open(h.dir.skip(6, Some(6)), table::Ricoh_RMETA, depth);
+        } else if let Some(id) = after(b, b"ssuniqueid\0") {
+            self.handle_text(table::Samsung_APP5, b"ssuniqueid", id, depth);
+            // ExifTool reads it, and warns that it is unknown all the same.
+            return Then::Unknown;
+        } else if h.dji {
+            return Then::General;
+        } else if h.infiray && b.len() >= 38 {
+            self.big = false;
+            self.open(h.dir, table::InfiRay_Picture, depth);
+        } else if let Some(p) = &mut w.preview {
+            p.extend_from_slice(b);
+            self.end_preview(w, depth);
+        } else {
+            return Then::Unknown;
+        }
+        Then::Done
+    }
+    fn app6(&mut self, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        let b = h.b;
+        if b.starts_with(b"EPPIM\0") {
+            self.segment_tiff(h.dir.skip(6, Some(6)), Some(table::JPEG_EPPIM), depth);
+        } else if b.starts_with(b"NITF\0") {
+            self.big = true;
+            self.open(h.dir.skip(5, None), table::JPEG_NITF, depth);
+        } else if b.starts_with(b"TDHD\x01\0\0\0") && b.len() > 12 {
+            self.open(h.dir.skip(12, None), table::HP_TDHD, depth);
+        } else if b.starts_with(b"GoPro\0") {
+            self.open(h.dir.skip(6, None), table::GoPro_GPMF, depth);
+        } else if b.starts_with(b"DTAT\0\0") && at(b, 7) == b'{' {
+            return Then::General;
+        } else if h.infiray && b.len() >= 129 {
+            self.big = false;
+            self.open(h.dir, table::InfiRay_MixMode, depth);
+        } else {
+            return Then::Unknown;
+        }
+        Then::Done
+    }
+    fn app7(&mut self, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        let b = h.b;
+        let pentax = if b.starts_with(b"PENTAX \0") { 8 } else if b.starts_with(b"RICOH\0") { 6 } else { 0 };
+        let order = part(b, pentax, 2);
+        if pentax > 0 && (order == b"II" || order == b"MM") {
+            self.set_order(order);
+            let mut dir = h.dir.skip(length(pentax).wrapping_add(2), Some(0));
+            dir.name = self.s.keep(b"Pentax APP7");
+            self.open(dir, table::Pentax_Main, depth);
+        } else if b.starts_with(b"HUAWEI\0\0II") || b.starts_with(b"HUAWEI\0\0MM") {
+            self.set_order(part(b, 8, 2));
+            self.set_group0 = Some(self.s.keep(b"APP7"));
+            self.set_group1 = Some(self.s.keep(b"Huawei"));
+            let mut dir = h.dir.skip(16, Some(8));
+            dir.name = self.s.keep(b"Huawei APP7");
+            self.open(dir, table::Unknown_Main, depth);
+            self.set_group0 = None;
+            self.set_group1 = None;
+        } else if b.starts_with(b"DJI-DBG\0") {
+            self.set_group0 = Some(self.s.keep(b"APP7"));
+            self.open(h.dir.skip(8, Some(0)), table::DJI_Info, depth);
+            self.set_group0 = None;
+        } else if b.starts_with(b"\x1aQualcomm Camera Attributes") {
+            // Thousands of tuning values, of no use to the photographer.
+        } else if h.infiray && b.len() >= 32 {
+            self.big = false;
+            self.open(h.dir, table::InfiRay_OpMode, depth);
+        } else {
+            return Then::Unknown;
+        }
+        Then::Done
+    }
+    /// APP8 and APP9.
+    fn app8(&mut self, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        let b = h.b;
+        let eight = h.marker == 0xe8;
+        if eight && b.starts_with(b"SPIFF\0") && b.len() == 32 {
+            self.open(h.dir.skip(6, None), table::JPEG_SPIFF, depth);
+        } else if !eight && b.starts_with(b"Media Jukebox\0") && b.len() > 22 {
+            let mut dir = h.dir.skip(22, None);
+            dir.name = self.s.keep(b"MediaJukebox");
+            let process = self.s.keep(b"XMP::ProcessXMP");
+            self.process(&mut dir, table::JPEG_MediaJukebox, Some(process), depth);
+        } else if h.infiray && b.len() >= if eight { 32 } else { 768 } {
+            self.big = false;
+            self.open(h.dir, if eight { table::InfiRay_Isothermal } else { table::InfiRay_Sensor }, depth);
+        } else if b.starts_with(b"SEAL\0") {
+            self.open(h.dir.skip(5, None), table::XMP_SEAL, depth);
+        } else {
+            return Then::Unknown;
+        }
+        Then::Done
+    }
+    fn app10(&mut self, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        if let Some(t) = after(h.b, b"UNICODE\0") {
+            let t = self.decode(t, b"UTF16", b"MM", b"UTF8", depth);
+            self.found_text(b"Comment", &t, depth);
+            return Then::Done;
+        }
+        if h.b.starts_with(b"AROT\0\0") && h.b.len() >= 10 { Then::General } else { Then::Unknown }
+    }
+    fn app11(&mut self, w: &mut Walk, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        let b = h.b;
+        if b.starts_with(b"HDR_RI ") {
+            let mut all = Vec::new();
+            match std::mem::take(&mut w.joined) {
+                Some(j) => {
+                    all = j;
+                    match find(b, b"~\0") {
+                        Some(n) => all.extend_from_slice(tail(b, n.saturating_add(2))),
+                        None => self.warn(b"Invalid format for JPEG-HDR extended segment", depth),
+                    }
+                }
+                None => all.extend_from_slice(b),
+            }
+            if h.goes_on(b"HDR_RI ") {
+                w.joined = Some(all);
+            } else {
+                self.open_whole(&all, store::EMPTY, table::JPEG_HDR, depth);
+            }
+        } else if b.starts_with(b"JP") && b.len() >= 16 {
+            self.big = true;
+            self.add_jumbf(w, b, h.at, depth);
+        } else {
+            return Then::Unknown;
+        }
+        Then::Done
+    }
+    fn app12(&mut self, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        if h.b.starts_with(b"Ducky") {
+            self.open(h.dir.skip(5, None), table::APP12_Ducky, depth);
+            return Then::Done;
+        }
+        if self.open(h.dir, table::APP12_PictureInfo, depth) { Then::Done } else { Then::Unknown }
+    }
+    fn app13(&mut self, w: &mut Walk, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let depth = depth - 1;
+        let b = h.b;
+        let old = b.starts_with(b"Adobe_Photoshop2.5:");
+        if old || b.starts_with(b"Photoshop 3.0\0") {
+            let mut all = Vec::new();
+            match std::mem::take(&mut w.joined) {
+                Some(j) => {
+                    all = j;
+                    all.extend_from_slice(tail(b, 14));
+                }
+                None => all.extend_from_slice(b),
+            }
+            if h.goes_on(b"Photoshop 3.0\0") {
+                w.joined = Some(all);
+            } else {
+                let mut dir = Dir::new(&all);
+                dir.data_pos = h.at;
+                dir.parent = h.dir.parent;
+                self.open(dir.skip(if old { 27 } else { 14 }, None), table::Photoshop_Main, depth);
+            }
+        } else if b.starts_with(b"Adobe_CM") {
+            self.big = true;
+            self.open(h.dir.skip(8, None), table::JPEG_AdobeCM, depth);
+        } else {
+            return Then::Unknown;
+        }
+        Then::Done
+    }
+    fn app15(&mut self, h: &Here<'_>, depth: usize) -> Then {
+        if depth == 0 {
+            return Then::Done;
+        }
+        let Some(q) = after(h.b, b"Q") else { return Then::Unknown };
+        match crate::small::number_after(base::bytes::trim_start(q), b"") {
+            Some(n) => if h.b.len() == 4 {
+                self.handle_text(table::JPEG_GraphConv, b"Q", n, depth - 1);
+                Then::Done
+            } else {
+                Then::Unknown
+            },
+            None => Then::Unknown,
+        }
+    }
+}
+/// The largest of three numbers divided by the smallest. None if one is 0.
+fn ratio(a: u8, b: u8, c: u8) -> Option<Vec<u8>> {
+    let high = if a > b { a } else { b };
+    let high = if c > high { c } else { high };
+    let low = if a < b { a } else { b };
+    let low = if c < low { c } else { low };
+    if low == 0 {
+        return None;
+    }
+    Some(base::floats::number_text(base::floats::whole(high as i64) / base::floats::whole(low as i64)))
+}
+/// How many bytes come before `Exif` at the start of a segment: four at most. None if it isn't there.
+fn exif_start(b: &[u8]) -> Option<usize> {
+    let mut i: usize = 5;
+    // size: .i
+    'places: while i > 0 {
+        i -= 1;
+        if i.saturating_add(6) <= b.len() && part(b, i, 4).eq_ignore_ascii_case(b"exif") && at(b, i.saturating_add(4)) == 0 {
+            return Some(i);
+        }
+    }
+    None
+}
+/// A JPEG at the start of a segment, or after a camera's mark.
+fn preview_start(b: &[u8]) -> Option<&[u8]> {
+    let d = after(b, b"QVGA\0").unwrap_or(after(b, b"BGTH").unwrap_or(b));
+    let kind = at(d, 3);
+    if d.starts_with(b"\xff\xd8\xff") && (kind == 0xdb || kind == 0xe0 || kind == 0xe1) { Some(d) } else { None }
+}
+/// The name that a segment starts with, for a warning.
+fn readable(b: &[u8]) -> Vec<u8> {
+    let Some(n) = find_byte(b, 0) else { return Vec::new() };
+    if n == 0 || n > 20 {
+        return Vec::new();
+    }
+    let name = part(b, 0, n);
+    for &c in name {
+        if c < 0x20 || c > 0x7e {
+            return Vec::new();
+        }
+    }
+    cat(&[b" '", name, b"'"])
+}

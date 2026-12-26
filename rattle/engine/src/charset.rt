@@ -1,0 +1,213 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Converts text between the character sets that photo metadata uses. Texts inside the engine are UTF-8.
+
+use crate::Et;
+use base::bytes::{all_ascii, cat, copy, tail, u16_at, u32_at};
+use base::utf8::{chars, push};
+use store::V;
+use store::names::lookup;
+
+/// Windows-1252, 0x80 to 0x9f.
+const LATIN: [u16; 32] = [
+    0x20ac, 0x81, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8d, 0x017d, 0x8f,
+    0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x9d, 0x017e, 0x0178,
+];
+/// Mac OS Roman, 0x80 to 0xff.
+const MAC: [u16; 128] = [
+    0xc4, 0xc5, 0xc7, 0xc9, 0xd1, 0xd6, 0xdc, 0xe1, 0xe0, 0xe2, 0xe4, 0xe3, 0xe5, 0xe7, 0xe9, 0xe8, 0xea, 0xeb, 0xed, 0xec, 0xee,
+    0xef, 0xf1, 0xf3, 0xf2, 0xf4, 0xf6, 0xf5, 0xfa, 0xf9, 0xfb, 0xfc, 0x2020, 0xb0, 0xa2, 0xa3, 0xa7, 0x2022, 0xb6, 0xdf, 0xae,
+    0xa9, 0x2122, 0xb4, 0xa8, 0x2260, 0xc6, 0xd8, 0x221e, 0xb1, 0x2264, 0x2265, 0xa5, 0xb5, 0x2202, 0x2211, 0x220f, 0x3c0, 0x222b,
+    0xaa, 0xba, 0x3a9, 0xe6, 0xf8, 0xbf, 0xa1, 0xac, 0x221a, 0x192, 0x2248, 0x2206, 0xab, 0xbb, 0x2026, 0xa0, 0xc0, 0xc3, 0xd5,
+    0x152, 0x153, 0x2013, 0x2014, 0x201c, 0x201d, 0x2018, 0x2019, 0xf7, 0x25ca, 0xff, 0x178, 0x2044, 0x20ac, 0x2039, 0x203a,
+    0xfb01, 0xfb02, 0x2021, 0xb7, 0x201a, 0x201e, 0x2030, 0xc2, 0xca, 0xc1, 0xcb, 0xc8, 0xcd, 0xce, 0xcf, 0xcc, 0xd3, 0xd4,
+    0xf8ff, 0xd2, 0xda, 0xdb, 0xd9, 0x131, 0x2c6, 0x2dc, 0xaf, 0x2d8, 0x2d9, 0x2da, 0xb8, 0x2dd, 0x2db, 0x2c7,
+];
+
+impl<'f> Et<'f> {
+    /// ExifTool's Decode. `order` is the byte order of 16-bit text: "MM", "II", "Unknown", or empty for the current one.
+    pub(crate) fn decode(&mut self, t: &[u8], from: &[u8], order: &[u8], to: &[u8], depth: usize) -> Vec<u8> {
+        if depth == 0 || from == to || t.is_empty() {
+            return copy(t);
+        }
+        let depth = depth - 1;
+        let wide = to == b"UTF16" || to == b"UCS2";
+        let text: Vec<u32> = match from {
+            b"UTF8" | b"ASCII" => {
+                if !wide {
+                    return copy(t);
+                }
+                chars(t)
+            }
+            b"Latin" | b"MacRoman" => {
+                if all_ascii(t) {
+                    return copy(t);
+                }
+                let mut out = Vec::with_capacity(t.len());
+                for &b in t {
+                    out.push(if from == b"Latin" { latin(b) } else { mac(b) });
+                }
+                out
+            }
+            b"UTF16" | b"UCS2" | b"Unicode" => self.wide(t, order, from == b"UTF16"),
+            b"JIS" => self.japanese(t, order),
+            b"UCS4" => {
+                let mut big = self.big;
+                let mut d = t;
+                if t.starts_with(b"\0\0\xfe\xff") || t.starts_with(b"\xff\xfe\0\0") {
+                    big = t.starts_with(b"\0");
+                    d = tail(t, 4);
+                }
+                let mut out = Vec::new();
+                for i in 0..d.len() / 4 {
+                    out.push(u32_at(d, i.saturating_mul(4), big).unwrap_or(0));
+                }
+                out
+            }
+            _ => {
+                let key = cat(&[b"DecodeWarn", from]);
+                if !self.get(&key).is_def() {
+                    self.set(&key, V::Int(1));
+                    self.warn(&cat(&[b"Unsupported character set (", from, b")"]), depth);
+                }
+                return copy(t);
+            }
+        };
+        let mut out = Vec::with_capacity(text.len());
+        if wide {
+            let big = order == b"MM" || (order.is_empty() && self.big);
+            'units: for &c in &text {
+                if c >= 0x1_0000 {
+                    let c = c - 0x1_0000;
+                    push16(&mut out, 0xd800 | ((c >> 10) & 0x3ff) as u16, big);
+                    push16(&mut out, 0xdc00 | (c & 0x3ff) as u16, big);
+                } else {
+                    push16(&mut out, (c & 0xffff) as u16, big);
+                }
+            }
+            return out;
+        }
+        'chars: for &c in &text {
+            if c == 0 {
+                break; // text ends at the first null
+            }
+            push(&mut out, c);
+        }
+        out
+    }
+    /// Text of two bytes for each character: the text itself, its byte order, and whether that is only a guess.
+    fn pairs_of<'a>(&self, t: &'a [u8], order: &[u8]) -> (&'a [u8], bool, bool) {
+        if t.starts_with(b"\xfe\xff") || t.starts_with(b"\xff\xfe") {
+            return (tail(t, 2), t.starts_with(b"\xfe"), false);
+        }
+        let big = if order == b"MM" { true } else if order == b"II" { false } else { self.big };
+        (t, big, order == b"Unknown")
+    }
+    /// JIS X 0208, without the codes that switch to other sets.
+    fn japanese(&mut self, t: &[u8], order: &[u8]) -> Vec<u32> {
+        let (d, big, unknown) = self.pairs_of(t, order);
+        let table = match self.s.shared(lookup::JIS) {
+            V::Arr(a) => self.s.item(a, 0),
+            _ => V::Undef,
+        };
+        let table = self.s.str(table);
+        let (text, wrong) = from_jis(&units(d, big), self.s.bytes(table));
+        if unknown && wrong > 0 {
+            // The other byte order, if more characters exist by that.
+            let (other, errors) = from_jis(&units(d, !big), self.s.bytes(table));
+            if errors < wrong {
+                self.set(b"WrongByteOrder", V::Int(1));
+                return other;
+            }
+        }
+        text
+    }
+    fn wide(&mut self, t: &[u8], order: &[u8], pairs: bool) -> Vec<u32> {
+        let (d, big, unknown) = self.pairs_of(t, order);
+        let mut u = units(d, big);
+        if unknown {
+            // Text uses few different high bytes. If these vary more than the low ones, the order is wrong.
+            let (high, low) = (distinct(&u, 8), distinct(&u, 0));
+            if high > low || (high == low && zeros(&u, 255) > zeros(&u, 0xff00)) {
+                u = units(d, !big);
+                self.set(b"WrongByteOrder", V::Int(1));
+            }
+        }
+        if !pairs {
+            return u;
+        }
+        let mut out = Vec::with_capacity(u.len());
+        let mut high = None;
+        for &c in &u {
+            if let Some(h) = high {
+                high = None;
+                if c & 0xfc00 == 0xdc00 {
+                    out.push(0x1_0000u32 + ((h & 0x3ff) << 10) + (c & 0x3ff));
+                    continue;
+                }
+                out.push(h);
+            }
+            if c & 0xfc00 == 0xd800 { high = Some(c) } else { out.push(c) }
+        }
+        if let Some(h) = high {
+            out.push(h);
+        }
+        out
+    }
+}
+fn latin(b: u8) -> u32 {
+    if b >= 0x80 && b < 0xa0 { LATIN[(b - 0x80) as usize] as u32 } else { b as u32 }
+}
+fn mac(b: u8) -> u32 {
+    if b >= 0x80 { MAC[(b - 0x80) as usize] as u32 } else { b as u32 }
+}
+/// The characters for these codes, and how many codes have none. Those stay as they are.
+fn from_jis(codes: &[u32], table: &[u8]) -> (Vec<u32>, usize) {
+    let mut out = Vec::with_capacity(codes.len());
+    let mut wrong: usize = 0;
+    for &c in codes {
+        let (row, place) = ((c >> 8) as usize, (c & 255) as usize);
+        let mut found = 0;
+        if row >= 0x21 && row <= 0x74 && place >= 0x21 && place <= 0x7e {
+            found = u16_at(table, ((row - 0x21) * 94 + place - 0x21) * 2, true).unwrap_or(0) as u32;
+        }
+        if found == 0 {
+            wrong = wrong.saturating_add(1);
+        }
+        out.push(if found == 0 { c } else { found });
+    }
+    (out, wrong)
+}
+fn push16(out: &mut Vec<u8>, u: u16, big: bool) {
+    out.extend_from_slice(&if big { u.to_be_bytes() } else { u.to_le_bytes() });
+}
+fn units(d: &[u8], big: bool) -> Vec<u32> {
+    let mut out = Vec::with_capacity(d.len() / 2);
+    for i in 0..d.len() / 2 {
+        out.push(u16_at(d, i.saturating_mul(2), big).unwrap_or(0) as u32);
+    }
+    out
+}
+/// How many different bytes the units have at this place.
+fn distinct(u: &[u32], shift: u32) -> u32 {
+    let shift = if shift < 8 { shift } else { 8 };
+    let mut seen = [false; 256];
+    let mut n: u32 = 0;
+    for &c in u {
+        let b = ((c >> shift) & 255) as usize;
+        if !seen[b] {
+            seen[b] = true;
+            n = n.saturating_add(1);
+        }
+    }
+    n
+}
+fn zeros(u: &[u32], mask: u32) -> usize {
+    let mut n: usize = 0;
+    for &c in u {
+        if c & mask == 0 {
+            n = n.saturating_add(1);
+        }
+    }
+    n
+}

@@ -1,0 +1,536 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! How a second picture makes the first one brighter, for screens that can show that: HDR. It is said in two ways, as an item
+//! of its own and as XMP of the second picture. Of both, only numbers with a known meaning are read, and written anew.
+
+use base::bytes::{at, copy, cut, find, find_from, has, part, tail, trim, trim_start, u16_at, u32_at};
+use base::lists::text_of;
+use base::write::{add, add8, add32};
+
+/// How they belong together. All fractions are whole numbers of a ten-thousandth. Those below zero count from 2^32 downwards.
+#[derive(Drop)]
+pub struct Tone {
+    /// Whether to use the colours of the first one.
+    pub same: bool,
+    /// How much brighter than white a screen has to be, as a power of two: for the first picture, and for both together.
+    pub least: u32,
+    pub most: u32,
+    /// One for all colours, or one for each of three.
+    pub channels: Vec<Channel>,
+}
+#[derive(Clone, Copy)]
+pub struct Channel {
+    pub least: u32,
+    pub most: u32,
+    pub gamma: u32,
+    pub base: u32,
+    pub other: u32,
+}
+#[derive(Drop)]
+pub struct Fact {
+    /// Which of `FIELDS`.
+    pub field: u8,
+    pub values: Vec<Amount>,
+}
+#[derive(Clone, Copy)]
+pub enum Amount {
+    /// Which of `WORDS`.
+    Word(u8),
+    /// Whether it is below zero, and how many ten-thousandths.
+    Decimal(bool, u32),
+}
+
+/// The fields that are known, each with a zero after it.
+pub const FIELDS: [u8; 539] = *b"hdrgm:Version\0hdrgm:BaseRenditionIsHDR\0hdrgm:GainMapMin\0hdrgm:GainMapMax\0hdrgm:Gamma\0hdrgm:OffsetSDR\0hdrgm:OffsetHDR\0hdrgm:HDRCapacityMin\0hdrgm:HDRCapacityMax\0HDRGainMap:HDRGainMapVersion\0HDRGainMap:HDRGainMapHeadroom\0HDRToneMap:AlternateHeadroom\0HDRToneMap:BaseHeadroom\0HDRToneMap:GainMapMin\0HDRToneMap:GainMapMax\0HDRToneMap:Gamma\0HDRToneMap:BaseOffset\0HDRToneMap:AlternateOffset\0HDRToneMap:GainMapVersion\0apdi:NativeFormat\0apdi:StoredFormat\0apdi:AuxiliaryImageType\0apdi:IntMinValue\0apdi:IntMaxValue\0apdi:FloatMinValue\0apdi:FloatMaxValue\0";
+pub const COUNT: u8 = 26;
+/// Values that aren't amounts: versions, yes and no, Apple's numbers of the ways to store a picture, what it is for, and the
+/// smallest and the largest whole numbers in it.
+pub const WORDS: [u8; 257] = *b"1.0\01\00\02\065536\0131072\0True\0False\0true\0false\01278226488\01278226736\01717855600\01717856627\01751410032\01751411059\0875704422\0875704438\0875836518\02019963442\02019963440\0875704934\01111970369\0urn:com:apple:photo:2020:aux:hdrgainmap\0disparity\0depth\00\0255\01023\065535\0";
+/// The start and the end around all fields. Apple's programs only read it with these quotes. The names of all spaces are in it, whether they are used or not.
+pub const START: [u8; 345] = *b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\" xmlns:HDRGainMap=\"http://ns.apple.com/HDRGainMap/1.0/\" xmlns:HDRToneMap=\"http://ns.apple.com/HDRToneMap/1.0/\" xmlns:apdi=\"http://ns.apple.com/pixeldatainfo/1.0/\">";
+pub const END: [u8; 40] = *b"</rdf:Description></rdf:RDF></x:xmpmeta>";
+
+// ---------------------------------------------------------------- whether it is sound
+
+fn is_signed(n: u32, most: u32) -> bool
+    requires { most ≤ 1000000 }
+    ensures { result ≡ true → specs.gain_map.IsSigned n most }
+{
+    n <= most || n >= 0xffff_ffff - most
+}
+/// At most sixteen times twice as bright, and hardly any light more in the dark.
+fn is_channel(it: &Channel) -> bool
+    ensures { result ≡ true → specs.gain_map.IsChannel it.now }
+{
+    is_signed(it.least, 160_000)
+        && is_signed(it.most, 160_000)
+        && it.gamma <= 160_000
+        && is_signed(it.base, 10_000)
+        && is_signed(it.other, 10_000)
+}
+fn are_channels(list: &[Channel]) -> bool
+    ensures { result ≡ true → specs.gain_map.AreChannels list.now }
+{
+    // inv: specs.gain_map.AreChannels .it-iterator → specs.gain_map.AreChannels .list.now
+    for it in list {
+        if !is_channel(it) {
+            return false;
+        }
+    }
+    true
+}
+pub(crate) fn is_tone(it: &Tone) -> bool
+    ensures { result ≡ true → specs.gain_map.IsTone it.now }
+{
+    let count = it.channels.len();
+    it.least <= 160_000 && it.most <= 160_000 && (count == 1 || count == 3) && are_channels(&it.channels)
+}
+/// What kind of value a field has: a version, yes or no, a power of two, an exponent, a little light, a way to store a
+/// picture, what that is for, a whole number, and how far something is.
+fn kind(field: u8) -> u8
+    ensures { result ≡ specs.gain_map.kind field }
+{
+    match field {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        3 => 2,
+        4 => 3,
+        5 => 4,
+        6 => 4,
+        7 => 3,
+        8 => 3,
+        9 => 0,
+        10 => 3,
+        11 => 3,
+        12 => 3,
+        13 => 2,
+        14 => 2,
+        15 => 3,
+        16 => 4,
+        17 => 4,
+        18 => 0,
+        19 => 5,
+        20 => 5,
+        21 => 6,
+        22 => 7,
+        23 => 7,
+        _ => 8,
+    }
+}
+/// Which of the words a kind of value can be: from the first one up to the second.
+fn words(kind: u8) -> (u8, u8)
+    ensures { (result.0 ≡ specs.gain_map.first_word kind) × (result.1 ≡ specs.gain_map.last_word kind) }
+{
+    match kind {
+        0 => (0, 6),
+        1 => (6, 10),
+        2 => (0, 0),
+        3 => (0, 0),
+        4 => (0, 0),
+        5 => (10, 23),
+        6 => (23, 26),
+        7 => (26, 30),
+        _ => (0, 0),
+    }
+}
+/// The largest amount.
+fn largest(kind: u8) -> u32
+    ensures { result ≡ specs.gain_map.largest kind }
+{
+    match kind {
+        0 => 0,
+        1 => 0,
+        2 => 160_000,
+        3 => 160_000,
+        4 => 10_000,
+        5 => 0,
+        6 => 0,
+        7 => 0,
+        _ => 640_000,
+    }
+}
+fn is_amount(kind: u8, it: Amount) -> bool
+    ensures { result ≡ true → specs.gain_map.IsAmount kind it }
+{
+    match it {
+        Amount::Word(n) => {
+            let (from, to) = words(kind);
+            n >= from && n < to
+        }
+        Amount::Decimal(_, n) => n <= largest(kind),
+    }
+}
+fn are_amounts(kind: u8, list: &[Amount]) -> bool
+    ensures { result ≡ true → specs.gain_map.AreAmounts kind list.now }
+{
+    // inv: specs.gain_map.AreAmounts .kind .it-iterator → specs.gain_map.AreAmounts .kind .list.now
+    for &it in list {
+        if !is_amount(kind, it) {
+            return false;
+        }
+    }
+    true
+}
+/// Each field at most once, in the order of the list, with one value or one for each of three colours.
+pub(crate) fn are_facts(list: &[Fact]) -> bool
+    ensures { result ≡ true → specs.gain_map.AreFacts 0 list.now }
+{
+    let mut least: u8 = 0;
+    // inv: specs.gain_map.AreFacts .least .it-iterator → specs.gain_map.AreFacts 0 .list.now
+    for it in list {
+        let count = it.values.len();
+        if it.field < least || it.field >= COUNT || (count != 1 && count != 3) || !are_amounts(kind(it.field), &it.values) {
+            return false;
+        }
+        least = it.field + 1;
+    }
+    true
+}
+
+// ---------------------------------------------------------------- writing
+
+fn fraction(out: &mut Vec<u8>, n: u32)
+    ensures { out.new ≡ out.old ++ specs.gain_map.fraction n }
+{
+    add32(out, n);
+    add32(out, 10_000);
+}
+fn channels(out: &mut Vec<u8>, list: &[Channel])
+    ensures { out.new ≡ out.old ++ specs.gain_map.channels list.now }
+{
+    // inv: .out.old ++ specs.gain_map.channels .it-iterator ≡ .args.out.old ++ specs.gain_map.channels .list.now
+    for it in list {
+        fraction(out, it.least);
+        fraction(out, it.most);
+        fraction(out, it.gamma);
+        fraction(out, it.base);
+        fraction(out, it.other);
+    }
+}
+pub(crate) fn tone(out: &mut Vec<u8>, it: &Tone)
+    ensures { out.new ≡ out.old ++ specs.gain_map.tone it.now }
+{
+    add(out, &[0, 0, 0, 0, 0, if it.channels.len() == 3 { 128 } else { 0 } + if it.same { 64 } else { 0 }]);
+    fraction(out, it.least);
+    fraction(out, it.most);
+    channels(out, &it.channels);
+}
+/// A number in decimals, of at most as many as `depth` says and one more.
+fn digits(out: &mut Vec<u8>, n: u32, depth: usize)
+    ensures { out.new ≡ out.old ++ specs.gain_map.digits depth n }
+{
+    if n >= 10 && depth > 0 {
+        digits(out, n / 10, depth - 1);
+    }
+    add8(out, (n % 10) as u8 + 48);
+}
+/// Exactly so many digits.
+fn places(out: &mut Vec<u8>, n: u32, depth: usize)
+    ensures { out.new ≡ out.old ++ specs.gain_map.places depth n }
+{
+    if depth > 0 {
+        places(out, n / 10, depth - 1);
+        add8(out, (n % 10) as u8 + 48);
+    }
+}
+fn decimal(out: &mut Vec<u8>, below: bool, n: u32)
+    ensures { out.new ≡ out.old ++ specs.gain_map.decimal below n }
+{
+    if below {
+        add(out, b"-");
+    }
+    digits(out, n / 10_000, 5);
+    add(out, b".");
+    places(out, n % 10_000, 4);
+}
+fn amount(out: &mut Vec<u8>, it: Amount)
+    ensures { out.new ≡ out.old ++ specs.gain_map.amount it }
+{
+    match it {
+        Amount::Word(n) => add(out, &text_of(&WORDS, n as usize)),
+        Amount::Decimal(below, n) => decimal(out, below, n),
+    }
+}
+fn items(out: &mut Vec<u8>, list: &[Amount])
+    ensures { out.new ≡ out.old ++ specs.gain_map.items list.now }
+{
+    // inv: .out.old ++ specs.gain_map.items .it-iterator ≡ .args.out.old ++ specs.gain_map.items .list.now
+    for &it in list {
+        add(out, b"<rdf:li>");
+        amount(out, it);
+        add(out, b"</rdf:li>");
+    }
+}
+fn values(out: &mut Vec<u8>, list: &[Amount])
+    ensures { out.new ≡ out.old ++ specs.gain_map.values list.now }
+{
+    if let [it] = list {
+        amount(out, *it);
+        return;
+    }
+    add(out, b"<rdf:Seq>");
+    items(out, list);
+    add(out, b"</rdf:Seq>");
+}
+fn fact(out: &mut Vec<u8>, it: &Fact)
+    ensures { out.new ≡ out.old ++ specs.gain_map.fact it.now }
+{
+    let name = text_of(&FIELDS, it.field as usize);
+    add(out, b"<");
+    add(out, &name);
+    add(out, b">");
+    values(out, &it.values);
+    add(out, b"</");
+    add(out, &name);
+    add(out, b">");
+}
+/// The XMP of one picture.
+pub(crate) fn xmp(list: &[Fact]) -> Vec<u8>
+    ensures { result ≡ specs.gain_map.xmp list.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    add(&mut out, &START);
+    // inv: .out ++ specs.gain_map.facts .it-iterator ≡ specs.gain_map.started .list.now
+    for it in list {
+        fact(&mut out, it);
+    }
+    add(&mut out, &END);
+    out
+}
+
+// ---------------------------------------------------------------- reading
+
+/// A fraction of two numbers as ten-thousandths. The first one can be below zero if `signed`. None if there is no such number
+/// or it is out of all reason.
+fn parts(v: &[u8], from: usize, signed: bool) -> Option<u32> {
+    let n = u32_at(v, from, true)?;
+    let per = u32_at(v, from.checked_add(4)?, true)? as u64;
+    if per == 0 {
+        return None;
+    }
+    let below = signed && n >= 0x8000_0000;
+    let size = if below { 0xffff_ffff - n as u64 + 1 } else { n as u64 };
+    let size = (size * 10_000 + per / 2) / per;
+    if size > 1_000_000 {
+        return None;
+    }
+    Some(if below && size > 0 { (0xffff_ffff - size + 1) as u32 } else { size as u32 })
+}
+fn channel(v: &[u8], from: usize) -> Option<Channel> {
+    Some(Channel {
+        least: parts(v, from, true)?,
+        most: parts(v, from.checked_add(8)?, true)?,
+        gamma: parts(v, from.checked_add(16)?, false)?,
+        base: parts(v, from.checked_add(24)?, true)?,
+        other: parts(v, from.checked_add(32)?, true)?,
+    })
+}
+/// Whether programs of today can read the item. They have to skip any other.
+pub(crate) fn is_readable(v: &[u8]) -> bool {
+    v.len() >= 62 && at(v, 0) == 0 && u16_at(v, 1, true) == Some(0)
+}
+/// None if there is a number that can't be.
+pub(crate) fn tone_of(v: &[u8]) -> Option<Tone> {
+    let flags = at(v, 5);
+    let count: usize = if flags >= 128 { 3 } else { 1 };
+    let mut channels: Vec<Channel> = Vec::new();
+    for i in 0..count {
+        channels.push(channel(v, 22 + 40 * i)?);
+    }
+    Some(Tone { same: flags / 64 % 2 == 1, least: parts(v, 6, false)?, most: parts(v, 14, false)?, channels })
+}
+
+/// The address of each space, and which of `FIELDS` are in it.
+const SPACES: [(&[u8], u8, u8); 4] = [
+    (b"http://ns.adobe.com/hdr-gain-map/1.0/", 0, 9),
+    (b"http://ns.apple.com/HDRGainMap/1.0/", 9, 11),
+    (b"http://ns.apple.com/HDRToneMap/1.0/", 11, 19),
+    (b"http://ns.apple.com/pixeldatainfo/1.0/", 19, 26),
+];
+/// What XMP says about combining this picture with the main one.
+pub(crate) fn facts_of(xmp: &[u8]) -> Vec<Fact> {
+    let mut out: Vec<Fact> = Vec::new();
+    'spaces: for &(uri, from, to) in &SPACES {
+        let Some(prefix) = prefix_of(xmp, uri) else { continue };
+        'fields: for field in from..to {
+            let name = text_of(&FIELDS, field as usize);
+            let mut full = copy(prefix);
+            full.push(b':');
+            if let Some(rest) = cut(&name, b':').1 {
+                full.extend_from_slice(rest);
+            }
+            if let Some(values) = amounts(kind(field), &values_of(xmp, &full)) {
+                out.push(Fact { field, values });
+            }
+        }
+    }
+    out
+}
+fn amounts(kind: u8, list: &[&[u8]]) -> Option<Vec<Amount>> {
+    let mut out: Vec<Amount> = Vec::new();
+    for &v in list {
+        let it = amount_of(kind, v)?;
+        if !is_amount(kind, it) {
+            return None;
+        }
+        out.push(it);
+    }
+    if out.len() == 1 || out.len() == 3 { Some(out) } else { None }
+}
+fn amount_of(kind: u8, v: &[u8]) -> Option<Amount> {
+    let (from, to) = words(kind);
+    for n in from..to {
+        if text_of(&WORDS, n as usize)[..] == *v {
+            return Some(Amount::Word(n));
+        }
+    }
+    if from < to { None } else { decimal_of(v) }
+}
+/// A number, rounded to ten-thousandths.
+fn decimal_of(v: &[u8]) -> Option<Amount> {
+    let below = v.starts_with(b"-");
+    let v = if below || v.starts_with(b"+") { tail(v, 1) } else { v };
+    // The first digits, and how many of them are behind the point.
+    let (mut n, mut places, mut behind, mut some): (u64, i32, bool, bool) = (0, 0, false, false);
+    let mut i = 0;
+    // size: length .v - .i
+    'digits: while i < v.len() {
+        let b = at(v, i);
+        i += 1;
+        if b == b'.' && !behind {
+            behind = true;
+        } else if base::bytes::is_digit(b) {
+            some = true;
+            if n < 1_000_000_000 {
+                n = n * 10 + (b % 16) as u64;
+                places = places.checked_add(if behind { 1 } else { 0 })?;
+            } else if !behind {
+                return None;
+            }
+        } else if b == b'e' || b == b'E' {
+            places = places.checked_sub(power_of(tail(v, i))?)?;
+            break;
+        } else {
+            return None;
+        }
+    }
+    'up: for _i in 0..8u8 {
+        if places < 4 {
+            n = n.checked_mul(10)?;
+            places += 1;
+        }
+    }
+    let mut half = false;
+    'down: for _i in 0..120u8 {
+        if places > 4 {
+            half = n % 10 >= 5;
+            n /= 10;
+            places -= 1;
+        }
+    }
+    if !some || places != 4 || n > 1_000_000 {
+        return None;
+    }
+    let n = n as u32 + if half { 1 } else { 0 };
+    Some(Amount::Decimal(below && n > 0, n))
+}
+/// A whole number of at most two digits.
+fn power_of(v: &[u8]) -> Option<i32> {
+    let below = v.starts_with(b"-");
+    let v = if below || v.starts_with(b"+") { tail(v, 1) } else { v };
+    let n: i32 = match v {
+        [a] => if base::bytes::is_digit(*a) { (*a % 16) as i32 } else { return None },
+        [a, b] => if base::bytes::is_digit(*a) && base::bytes::is_digit(*b) { (*a % 16) as i32 * 10 + (*b % 16) as i32 } else { return None },
+        _ => return None,
+    };
+    Some(if below { 0 - n } else { n })
+}
+
+/// What is before the first `stop`, and what is after it.
+fn split<'a>(t: &'a [u8], stop: &[u8]) -> Option<(&'a [u8], &'a [u8])>
+    ensures { (it : _) → result ≡ Some it → length it.1.now + length stop.now ≤ length t.now }
+{
+    let i = find(t, stop)?;
+    if i > t.len().checked_sub(stop.len())? {
+        return None;
+    }
+    Some((part(t, 0, i), tail(t, i + stop.len())))
+}
+/// The text between quotes that `t` starts with, or all of it if the second one is missing.
+fn quoted(t: &[u8]) -> Option<&[u8]> {
+    match t {
+        [quote, rest @ ..] if *quote < 128 => Some(cut(rest, *quote).0),
+        _ => None,
+    }
+}
+/// The prefix that this file uses for a namespace.
+fn prefix_of<'a>(t: &'a [u8], uri: &[u8]) -> Option<&'a [u8]> {
+    let (_, mut rest) = split(t, b"xmlns:")?;
+    // size: length .rest
+    'names: loop {
+        let (x, more) = match split(rest, b"xmlns:") {
+            Some((x, more)) => (x, Some(more)),
+            None => (rest, None),
+        };
+        if let Some((name, value)) = split(x, b"=") {
+            if quoted(trim_start(value)) == Some(uri) {
+                return Some(trim(name));
+            }
+        }
+        rest = more?;
+    }
+}
+/// The values of a field, from the first of its first four places that has any: an attribute, an element, or a list.
+fn values_of<'a>(t: &'a [u8], full: &[u8]) -> Vec<&'a [u8]> {
+    let mut from: usize = 0;
+    'places: for _ in 0..4u32 {
+        let Some(at) = find_from(t, from, full) else { break };
+        let Some(next) = at.checked_add(full.len()) else { break };
+        from = next;
+        let rest = trim_start(tail(t, from));
+        let before = part(t, 0, at);
+        let mut found: Vec<&'a [u8]> = Vec::new();
+        if !before.ends_with(b"<") && !before.ends_with(b"/") && rest.starts_with(b"=") {
+            if let Some(v) = quoted(trim_start(tail(rest, 1))) {
+                found.push(v);
+            }
+        } else if before.ends_with(b"<") {
+            let mut end = copy(b"</");
+            end.extend_from_slice(full);
+            let body = match split(rest, b">") {
+                Some((_, inner)) => match split(inner, &end) {
+                    Some((body, _)) => body,
+                    None => b"",
+                },
+                None => b"",
+            };
+            if has(body, b"rdf:li") {
+                members(body, &mut found);
+            } else {
+                found.push(trim(body));
+            }
+        }
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    Vec::new()
+}
+/// The first few items of a list.
+fn members<'a>(body: &'a [u8], found: &mut Vec<&'a [u8]>) {
+    let Some((_, mut rest)) = split(body, b"<rdf:li>") else { return };
+    // size: length .rest
+    'members: loop {
+        if found.len() >= 8 {
+            return;
+        }
+        let (v, more) = match split(rest, b"<rdf:li>") {
+            Some((v, more)) => (v, Some(more)),
+            None => (rest, None),
+        };
+        found.push(trim(cut(v, b'<').0));
+        let Some(more) = more else { return };
+        rest = more;
+    }
+}

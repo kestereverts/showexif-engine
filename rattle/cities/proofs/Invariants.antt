@@ -1,0 +1,81 @@
+-- Written by invariants.ts, from the comments above the loops in src/. Do not edit.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, cond, drop, eqb, false, length, ltb, leb, max, min, not, pos, take, true,
+    ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌,
+    ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, replicate
+use Rattle.cities.specs as specs
+from Rattle.cities.crate.given use
+    impl-Cities-named-given,
+    impl-Cities-is_in_all-given,
+    load-line_ends-given,
+    load-impl-Lines-a-take-given,
+    load-load-given,
+    load-areas-given,
+    search-impl-Cities-nearest-given,
+    search-impl-Cities-major-given,
+    search-impl-Cities-likely_area-given,
+    search-impl-Cities-nearest_in-given
+
+abbrev pub impl-Cities-named {𝓁} : impl-Cities-named-given {𝓁, _}
+impl-Cities-named = record {
+  cities = λ now. (now.i ≤ length now.self.now.cities) × (now.count ≤ now.i) × specs.Counted (λ c. specs.IsNamed now.self.now c now.name.now now.places.now) (take now.i now.self.now.cities) now.count × (0 < now.count → specs.IsNamedAt now.self.now now.first now.name.now now.places.now);
+  cities-measure = λ now. length now.self.cities - now.i;
+}
+
+abbrev pub impl-Cities-is_in_all {𝓁} : impl-Cities-is_in_all-given {𝓁, _}
+impl-Cities-is_in_all = record {
+  loop-p = λ now. specs.LiesInAll now.self.now.d now.self.now.countries now.self.now.regions now.self.now.subregions now.c.now now.p-iterator ↔ specs.LiesInAll now.self.now.d now.self.now.countries now.self.now.regions now.self.now.subregions now.c.now now.places.now;
+}
+
+abbrev pub load-line_ends {𝓁} : load-line_ends-given {𝓁, _}
+load-line_ends = record {
+  words = λ now. specs.AllBelow (length now.d.now) now.out;
+  words-measure = λ now. length now.d - now.at;
+  ends = λ now. specs.AllBelow (length now.d.now) now.out;
+  bytes = λ now. specs.AllBelow (length now.d.now) now.out;
+  bytes-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub load-impl-Lines-a-take {𝓁} : load-impl-Lines-a-take-given {𝓁, _}
+load-impl-Lines-a-take = record {
+  lines = λ now. specs.AllInside (length now.args.self.old.d.now) now.out × (now.self.old.d ≡ now.args.self.old.d);
+  lines-measure = λ now. now.left;
+}
+
+abbrev pub load-load {𝓁} : load-load-given {𝓁, _}
+load-load = record {
+  cities = λ now. (now.lines.d.now ≡ now.d) × specs.AllInside (length now.d) now.subregions × specs.AllFit (length now.d) (length now.countries) (length now.regions) (length now.subregions) now.cities;
+  cities-measure = λ now. now.count - now.i;
+}
+
+abbrev pub load-areas {𝓁} : load-areas-given {𝓁, _}
+load-areas = record {
+  loop-c = λ now. now.n < 32;
+}
+
+abbrev pub search-impl-Cities-nearest {𝓁} : search-impl-Cities-nearest-given {𝓁, _}
+search-impl-Cities-nearest = record {
+  areas = λ now. ⊤;
+  areas-measure = λ now. length now.self.areas - now.n;
+  cities = λ now. ⊤;
+}
+
+abbrev pub search-impl-Cities-major {𝓁} : search-impl-Cities-major-given {𝓁, _}
+search-impl-Cities-major = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub search-impl-Cities-likely_area {𝓁} : search-impl-Cities-likely_area-given {𝓁, _}
+search-impl-Cities-likely_area = record {
+  areas = λ now. ⊤;
+  areas-measure = λ now. length now.self.areas - now.n;
+}
+
+abbrev pub search-impl-Cities-nearest_in {𝓁} : search-impl-Cities-nearest_in-given {𝓁, _}
+search-impl-Cities-nearest_in = record {
+  loop-i = λ now. ⊤;
+}

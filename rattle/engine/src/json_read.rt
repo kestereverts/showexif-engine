@@ -1,0 +1,258 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Reads JSON, as strictly or loosely as ExifTool does: text that ends too soon has the values up to there.
+
+use crate::Et;
+use base::bytes::{after, at, byte, exact, hex_value, is_digit, is_letter, is_space, part};
+use store::{Text, V};
+
+/// How deeply lists and structures may be nested.
+const LEVELS: usize = 101;
+
+/// Where the reader is. At the end of the text it stays there.
+#[derive(Drop)]
+struct Source<'a> {
+    d: &'a [u8],
+    at: usize,
+}
+impl<'a> Source<'a> {
+    /// The next character that isn't a space. The reader goes on after it.
+    fn next(&mut self) -> Option<u8> {
+        let d = self.d;
+        // size: length .d - .self.at
+        'spaces: while self.at < d.len() {
+            let b = d[self.at];
+            self.at += 1;
+            if !is_space(b) {
+                return Some(b);
+            }
+        }
+        None
+    }
+    fn back(&mut self) {
+        self.at = self.at.saturating_sub(1);
+    }
+    /// A text without its first quote. Nothing after it if it doesn't end.
+    fn string(&mut self) -> Option<&'a [u8]> {
+        let d = self.d;
+        let start = self.at;
+        let mut i = start;
+        // size: length .d - .i
+        'characters: while i < d.len() {
+            let b = d[i];
+            i += 1;
+            if b == b'"' {
+                self.at = i;
+                return Some(part(d, start, (i - 1).saturating_sub(start)));
+            }
+            if b == b'\\' {
+                i = i.saturating_add(1);
+            }
+        }
+        self.at = d.len();
+        None
+    }
+    /// A number or a name, which starts before the current place.
+    fn word(&mut self) -> Option<&'a [u8]> {
+        let d = self.d;
+        let start = self.at.saturating_sub(1);
+        // size: length .d - .self.at
+        'word: while self.at < d.len() {
+            let b = d[self.at];
+            if is_space(b) || b == b':' || b == b',' || b == b'}' || b == b']' {
+                return Some(part(d, start, self.at.saturating_sub(start)));
+            }
+            self.at += 1;
+        }
+        None
+    }
+}
+/// A character by its number in 4 hexadecimal digits.
+fn code(d: &[u8], from: usize) -> Option<u32> {
+    let mut n: u32 = 0;
+    for &b in exact(d, from, 4)? {
+        n = n.wrapping_shl(4) | hex_value(b)? as u32;
+    }
+    Some(n)
+}
+/// The characters of a text. First those by number, and then the others after a backslash.
+fn unescape(t: &[u8]) -> Vec<u8> {
+    let mut wide = Vec::with_capacity(t.len());
+    let mut i = 0;
+    // size: length .t - .i
+    'numbers: while i < t.len() {
+        if t[i] == b'\\' && byte(t, i.saturating_add(1)) == Some(b'u') {
+            if let Some(c) = code(t, i.saturating_add(2)) {
+                base::utf8::push(&mut wide, c);
+                i = i.saturating_add(6);
+                continue;
+            }
+        }
+        wide.push(t[i]);
+        i += 1;
+    }
+    let mut out = Vec::with_capacity(wide.len());
+    let mut k = 0;
+    // size: length .wide - .k
+    'others: while k < wide.len() {
+        let mut b = wide[k];
+        k += 1;
+        if b == b'\\' && k < wide.len() {
+            b = match wide[k] {
+                b'n' => b'\n',
+                b't' => b'\t',
+                b'r' => b'\r',
+                b'b' => 8,
+                b'f' => 12,
+                c => c,
+            };
+            k += 1;
+        }
+        out.push(b);
+    }
+    out
+}
+/// Data that ExifTool wrote as text. None if it isn't that.
+fn binary(t: &[u8]) -> Option<Vec<u8>> {
+    let d = after(t, b"base64:")?;
+    if d.len() % 4 != 0 {
+        return None;
+    }
+    let mut end = d.len();
+    'padding: for _i in 0..2u8 {
+        if end > 0 && at(d, end - 1) == b'=' {
+            end -= 1;
+        }
+    }
+    for &b in part(d, 0, end) {
+        if !is_letter(b) && !is_digit(b) && b != b'+' && b != b'/' {
+            return None;
+        }
+    }
+    Some(crate::services::base64(d))
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_json(&mut self, d: &[u8], t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let Some(v) = self.parse_json(after(d, b"\xef\xbb\xbf").unwrap_or(d)) else { return false };
+        let mut roots = Vec::new();
+        match v {
+            V::Arr(a) => roots = self.s.copy_list(a),
+            _ => roots.push(v),
+        }
+        // ExifTool files them under the name of the file that they are for. The last one with a name counts.
+        let files = self.s.hash();
+        let V::Hash(files) = files else { return false };
+        let mut ok = false;
+        'roots: for &v in &roots {
+            if let V::Hash(_) = v {
+                let mut name = base::bytes::copy(b"*");
+                'members: for &(k, x) in &self.fields(v) {
+                    if self.s.bytes(k).eq_ignore_ascii_case(b"SourceFile") {
+                        name = self.s.text_of(x);
+                        break;
+                    }
+                }
+                self.s.put(files, &name, v);
+                ok = true;
+            }
+        }
+        // Definitions of earlier texts don't count any more.
+        let mark = self.s.draft(t, store::EMPTY, store::EMPTY);
+        self.heif.json = Some((t, self.s.new_info(mark, &[])));
+        'files: for &(_, v) in &self.s.copy_members(files) {
+            let all = self.fields(v);
+            let mut has_name = false;
+            'names: for &(k, _) in &all {
+                has_name = has_name || self.s.is(k, b"SourceFile");
+            }
+            'each: for &(k, x) in &all {
+                let name = self.s.copy(k);
+                // The name of the file counts by any spelling, but only with the right one it is also a tag.
+                if !has_name && name.eq_ignore_ascii_case(b"SourceFile") {
+                    continue;
+                }
+                self.found_json(t, &name, x, false, depth);
+            }
+        }
+        ok
+    }
+    /// The first value in a text. None if it is damaged.
+    pub(crate) fn parse_json(&mut self, d: &[u8]) -> Option<V> {
+        let mut source = Source { d, at: 0 };
+        self.json_value(&mut source, LEVELS)
+    }
+    /// A value. None where there is none, and for damage.
+    fn json_value(&mut self, s: &mut Source<'_>, depth: usize) -> Option<V> {
+        if depth == 0 || !self.count_value() {
+            return None;
+        }
+        let depth = depth - 1;
+        match s.next()? {
+            b'{' => self.json_members(s, depth),
+            b'[' => self.json_items(s, depth),
+            b'"' => {
+                let t = unescape(s.string()?);
+                Some(match binary(&t) {
+                    Some(b) => self.s.text(&b),
+                    None => self.s.text(&t),
+                })
+            }
+            b']' | b'}' | b',' => {
+                s.back();
+                None
+            }
+            _ => {
+                let word = s.word()?;
+                Some(self.s.text(word))
+            }
+        }
+    }
+    fn json_members(&mut self, s: &mut Source<'_>, depth: usize) -> Option<V> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let mut pairs: Vec<(Text, V)> = Vec::new();
+        'members: for _i in 0..s.d.len().saturating_add(1) {
+            if let Some(k) = self.json_value(s, depth) {
+                let k = self.s.str(k);
+                match s.next() {
+                    Some(b':') => {}
+                    Some(_) => return None,
+                    None => break,
+                }
+                let v = self.json_value(s, depth)?;
+                pairs.push((k, v));
+            }
+            match s.next() {
+                Some(b',') => {}
+                Some(b'}') | None => break,
+                Some(_) => return None,
+            }
+        }
+        Some(self.structure(&pairs))
+    }
+    fn json_items(&mut self, s: &mut Source<'_>, depth: usize) -> Option<V> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let mut list = Vec::new();
+        'items: for _i in 0..s.d.len().saturating_add(1) {
+            if let Some(v) = self.json_value(s, depth) {
+                list.push(v);
+            }
+            match s.next() {
+                Some(b',') => {}
+                Some(b']') | None => break,
+                Some(_) => return None,
+            }
+        }
+        Some(self.s.arr(list))
+    }
+}

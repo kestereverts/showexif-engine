@@ -1,0 +1,196 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The data of FLIR's thermal cameras.
+
+use crate::makers::piece;
+use crate::{Dir, Et};
+use base::bytes::{cat, exact, part, size, tail};
+use base::numbers::{count_text, int_text};
+use store::names::{field, table};
+
+
+impl<'f> Et<'f> {
+    /// A list of records, of which one is the picture as temperatures.
+    pub(crate) fn process_flir(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 64 || !(d.starts_with(b"FFF\0") || d.starts_with(b"AFF\0")) {
+            return false;
+        }
+        if !self.is_flir_version(d) {
+            self.big = !self.big;
+            if !self.is_flir_version(d) {
+                self.warn(&cat(&[b"Unsupported FLIR ", part(d, 0, 3), b" version"]), depth);
+                return true;
+            }
+        }
+        let n = self.place_at(d, 28);
+        let Some(list) = exact(d, self.place_at(d, 24), n.saturating_mul(32)) else {
+            self.warn(b"Truncated FLIR FFF directory", depth);
+            return true;
+        };
+        self.handle_data(t, b"_header", piece(d, 0, 64), depth);
+        for i in 0..list.len() / 32 {
+            let e = part(list, i.saturating_mul(32), 32);
+            let kind = self.n16(e, 0);
+            if kind == 0 {
+                continue;
+            }
+            let at = self.place_at(e, 12);
+            let len = self.place_at(e, 16);
+            // An empty record may be anywhere.
+            let Some(record) = exact(d, if len == 0 { 0 } else { at }, len) else {
+                self.warn(b"Invalid FLIR record", depth);
+                break;
+            };
+            let id = int_text(kind);
+            if self.is_in_table(t, &id) {
+                if !self.spend(record.len(), depth) {
+                    break;
+                }
+                let mut sub = piece(record, 0, record.len());
+                sub.data_pos = crate::vm::length(at);
+                self.handle_data(t, &id, sub, depth);
+            }
+        }
+        true
+    }
+    fn is_flir_version(&self, d: &[u8]) -> bool {
+        let version = self.n32(d, 20);
+        version >= 100 && version < 200
+    }
+
+    /// Lines such as `.1.label unicode "Emissivity"`.
+    pub(crate) fn process_flir_text(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 12 {
+            return false;
+        }
+        let d = base::bytes::text(tail(d, 12));
+        let all = self.s.keep(d);
+        if t == table::FLIR_ParamInfo {
+            let re = self.regex(b"# Generated at (.*?)[\\n\\r]", 0);
+            if self.find(re, all, 0) {
+                let v = base::bytes::copy(self.matched.text(d, 1));
+                self.handle_text(t, b"Generated", &v, depth);
+            }
+        }
+        let re = self.regex(b".(\\d+).(label|value|param) (unicode|text) \"(.*)\"", 0);
+        let mut at = 0;
+        // size: length .d - .at
+        'lines: while at < d.len() && self.find(re, all, at) {
+            let Some((_, end)) = self.matched.group(0) else { break };
+            let id = cat(&[&crate::tags::capitalised(self.matched.text(d, 2)), self.matched.text(d, 1)]);
+            let quoted = self.matched.text(d, 4);
+            let v = if self.matched.text(d, 3) == b"unicode" { unescaped(quoted) } else { base::bytes::copy(quoted) };
+            if end <= at {
+                break;
+            }
+            at = end;
+            if !self.is_in_table(t, &id) {
+                self.new_tag(t, &id, &id, &[]);
+            }
+            self.handle_text(t, &id, &v, depth);
+        }
+        true
+    }
+
+    /// The spots and areas that were measured, each with its kind, its place and its name.
+    pub(crate) fn process_flir_measurements(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 12 {
+            return false;
+        }
+        if self.n16(d, 0) >= 0x100 {
+            self.big = !self.big;
+        }
+        let mut at: usize = 12;
+        let mut i: usize = 0;
+        // size: length .d - .at
+        'tools: while at < d.len() {
+            i = i.saturating_add(1);
+            let len = size(self.n16(tail(d, at), 0));
+            if len < 40 {
+                break;
+            }
+            let Some(tool) = exact(d, at, len) else { break };
+            let id = cat(&[b"Meas", &count_text(i)]);
+            let parts: [&[u8]; 3] = [b"Type", b"Params", b"Label"];
+            'parts: for &x in &parts {
+                self.define_like(t, &cat(&[&id, x]), &cat(&[b"Meas1", x]));
+            }
+            self.handle_data(t, &cat(&[&id, b"Type"]), piece(d, at.saturating_add(10), 2), depth);
+            let coords = size(self.n16(tool, 4));
+            let from = at.saturating_add(36);
+            if exact(d, from, coords).is_none() {
+                break;
+            }
+            self.handle_data(t, &cat(&[&id, b"Params"]), piece(d, from, coords), depth);
+            let mut label = Vec::new();
+            let text = tail(tool, coords.saturating_add(36));
+            'text: for k in 0..text.len() / 2 {
+                let c = self.n16(text, crate::vm::length(k.saturating_mul(2)));
+                if c < 0x20 || c > 0x7f {
+                    break;
+                }
+                label.push((c & 0x7f) as u8);
+            }
+            self.handle_text(t, &cat(&[&id, b"Label"]), &label, depth);
+            at = at.saturating_add(len);
+        }
+        true
+    }
+    /// Makes a definition that shows its value as another one does, unless there is one already.
+    fn define_like(&mut self, t: u32, id: &[u8], model: &[u8]) {
+        if self.is_in_table(t, id) {
+            return;
+        }
+        let (first, count) = self.s.infos(t, model);
+        if count == 0 {
+            return;
+        }
+        match self.s.field(first, field::PrintConv) {
+            Some(print) => self.new_tag(t, id, id, &[(field::PrintConv, print)]),
+            None => self.new_tag(t, id, id, &[]),
+        };
+    }
+}
+/// Undoes a backslash with four hexadecimal digits. Any other just goes.
+fn unescaped(t: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(t.len());
+    let mut i = 0;
+    // size: length .t - .i
+    'bytes: while i < t.len() {
+        if t[i] != b'\\' || i + 1 == t.len() {
+            out.push(t[i]);
+            i += 1;
+            continue;
+        }
+        let hex = part(t, i + 1, 4);
+        let mut good = hex.len() == 4;
+        'digits: for &b in hex {
+            if !base::bytes::is_hex(b) {
+                good = false;
+            }
+        }
+        if good {
+            base::utf8::push(&mut out, (base::numbers::read_based(hex, 16) & 0xffff) as u32);
+            i = i.saturating_add(5);
+        } else {
+            out.push(t[i + 1]);
+            i += 2;
+        }
+    }
+    out
+}

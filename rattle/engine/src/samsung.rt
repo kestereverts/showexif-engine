@@ -1,0 +1,201 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Samsung's maker notes, and the trailer that its phones write after a photo.
+
+use crate::exif::id_text;
+use crate::vm::length;
+use crate::{Dir, Et};
+use base::bytes::{byte, cat, exact, find, is_word, part, size, starts_at};
+use base::numbers::count_text;
+use store::names::{field, table};
+use store::{Field, V};
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_samsung_ifd(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let at = size(dir.start);
+        if at.saturating_add(4) >= dir.data.len() || !starts_at(dir.data, at.saturating_add(1), b"\0\0\0") {
+            return false;
+        }
+        let n = base::bytes::at(dir.data, at);
+        if n == 0 || !self.spend(dir.data.len(), depth) {
+            return false;
+        }
+        // The entry count has 32 bits here. Move it so that it looks like any other directory.
+        let d = cat(&[part(dir.data, 0, at.saturating_add(2)), &[n], base::bytes::tail(dir.data, at.saturating_add(3))]);
+        let mut sub = *dir;
+        sub.data = &d;
+        let shift = dir.start.wrapping_add(8 + 12 * n as i64);
+        sub.base = dir.base.wrapping_add(shift);
+        sub.data_pos = dir.data_pos.wrapping_sub(shift);
+        sub.start = dir.start.wrapping_add(2);
+        sub.zero_offset_ok = true;
+        self.no_unknown = false;
+        self.process_exif(&mut sub, t, depth)
+    }
+
+    /// Names and values, one after the other.
+    pub(crate) fn process_samsung_meta(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        let name = self.s.copy(dir.name);
+        if d.len() < 8 || !d.starts_with(b"DOFS") {
+            self.minor(&cat(&[b"Unrecognized ", &name, b" data"]), depth);
+            return false;
+        }
+        let version = self.n32(d, 4);
+        if version != 3 {
+            return true;
+        }
+        if d.len() < 18 || self.size32(d, 12) != d.len() {
+            self.warn(&cat(&[b"Unrecognized ", &name, b" version 3 data"]), depth);
+            return false;
+        }
+        let count = self.size16(d, 16);
+        let mut at: usize = 18;
+        // ExifTool shows how long the number of the last position is, where it means the value.
+        let place = self.s.cell(V::Undef);
+        for i in 0..count {
+            let Some((tag, v)) = self.meta_entry(d, at) else {
+                let t = cat(&[b"Unexpected end of ", &name, b" version 3 ", &count_text(i), b" ", &count_text(count), b" data"]);
+                self.warn(&t, depth);
+                break;
+            };
+            let value = if v.len() == 4 {
+                V::Int(self.n32(v, 0))
+            } else {
+                place
+            };
+            self.handle(t, tag, value, depth);
+            at = at.saturating_add(4).saturating_add(tag.len()).saturating_add(v.len());
+        }
+        if let V::Ref(c) = place {
+            self.s.set_cell(c, V::Int(dir.start.wrapping_add(length(at))));
+        }
+        true
+    }
+    /// The name and the value at a position.
+    fn meta_entry<'a>(&self, d: &'a [u8], at: usize) -> Option<(&'a [u8], &'a [u8])> {
+        let n = byte(d, at.saturating_add(1))? as usize;
+        let from = at.saturating_add(2);
+        let tag = exact(d, from, n)?;
+        let from = from.saturating_add(n);
+        let len = self.u16(d, from)? as usize;
+        let v = exact(d, from.saturating_add(2), len)?;
+        Some((tag, v))
+    }
+
+    /// The trailer in which Samsung phones store depth maps, the original photo, and notes. Returns its length.
+    pub(crate) fn samsung_trailer(&mut self, file: &[u8], end: usize, depth: usize) -> Option<usize> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let file = part(file, 0, end);
+        let mut to = file.len();
+        if file.ends_with(b"QDIOBS") {
+            to = to.saturating_sub(2);
+        }
+        self.big = false;
+        // Blocks end with their length and kind. The one that counts lists what comes before it.
+        for _i in 0..10_000u32 {
+            if to < 8 {
+                break;
+            }
+            let kind = part(file, to - 4, 4);
+            let len = self.size32(file, to - 8);
+            if !is_kind(kind) || len < 4 || len >= 0x10000 || len.saturating_add(8) >= to {
+                break;
+            }
+            let at = (to - 8).saturating_sub(len);
+            let b = part(file, at, len);
+            to = at;
+            if kind != b"SEFT" {
+                continue;
+            }
+            if !b.starts_with(b"SEFH") || len < 12 {
+                let Some(n) = find(b, b"\0\0SEFT") else { break };
+                self.warn(b"Trailer likely corrupted by Samsung Gallery", depth);
+                to = at.saturating_add(n).saturating_add(6);
+                continue;
+            }
+            let count = self.size32(b, 8);
+            if count > (len - 12) / 12 {
+                break;
+            }
+            let mut first: usize = 0;
+            'places: for i in 0..count {
+                let back = self.size32(b, i.saturating_mul(12).saturating_add(16));
+                if back > first {
+                    first = back;
+                }
+            }
+            'entries: for i in 0..count {
+                if !self.samsung_block(file, part(b, i.saturating_mul(12).saturating_add(12), 12), at, depth)? {
+                    break;
+                }
+            }
+            // A damaged list may point to before the file.
+            return if first <= at { Some(end.saturating_sub(at - first)) } else { None };
+        }
+        self.minor(b"Error processing Samsung trailer", depth);
+        None
+    }
+    /// Reads the block that an entry points to, counting back from the list. False if the rest makes no sense either, and
+    /// None if the trailer as a whole doesn't.
+    fn samsung_block(&mut self, file: &[u8], e: &[u8], list: usize, depth: usize) -> Option<bool> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let id = id_text(self.n16(e, 2));
+        let (back, len) = (self.size32(e, 4), self.size32(e, 8));
+        if back > list || len > back || len < 8 {
+            self.minor(b"Error processing Samsung trailer", depth);
+            return None;
+        }
+        let from = list - back;
+        let b = part(file, from, len);
+        let name_len = self.size32(b, 4);
+        if name_len.saturating_add(8) > len {
+            return Some(false);
+        }
+        // Blocks may overlap.
+        if !self.spend(len, depth) {
+            return None;
+        }
+        let t = table::Samsung_Trailer;
+        let name_id = cat(&[&id, b"-name"]);
+        let description = self.s.keep(&cat(&[b"Samsung Trailer ", &id]));
+        let own = cat(&[b"SamsungTrailer_", &id]);
+        self.add_unknown(t, &id, &own, &[(field::Description, Field::S(description)), (field::Unknown, Field::I(1)), (field::Binary, Field::Flag)]);
+        let description = self.s.keep(&cat(&[b"Samsung Trailer ", &id, b" Name"]));
+        self.add_unknown(t, &name_id, &cat(&[&own, b"Name"]), &[(field::Description, Field::S(description)), (field::Unknown, Field::I(1))]);
+        self.set_text(b"SamsungTagName", part(b, 8, name_len));
+        let mut dir = Dir::new(b);
+        dir.data_pos = length(from);
+        dir.relative = true;
+        dir.start = 8;
+        dir.len = Some(length(name_len));
+        self.handle_data(t, &name_id, dir, depth);
+        dir.start = length(name_len).wrapping_add(8);
+        dir.len = Some(length(len).wrapping_sub(dir.start));
+        self.handle_data(t, &id, dir, depth);
+        self.unset(b"SamsungTagName");
+        Some(true)
+    }
+}
+fn is_kind(d: &[u8]) -> bool {
+    for &b in d {
+        if !is_word(b) {
+            return false;
+        }
+    }
+    true
+}

@@ -1,0 +1,226 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Sigma's X3F files.
+
+use crate::vm::length;
+use crate::{Dir, Et};
+use base::bytes::{at as byte_at, cat, copy, exact, is_word, part, starts_at, tail, u16_at};
+use base::floats::F;
+use base::numbers::{count_text, int_text};
+use store::names::{field, table};
+use store::{Field, V};
+
+/// A file has some tens of properties.
+const MOST_PROPERTIES: usize = 10_000;
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_x3f(&mut self, d: &[u8], depth: usize) -> bool {
+        if depth == 0 || d.len() < 40 || !d.starts_with(b"FOVb") {
+            return false;
+        }
+        let depth = depth - 1;
+        self.big = false;
+        self.set_file_type(None, None, depth);
+        let version = cat(&[&int_text(self.n16(d, 6)), b".", &int_text(self.n16(d, 4))]);
+        let shown = version;
+        let version = base::floats::read_number(&shown).0.float();
+        if version > 5.0 {
+            self.minor(&cat(&[b"Untested X3F version (", &shown, b"). Please submit sample for testing"]), depth);
+        }
+        let (header, extra) = header_size(version);
+        let Some(head) = exact(d, 0, header + extra) else {
+            self.warn(b"Error reading X3F header", depth);
+            return true;
+        };
+        let mut dir = Dir::new(head);
+        dir.len = Some(length(header));
+        dir.relative = true;
+        self.handle_data(table::SigmaRaw_Main, if version < 4.0 { b"Header" } else { b"Header4" }, dir, depth);
+        let at = self.size32(d, d.len() - 4);
+        let name = self.s.keep(b"SigmaRaw");
+        self.path.push(name);
+        let problem = self.x3f_directory(d, at, depth);
+        let _name = self.path.pop();
+        if let Some(t) = problem {
+            self.warn(&t, depth);
+        }
+        true
+    }
+    pub(crate) fn process_x3f_header(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        self.process_binary(dir, t, depth);
+        let more = tail(dir.data, base::bytes::size(dir.size()));
+        if more.len() < 160 {
+            return true;
+        }
+        // Up to 32 tags, and then their values.
+        for i in 0..32usize {
+            let id = byte_at(more, i);
+            if id != 0 {
+                let mut sub = Dir::new(part(more, 32 + 4 * i, 4));
+                sub.relative = true;
+                self.handle_data(table::SigmaRaw_HeaderExt, &int_text(id as i64), sub, depth);
+            }
+        }
+        true
+    }
+    /// Reads what the directory at the end of the file lists. Returns what is wrong with it.
+    fn x3f_directory(&mut self, d: &[u8], at: usize, depth: usize) -> Option<Vec<u8>> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let Some(head) = exact(d, at, 12) else { return Some(copy(b"Truncated X3F image")) };
+        if !head.starts_with(b"SECd") {
+            return Some(copy(b"Bad section header"));
+        }
+        let n = self.size32(head, 8);
+        let Some(list) = exact(d, at.saturating_add(12), n.saturating_mul(12)) else { return Some(copy(b"Truncated X3F directory")) };
+        for i in 0..n {
+            if let Some(problem) = self.x3f_section(d, part(list, i.saturating_mul(12), 12), depth) {
+                return Some(problem);
+            }
+        }
+        None
+    }
+    fn x3f_section(&mut self, d: &[u8], e: &[u8], depth: usize) -> Option<Vec<u8>> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let t = table::SigmaRaw_Main;
+        let (mut offset, mut len) = (self.size32(e, 0), self.size32(e, 4));
+        let id = tail(e, 8);
+        let mut i = self.plain_info(t, id, depth)?;
+        let name = self.s.copy(self.s.info(i).name);
+        if name.as_slice() == b"PreviewImage" {
+            let Some(head) = exact(d, offset, 28) else { return Some(copy(b"Error reading PreviewImage header")) };
+            offset = offset.saturating_add(28);
+            len = len.saturating_sub(28);
+            if !head.starts_with(b"SECi\0\0\x02\0\x02\0\0\0\x12\0\0\0") {
+                return None;
+            }
+            if starts_at(d, offset, b"\xff\xd8\xff\xe1") {
+                self.set(b"IsJpgFromRaw", V::Int(1));
+                if let Some(own) = self.plain_info(t, id, depth) {
+                    i = own;
+                }
+                self.unset(b"IsJpgFromRaw");
+            }
+        }
+        let Some(v) = exact(d, offset, len) else { return Some(cat(&[b"Error reading ", &name, b" data"])) };
+        // Any number of entries may point to the same data.
+        if !self.spend(len, depth) {
+            return Some(copy(b"X3F sections overlap"));
+        }
+        if self.s.has(i, field::SubDirectory) {
+            let mut sub = Dir::new(v);
+            sub.relative = true;
+            let own = self.s.sub_table(i).unwrap_or(t);
+            self.process(&mut sub, own, None, depth);
+            return None;
+        }
+        if self.s.is(self.s.info(i).name, b"JpgFromRaw") {
+            self.process_jpeg(v, offset, depth);
+            self.big = false;
+        }
+        let v = self.s.text(v);
+        self.found_tag(i, v, depth);
+        None
+    }
+    /// Names and values as text in UTF-16.
+    pub(crate) fn process_x3f_properties(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        if d.len() < 24 || !d.starts_with(b"SECp") {
+            self.warn(b"Bad properties header", depth);
+            return false;
+        }
+        let (n, format, len) = (self.size32(d, 8), self.size32(d, 12), self.size32(d, 20));
+        let list = n.saturating_mul(8).saturating_add(24);
+        if d.len() < list.saturating_add(len) {
+            self.warn(b"Truncated Property directory", depth);
+            return false;
+        }
+        if format != 0 {
+            self.warn(&cat(&[b"Unsupported character format ", &count_text(format)]), depth);
+            return false;
+        }
+        let chars = part(d, list, len.saturating_mul(2));
+        let chars = part(chars, 0, chars.len() / 2 * 2);
+        for i in 0..if n < MOST_PROPERTIES { n } else { MOST_PROPERTIES } {
+            let at = 24 + 8 * i;
+            let (a, b) = (self.size32(d, at).saturating_mul(2), self.size32(d, at + 4).saturating_mul(2));
+            if a >= chars.len() || b >= chars.len() {
+                self.warn(b"Bad Property pointer", depth);
+                return false;
+            }
+            let (tag, value) = (utf16_text(tail(chars, a)), utf16_text(tail(chars, b)));
+            if !self.spend(tag.len().saturating_add(value.len()), depth) {
+                return false;
+            }
+            if is_name(&tag) {
+                let description = self.s.keep(&cat(&[b"Sigma Raw ", &tag]));
+                self.add_unknown(t, &tag, &cat(&[b"SigmaRaw_", &tag]), &[(field::Description, Field::S(description)), (field::Unknown, Field::I(1))]);
+            }
+            self.handle_text(t, &tag, &value, depth);
+        }
+        true
+    }
+}
+/// The size of the header, and of the table of more settings after it.
+fn header_size(version: F) -> (usize, usize)
+    ensures { result.0 + result.1 ≤ 1000 }
+{
+    if version >= 4.0 {
+        (0x300, 0)
+    } else if version > 2.2 {
+        (104, 160)
+    } else if version > 2.0 {
+        (72, 160)
+    } else {
+        (40, 0)
+    }
+}
+fn is_name(d: &[u8]) -> bool {
+    for &b in d {
+        if !is_word(b) {
+            return false;
+        }
+    }
+    !d.is_empty()
+}
+/// Text up to the first zero. Half of a pair becomes U+FFFD.
+fn utf16_text(d: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut high: Option<u32> = None;
+    for i in 0..d.len() / 2 {
+        let c = u16_at(d, i.saturating_mul(2), false).unwrap_or(0) as u32;
+        if c == 0 {
+            break;
+        }
+        if let Some(h) = high {
+            high = None;
+            if c & 0xfc00 == 0xdc00 {
+                base::utf8::push(&mut out, 0x1_0000u32 + ((h & 0x3ff) << 10) + (c & 0x3ff));
+                continue;
+            }
+            base::utf8::push(&mut out, 0xfffd);
+        }
+        if c & 0xfc00 == 0xd800 {
+            high = Some(c);
+        } else {
+            base::utf8::push(&mut out, if c & 0xfc00 == 0xdc00 { 0xfffd } else { c });
+        }
+    }
+    if high.is_some() {
+        base::utf8::push(&mut out, 0xfffd);
+    }
+    out
+}

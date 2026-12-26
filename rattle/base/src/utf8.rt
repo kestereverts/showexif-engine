@@ -1,0 +1,139 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Text in Unicode.
+
+/// The character at the start: its number and how many bytes it takes, or None if these bytes aren't valid.
+pub fn first(d: &[u8]) -> Option<(u32, usize)>
+    ensures { elim result [ Some it ↦ (0 < it.1) × (it.1 ≤ length d.now) | None ↦ ⊤ ] }
+{
+    match d {
+        [a, ..] if *a < 0x80 => Some((*a as u32, 1)),
+        [a, b, ..] if *a >= 0xc2 && *a < 0xe0 && is_next(*b) => Some((((*a & 31) as u32) << 6 | (*b & 63) as u32, 2)),
+        [a, b, c, ..] if *a >= 0xe0 && *a < 0xf0 && is_next(*b) && is_next(*c) => {
+            let n = ((*a & 15) as u32) << 12 | ((*b & 63) as u32) << 6 | (*c & 63) as u32;
+            if n < 0x800 || (n >= 0xd800 && n < 0xe000) { None } else { Some((n, 3)) }
+        }
+        [a, b, c, d, ..] if *a >= 0xf0 && *a < 0xf5 && is_next(*b) && is_next(*c) && is_next(*d) => {
+            let n = ((*a & 7) as u32) << 18 | ((*b & 63) as u32) << 12 | ((*c & 63) as u32) << 6 | (*d & 63) as u32;
+            if n < 0x1_0000 || n > 0x10_ffff { None } else { Some((n, 4)) }
+        }
+        _ => None,
+    }
+}
+fn is_next(b: u8) -> bool {
+    b & 0xc0 == 0x80
+}
+/// Any number up to 21 bits, as Perl writes it: also surrogates and others outside Unicode. Larger ones are left out.
+pub fn push(out: &mut Vec<u8>, c: u32) {
+    if c < 0x80 {
+        out.push(c as u8);
+    } else if c < 0x800 {
+        out.push(0xc0 | ((c >> 6) & 31) as u8);
+        out.push(0x80 | (c & 63) as u8);
+    } else if c < 0x1_0000 {
+        out.push(0xe0 | ((c >> 12) & 15) as u8);
+        out.push(0x80 | ((c >> 6) & 63) as u8);
+        out.push(0x80 | (c & 63) as u8);
+    } else if c < 0x20_0000 {
+        out.push(0xf0 | ((c >> 18) & 7) as u8);
+        out.push(0x80 | ((c >> 12) & 63) as u8);
+        out.push(0x80 | ((c >> 6) & 63) as u8);
+        out.push(0x80 | (c & 63) as u8);
+    }
+}
+/// How many bytes of a damaged character belong together, for one replacement.
+fn damaged(d: &[u8]) -> usize
+    ensures some { 0 < result }
+    ensures inside { 0 < length d.now → result ≤ length d.now }
+{
+    match d {
+        [a, b, c, ..] if *a >= 0xf0 && *a < 0xf5 && starts_well(*a, *b) && is_next(*c) => 3,
+        [a, b, ..] if *a >= 0xe0 && *a < 0xf5 && starts_well(*a, *b) => 2,
+        _ => 1,
+    }
+}
+fn starts_well(a: u8, b: u8) -> bool {
+    let low = if a == 0xe0 { 0xa0 } else if a == 0xf0 { 0x90 } else { 0x80 };
+    let high = if a == 0xed { 0x9f } else if a == 0xf4 { 0x8f } else { 0xbf };
+    b >= low && b <= high
+}
+/// The characters of a text. What isn't valid becomes U+FFFD.
+pub fn chars(d: &[u8]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(d.len());
+    let mut i = 0;
+    // size: length .d - .i
+    'chars: while i < d.len() {
+        let rest = crate::bytes::tail(d, i);
+        let (c, n) = match first(rest) {
+            Some((c, n)) => (c, n),
+            None => (0xfffd, damaged(rest)),
+        };
+        out.push(c);
+        i += n;
+    }
+    out
+}
+/// The text, with U+FFFD in place of what isn't valid.
+pub fn lossy(d: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(d.len());
+    for &c in &chars(d) {
+        push(&mut out, c);
+    }
+    out
+}
+pub fn is_valid(d: &[u8]) -> bool {
+    let mut i = 0;
+    // size: length .d - .i
+    'chars: while i < d.len() {
+        match first(crate::bytes::tail(d, i)) {
+            Some((_, n)) => i += n,
+            None => return false,
+        }
+    }
+    true
+}
+/// ExifTool's IsUTF8: 0 for plain ASCII, 1 or 2 for valid UTF-8, -1 otherwise.
+pub fn kind(d: &[u8]) -> i64 {
+    if crate::bytes::all_ascii(d) {
+        return 0;
+    }
+    let mut kind = 1;
+    let mut i = 0;
+    // size: length .d - .i
+    'chars: while i < d.len() {
+        match first(crate::bytes::tail(d, i)) {
+            Some((c, n)) => {
+                if c == 0xfffe || c == 0xffff {
+                    return -1;
+                }
+                if c > 0xffff {
+                    kind = 2;
+                }
+                i += n;
+            }
+            None => return -1,
+        }
+    }
+    kind
+}
+/// Puts a question mark in place of every byte that isn't part of valid UTF-8.
+pub fn push_fixed(out: &mut Vec<u8>, d: &[u8]) {
+    let mut i = 0;
+    // size: length .d - .i
+    'chars: while i < d.len() {
+        match first(crate::bytes::tail(d, i)) {
+            Some((c, n)) => {
+                if c == 0xfffe || c == 0xffff {
+                    out.extend_from_slice(b"???");
+                } else {
+                    push(out, c);
+                }
+                i += n;
+            }
+            None => {
+                out.push(b'?');
+                i += 1;
+            }
+        }
+    }
+}

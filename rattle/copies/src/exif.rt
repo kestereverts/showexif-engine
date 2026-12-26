@@ -1,0 +1,123 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! A new EXIF block with what a copy says about its picture.
+
+use crate::about::About;
+use base::write::{add, add8, add16, add32, add_size, little16, little32, little_size};
+
+/// Numbers in the order that the file wants: the largest part first if `big`.
+pub(crate) fn n16(out: &mut Vec<u8>, n: u16, big: bool)
+    ensures { out.new ≡ out.old ++ specs.n16 big n }
+{
+    if big { add16(out, n) } else { little16(out, n) }
+}
+pub(crate) fn n32(out: &mut Vec<u8>, n: u32, big: bool)
+    ensures { out.new ≡ out.old ++ specs.n32 big n }
+{
+    if big { add32(out, n) } else { little32(out, n) }
+}
+/// A size or a position.
+pub(crate) fn size(out: &mut Vec<u8>, n: usize, big: bool)
+    ensures { out.new ≡ out.old ++ specs.n32 big n }
+{
+    if big { add_size(out, n) } else { little_size(out, n) }
+}
+/// Starts a field: its tag, type and count. A value of four bytes follows, or where that is.
+pub(crate) fn field(out: &mut Vec<u8>, tag: u16, kind: u16, count: usize, big: bool)
+    ensures { out.new ≡ out.old ++ specs.exif.field big tag kind count }
+{
+    n16(out, tag, big);
+    n16(out, kind, big);
+    size(out, count, big);
+}
+/// A field with one number of two bytes.
+pub(crate) fn short(out: &mut Vec<u8>, tag: u16, v: u16, big: bool)
+    ensures { out.new ≡ out.old ++ specs.exif.short big tag v }
+{
+    field(out, tag, 3, 1, big);
+    n16(out, v, big);
+    n16(out, 0, big);
+}
+/// A field that says where something is.
+pub(crate) fn place(out: &mut Vec<u8>, tag: u16, kind: u16, at: usize, big: bool)
+    ensures { out.new ≡ out.old ++ specs.exif.place big tag kind at }
+{
+    field(out, tag, kind, 1, big);
+    size(out, at, big);
+}
+/// The letters of the rules, with a zero after them.
+fn rules(out: &mut Vec<u8>, n: u8)
+    ensures { out.new ≡ out.old ++ specs.exif.rules n }
+{
+    add(out, if n == 1 { b"R98" } else if n == 2 { b"R03" } else { b"THM" });
+    add8(out, 0);
+}
+/// The directories with colour information, for a place `at` in the file: EXIF, and one more if needed.
+pub(crate) fn colour(about: &About, at: usize, big: bool) -> Vec<u8>
+    requires { at < 2147483648 }
+    ensures { result ≡ specs.exif.colour about.now at big }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let has_rules = about.rules > 0;
+    let has_gamma = about.gamma.0 > 0;
+    let count: u16 = 3 + if has_rules { 1 } else { 0 } + if has_gamma { 1 } else { 0 };
+    // The gamma has no room in the directory, so it is behind it.
+    let after = at + 6 + 12 * count as usize;
+    n16(&mut out, count, big);
+    // The standard requires the first two.
+    field(&mut out, 0x9000, 7, 4, big);
+    add(&mut out, b"0232");
+    field(&mut out, 0x9101, 7, 4, big);
+    add(&mut out, &[1, 2, 3, 0]);
+    short(&mut out, 0xa001, about.space, big);
+    if has_rules {
+        place(&mut out, 0xa005, 4, after + if has_gamma { 8 } else { 0 }, big);
+    }
+    if has_gamma {
+        place(&mut out, 0xa500, 5, after, big);
+    }
+    add(&mut out, &[0; 4]);
+    if has_gamma {
+        n32(&mut out, about.gamma.0, big);
+        n32(&mut out, about.gamma.1, big);
+    }
+    if has_rules {
+        n16(&mut out, 2, big);
+        field(&mut out, 1, 2, 4, big);
+        rules(&mut out, about.rules);
+        field(&mut out, 2, 7, 4, big);
+        add(&mut out, b"0100");
+        add(&mut out, &[0; 4]);
+    }
+    out
+}
+/// A new EXIF block with the fields that the standard requires.
+pub(crate) fn block(about: &About) -> Vec<u8>
+    ensures { result ≡ specs.exif.block about.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let turned = about.orientation > 0;
+    let count: u16 = 1 + if turned { 1 } else { 0 } + if about.coloured { 1 } else { 0 };
+    add(&mut out, b"MM\0\x2a\0\0\0\x08");
+    n16(&mut out, count, true);
+    if turned {
+        short(&mut out, 0x112, about.orientation as u16, true);
+    }
+    short(&mut out, 0x213, 1, true);
+    // Right after this directory.
+    let after = 14 + 12 * count as usize;
+    if about.coloured {
+        place(&mut out, 0x8769, 4, after, true);
+    }
+    add(&mut out, &[0; 4]);
+    if about.coloured {
+        add(&mut out, &colour(about, after, true));
+    }
+    out
+}
+/// The block that goes into a copy. Empty if there is nothing to say.
+pub(crate) fn new(about: &About) -> Vec<u8>
+    ensures { result ≡ specs.exif.new about.now }
+{
+    if about.orientation == 0 && !about.coloured { Vec::new() } else { block(about) }
+}

@@ -1,0 +1,4158 @@
+-- Written by invariants.ts, from the comments above the loops in src/. Do not edit.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, cond, drop, eqb, false, length, ltb, leb, max, min, not, pos, take, true,
+    ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌,
+    ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, replicate
+from Rattle.engine.crate.given use
+    impl-Et-f-new-given,
+    binary-impl-Et-f-process_binary-given,
+    binary-zero_unit-given,
+    boxes-impl-Et-f-process_jp2_box-given,
+    boxes-impl-Et-f-labelled-given,
+    boxes-impl-Bits-a-next-given,
+    boxes-label_name-given,
+    canon-impl-Et-f-process_serial_data-given,
+    canon-impl-Et-f-process_canon_custom-given,
+    canon-impl-Et-f-custom_tag-given,
+    canon-impl-Et-f-process_canon_custom2-given,
+    canon-impl-Et-f-custom_group-given,
+    canon-impl-Et-f-process_canon_filters-given,
+    canon-impl-Et-f-filter_params-given,
+    canon-impl-Et-f-find_curves-given,
+    canon-impl-Et-f-skip_zeros-given,
+    canon-impl-Et-f-process_vignetting-given,
+    canon-impl-Et-f-process_exif_info-given,
+    cbor-impl-Et-f-process_cbor-given,
+    cbor-impl-Et-f-cbor-given,
+    cbor-impl-Et-f-cbor_pieces-given,
+    cbor-impl-Et-f-cbor_list-given,
+    cbor-impl-Et-f-cbor_whole-given,
+    cbor-impl-Et-f-cbor_special-given,
+    cbor-impl-Et-f-cbor_date-given,
+    cbor-impl-Et-f-structure-given,
+    cbor-impl-Et-f-sorted-given,
+    cbor-impl-Et-f-found_fields-given,
+    cbor-impl-Et-f-found_json-given,
+    cbor-impl-Et-f-define_json-given,
+    charset-impl-Et-f-decode-given,
+    charset-impl-Et-f-wide-given,
+    charset-from_jis-given,
+    charset-units-given,
+    charset-distinct-given,
+    charset-zeros-given,
+    compose-impl-Et-f-build_composites-given,
+    compose-impl-Et-f-compose-given,
+    compose-impl-Et-f-may_repeat-given,
+    compose-impl-Et-f-of_document-given,
+    compose-number_for-given,
+    containers-blocks-given,
+    containers-impl-Et-f-process_gif-given,
+    containers-impl-Et-f-gif_application-given,
+    containers-impl-Et-f-process_riff-given,
+    containers-impl-Et-f-new_riff_tag-given,
+    containers-impl-Et-f-process_ico-given,
+    containers-packet_end-given,
+    doubts-is_numeric-given,
+    doubts-shown_argument-given,
+    doubts-impl-Et-f-is_known_text-given,
+    doubts-impl-Et-f-take_notes-given,
+    doubts-impl-Et-f-based_number-given,
+    exif-impl-Et-f-process_exif-given,
+    exif-impl-Et-f-next_directories-given,
+    exif-impl-Et-f-offset_list-given,
+    exif-impl-Et-f-fix_count-given,
+    exif-impl-Et-f-store_entry-given,
+    exif-impl-Et-f-photoshop_raw-given,
+    exif-impl-Et-f-open_subdirs-given,
+    exif-impl-Et-f-is_valid_ifd-given,
+    flashpix-impl-Et-f-fpxr_list-given,
+    flashpix-impl-Et-f-end_fpxr-given,
+    flashpix-impl-Et-f-process_properties-given,
+    flashpix-impl-Et-f-property_names-given,
+    flashpix-impl-Et-f-property_values-given,
+    flashpix-impl-Et-f-plain_values-given,
+    flashpix-impl-Et-f-one_value-given,
+    flashpix-stream_name-given,
+    flashpix-short_name-given,
+    flashpix-joined_words-given,
+    flir-impl-Et-f-process_flir-given,
+    flir-impl-Et-f-process_flir_text-given,
+    flir-impl-Et-f-process_flir_measurements-given,
+    flir-unescaped-given,
+    functions-impl-Et-f-substitute-given,
+    functions-impl-Et-f-invoke-given,
+    functions-impl-Et-f-invoke_inner-given,
+    functions-impl-Et-f-arguments-given,
+    functions-impl-Et-f-builtin_list-given,
+    functions-impl-Et-f-split-given,
+    functions-impl-Et-f-split_words-given,
+    functions-impl-Et-f-splice-given,
+    functions-impl-Et-f-builtin-given,
+    functions-impl-Et-f-of_one-given,
+    functions-impl-Et-f-join-given,
+    functions-word_end-given,
+    functions-space_end-given,
+    functions-translate-given,
+    google-decrypt-given,
+    google-varint-given,
+    google-impl-Et-f-has_start-given,
+    google-impl-Et-f-protobuf-given,
+    google-impl-Et-f-hdrp_text-given,
+    google-is_words-given,
+    gopro-is_id-given,
+    gopro-impl-Et-f-process_gopro-given,
+    gopro-impl-Et-f-numbered_values-given,
+    gopro-impl-Et-f-gopro_info-given,
+    gopro-impl-Et-f-gopro_value-given,
+    gopro-impl-Et-f-gopro_row-given,
+    gopro-impl-Et-f-scaled-given,
+    gopro-impl-Et-f-scaled_words-given,
+    gopro-without_padding-given,
+    heif-kind_of_others-given,
+    heif-has_pictures-given,
+    heif-is_word_of_letters-given,
+    heif-spelled-given,
+    heif-printable-given,
+    heif-impl-Et-f-walk-given,
+    icc-impl-Et-f-icc_value-given,
+    icc-impl-Et-f-process_icc-given,
+    icc-impl-Et-f-icc_languages-given,
+    icc-impl-Et-f-process_icc_metadata-given,
+    icc-is_letters-given,
+    items-impl-Items-find-given,
+    items-impl-Items-item-given,
+    items-impl-Items-order-given,
+    items-impl-Reader-a-n-given,
+    items-impl-Et-f-read_item_location-given,
+    items-impl-Et-f-read_item_properties-given,
+    items-impl-Et-f-parse_content_describes-given,
+    items-impl-Et-f-read_items-given,
+    items-impl-Et-f-read_item-given,
+    items-impl-Et-f-note_users-given,
+    items-impl-Et-f-choose_item-given,
+    jpeg-read_segments-given,
+    jpeg-impl-Et-f-jpeg_segments-given,
+    jpeg-exif_start-given,
+    jpeg-readable-given,
+    json-quote-given,
+    json-digits-given,
+    json-impl-Et-f-write_json-given,
+    json-impl-Et-f-fields-given,
+    json-impl-Et-f-is_same-given,
+    json-impl-Et-f-count_warnings-given,
+    json-impl-Et-f-grouped-given,
+    json-impl-Et-f-to_json-given,
+    json_read-impl-Source-a-next-given,
+    json_read-impl-Source-a-string-given,
+    json_read-impl-Source-a-word-given,
+    json_read-code-given,
+    json_read-unescape-given,
+    json_read-binary-given,
+    json_read-impl-Et-f-process_json-given,
+    json_read-impl-Et-f-json_members-given,
+    json_read-impl-Et-f-json_items-given,
+    kodak-joined-given,
+    kodak-after_spaces-given,
+    kodak-impl-Et-f-process_kodak_text-given,
+    kodak-impl-Et-f-process_ricoh_text-given,
+    kodak-impl-Et-f-process_ricoh_rmeta-given,
+    kodak-impl-Et-f-bar_codes-given,
+    kodak-impl-Et-f-ricoh_field-given,
+    kodak-after_code_header-given,
+    kodak-number_before_comma-given,
+    kodak-first_line-given,
+    kodak-ricoh_item-given,
+    makernotes-place_of-given,
+    makernotes-impl-Et-f-value_blocks-given,
+    makernotes-impl-Et-f-fix_base-given,
+    makernotes-impl-Et-f-locate_ifd-given,
+    makernotes-impl-Et-f-judge_ifd-given,
+    makernotes-impl-Et-f-leica_notes-given,
+    makernotes-impl-Et-f-leica_gap-given,
+    makernotes-points_to_print_im-given,
+    makers-impl-Et-f-process_fuji_faces-given,
+    makers-impl-Et-f-process_dji_info-given,
+    makers-impl-Et-f-process_hp-given,
+    makers-impl-Et-f-process_leaf-given,
+    makers-impl-Et-f-read_packet-given,
+    makers-impl-Et-f-define_packet-given,
+    makers-without_zeros-given,
+    makers-is_printable-given,
+    makers-birthday-given,
+    makers-lens_sum-given,
+    mini-impl-Header-a-bits-given,
+    mini-impl-Et-f-process_mini-given,
+    mini-joined-given,
+    named-capitals_between-given,
+    named-made_name-given,
+    nikon-impl-Scramble-undo-given,
+    nikon-impl-Et-f-prescan-given,
+    nikon-impl-Et-f-known_range-given,
+    nikon-impl-Et-f-unscramble_parts-given,
+    nikon-impl-Et-f-known_size-given,
+    nikon-impl-Et-f-process_nikon_records-given,
+    nikon-impl-Et-f-process_nikon_settings-given,
+    nikon-impl-Et-f-process_nikon_capture_offsets-given,
+    nikon-impl-Et-f-process_nikon_capture-given,
+    nikon-impl-Et-f-process_nikon_edit_versions-given,
+    numbers-impl-Et-f-read_as-given,
+    numbers-split_number-given,
+    photoshop-impl-Et-f-process_photoshop-given,
+    photoshop-impl-Et-f-begin_iptc-given,
+    photoshop-impl-Et-f-read_iptc-given,
+    photoshop-impl-Et-f-process_channel_options-given,
+    photoshop-shown-given,
+    photoshop-unswapped-given,
+    photoshop-has_low-given,
+    photoshop-shifts-given,
+    photoshop-whole-given,
+    photoshop-without_zeros-given,
+    photoshop-md5-given,
+    photoshop-md5_block-given,
+    places-impl-Et-f-geolocate-given,
+    places-impl-Et-f-place_tags-given,
+    places-impl-Et-f-best_in-given,
+    places-impl-Et-f-locate-given,
+    places-impl-Et-f-found_city-given,
+    plist-impl-Reader-a-has_all-given,
+    plist-impl-Et-f-found_in_list-given,
+    plist-impl-Et-f-object-given,
+    plist-impl-Et-f-dict-given,
+    plist-impl-Et-f-unique_id-given,
+    plist-unsigned-given,
+    plist-unhex-given,
+    plist-words-given,
+    plist-field_name-given,
+    png-impl-Et-f-process_png-given,
+    png-impl-Et-f-new_png_tag-given,
+    png-impl-Et-f-png_profile-given,
+    png-all_letters-given,
+    png-dashed-given,
+    png-profile_text-given,
+    png-from_hex-given,
+    psd-impl-Et-f-psd_layers-given,
+    psd-impl-Et-f-process_layers-given,
+    psd-impl-Et-f-read_layer-given,
+    psd-impl-Et-f-fill_up-given,
+    psd-impl-Et-f-process_notes-given,
+    psd-impl-Et-f-read_note-given,
+    psd-impl-Et-f-process_document_data-given,
+    psd-place_of-given,
+    raw-impl-Et-f-process_canon_raw-given,
+    raw-impl-Et-f-process_mrw-given,
+    raw_dng-impl-Et-f-process_adobe_data-given,
+    raw_dng-impl-Et-f-process_adobe_crw-given,
+    raw_dng-impl-Et-f-process_adobe_raf-given,
+    raw_dng-impl-Et-f-process_adobe_ifd-given,
+    raw_dng-impl-Et-f-process_original_raw-given,
+    raw_fuji-impl-Et-f-process_raf-given,
+    raw_fuji-impl-Et-f-process_mraw-given,
+    raw_fuji-impl-Et-f-mraw_image-given,
+    raw_fuji-impl-Et-f-process_fuji_dir-given,
+    raw_ifd-impl-Et-f-process_phase_one-given,
+    raw_ifd-impl-Et-f-process_big_ifd-given,
+    raw_ifd-impl-Et-f-big_subdirs-given,
+    raw_sigma-impl-Et-f-process_x3f_header-given,
+    raw_sigma-impl-Et-f-x3f_directory-given,
+    raw_sigma-impl-Et-f-process_x3f_properties-given,
+    raw_sigma-is_name-given,
+    raw_sigma-utf16_text-given,
+    read-impl-Et-f-base_types-given,
+    read-impl-Et-f-trouble-given,
+    read-impl-Et-f-size_text-given,
+    read-impl-Et-f-identify-given,
+    read-impl-Et-f-look_behind-given,
+    samples-impl-Clock-a-next-given,
+    samples-pairs-given,
+    samples-impl-Et-f-note_samples-given,
+    samples-impl-Et-f-read_samples-given,
+    samples-impl-Et-f-process_sample_desc-given,
+    samples-impl-Et-f-process_ctmd-given,
+    samples-first_box-given,
+    samples-is_name-given,
+    samsung-impl-Et-f-process_samsung_meta-given,
+    samsung-impl-Et-f-samsung_trailer-given,
+    samsung-is_kind-given,
+    segments-impl-Chunks-add-given,
+    segments-joined_chunks-given,
+    segments-add_part-given,
+    segments-impl-Et-f-add_extended_xmp-given,
+    segments-impl-Et-f-finish_extended_xmp-given,
+    segments-impl-Et-f-read_extended_xmp-given,
+    segments-impl-Et-f-add_jumbf-given,
+    segments-note_kind-given,
+    services-impl-Et-f-native-given,
+    services-impl-Et-f-extract_mp_images-given,
+    services-impl-Et-f-rotation-given,
+    services-guid_text-given,
+    services-base64-given,
+    services-tiff_header-given,
+    services-decision_size-given,
+    small-plain_name-given,
+    small-impl-Et-f-process_mp_images-given,
+    small-impl-Et-f-process_jpeg_hdr-given,
+    small-impl-Et-f-process_print_im-given,
+    small-impl-Et-f-process_app12-given,
+    small-impl-Et-f-process_ducky-given,
+    small-impl-Et-f-process_scalado-given,
+    small-impl-Et-f-process_ocad-given,
+    small-impl-Et-f-process_jvc_text-given,
+    small-impl-Et-f-process_tdhd-given,
+    small-word_length-given,
+    small-number_after-given,
+    sony-decipher-given,
+    sony-decrypt-given,
+    sony-impl-Et-f-process_more_info-given,
+    sony-impl-Et-f-process_sony_pic-given,
+    sony-impl-Et-f-process_sr2-given,
+    sony-sorted-given,
+    tags-impl-Et-f-member-given,
+    tags-impl-Et-f-host_keys-given,
+    tags-impl-Et-f-conv_value-given,
+    tags-impl-Et-f-slot_of-given,
+    tags-impl-Et-f-find_tag-given,
+    tags-impl-Et-f-index_tag-given,
+    tags-impl-Et-f-unindex_tag-given,
+    tags-impl-Et-f-grow_index-given,
+    tags-impl-Et-f-remove_tag-given,
+    tags-impl-Et-f-mentions-given,
+    tags-impl-Et-f-tag_info-given,
+    tags-impl-Et-f-warn_as-given,
+    tags-impl-Et-f-raw_conv-given,
+    tags-impl-Et-f-list_of-given,
+    tags-impl-Et-f-drop_list_tag-given,
+    tags-impl-Et-f-drop_low_priority-given,
+    tags-impl-Et-f-is_low_priority-given,
+    tags-impl-Et-f-rename_uses-given,
+    tags-impl-Et-f-count_outside-given,
+    tags-impl-Et-f-processed_place-given,
+    tags-impl-Et-f-convert-given,
+    tags-impl-Et-f-convert_parts-given,
+    tags-impl-Et-f-is_repeat-given,
+    tags-impl-Et-f-gather-given,
+    tags-impl-Et-f-decode_bits-given,
+    tags-impl-Et-f-words-given,
+    tags-impl-Et-f-group_matches-given,
+    tags-impl-Et-f-keys_of-given,
+    tags-leading_number-given,
+    tags-words_of-given,
+    tags-describe-given,
+    tags-spaced-given,
+    tiff-impl-Et-f-process_geotiff-given,
+    trailers-jpeg_end-given,
+    trailers-impl-Et-f-process_trailers-given,
+    trailers-impl-Et-f-foto_station_trailer-given,
+    trailers-impl-Et-f-afcp_trailer-given,
+    trailers-impl-Et-f-nikon_app_trailer-given,
+    trailers-impl-Et-f-one_plus_trailer-given,
+    trailers-impl-Et-f-google_trailer-given,
+    trailers-jpeg_start-given,
+    trailers-film_start-given,
+    vm-impl-Et-f-call_list-given,
+    vm-impl-Et-f-body-given,
+    vm-impl-Et-f-repeat-given,
+    vm-impl-Et-f-foreach-given,
+    vm-impl-Et-f-single-given,
+    vm-impl-Et-f-assign_list-given,
+    vm-impl-Et-f-pairs-given,
+    vm-impl-Et-f-ev-given,
+    vm-impl-Et-f-closure-given,
+    vm-impl-Et-f-evl-given,
+    vm-impl-Et-f-declares-given,
+    vm-impl-Et-f-sort-given,
+    vm-impl-Et-f-binary-given,
+    vm-impl-Et-f-regex-given,
+    vm-impl-Et-f-capture-given,
+    vm-impl-Et-f-position_of-given,
+    vm-impl-Et-f-set_pos-given,
+    vm-impl-Et-f-push_groups-given,
+    vm-impl-Et-f-matches-given,
+    vm-whole_power-given,
+    vm-combine-given,
+    xmp-impl-Et-f-process_xml-given,
+    xmp-impl-Et-f-elements-given,
+    xmp-impl-Et-f-element-given,
+    xmp-impl-Et-f-is_in_description-given,
+    xmp-impl-Et-f-save_blank-given,
+    xmp-impl-Et-f-found_nodes-given,
+    xmp-impl-Et-f-found_blank-given,
+    xmp-impl-Et-f-is_inside-given,
+    xmp-add_node-given,
+    xmp-is_blank-given,
+    xmp-is_meta-given,
+    xmp-head_of-given,
+    xmp-spaced-given,
+    xmp-units_of_packet-given,
+    xmp-starts_loosely-given,
+    xmp-characters-given,
+    xmp-encoded_once-given,
+    xmp-narrowed-given,
+    xmp_names-impl-Et-f-attributes-given,
+    xmp_names-impl-Et-f-rename-given,
+    xmp_names-impl-Et-f-prefix-given,
+    xmp_names-impl-Et-f-set_prefix-given,
+    xmp_names-impl-Et-f-declare-given,
+    xmp_names-impl-Et-f-spare_prefix-given,
+    xmp_names-impl-Et-f-other_version-given,
+    xmp_names-impl-Et-f-is_ignored-given,
+    xmp_names-impl-Et-f-shorthand-given,
+    xmp_structs-impl-Et-f-restore_structs-given,
+    xmp_structs-impl-Et-f-root_of-given,
+    xmp_structs-impl-Et-f-place-given,
+    xmp_structs-impl-Et-f-fill_gaps-given,
+    xmp_structs-impl-Et-f-flatten-given,
+    xmp_structs-impl-Et-f-convert_field-given,
+    xmp_tags-impl-Draft-has-given,
+    xmp_tags-impl-Draft-remove-given,
+    xmp_tags-impl-Et-f-tag_id-given,
+    xmp_tags-impl-Et-f-place_of-given,
+    xmp_tags-impl-Et-f-short_space-given,
+    xmp_tags-impl-Et-f-long_space-given,
+    xmp_tags-impl-Et-f-definition-given,
+    xmp_tags-impl-Et-f-own_groups-given,
+    xmp_tags-impl-Et-f-field_draft-given,
+    xmp_tags-impl-Et-f-name_step-given,
+    xmp_tags-impl-Et-f-found_xmp-given,
+    xmp_tags-impl-Et-f-xmp_value-given,
+    xmp_tags-impl-Et-f-set_binary-given,
+    xmp_text-blanks-given,
+    xmp_text-digits-given,
+    xmp_text-name_length-given,
+    xmp_text-next_tag-given,
+    xmp_text-close_of-given,
+    xmp_text-strip_comments-given,
+    xmp_text-next_attribute-given,
+    xmp_text-quoted_after-given,
+    xmp_text-entity-given,
+    xmp_text-unescape-given,
+    xmp_text-unescape_all-given,
+    xmp_text-looks_like-given,
+    xmp_text-xmp_date-given,
+    xmp_text-standard_language-given,
+    xmp_text-has_lower-given,
+    xmp_text-camel-given,
+    xmp_text-tag_name-given,
+    xmp_text-is_prefix-given,
+    xmp_text-version_of-given,
+    xmp_text-describes-given
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.engine.contracts use Et-Value, Dir-Value, binary-Block-Value, binary-Entry-Value, compose-Known-Value, exif-Ifd-Value, exif-Progress-Value, exif-Entry-Value, exif-Holder-Value, flashpix-Stream-Value, flashpix-Reader-Value, flashpix-Kind-Value, Frame-Value, heif-Contents-Value, heif-Container-Value, items-Item-Value, jpeg-Segment-Value, jpeg-Walk-Value, jpeg-Here-Value, json_read-Source-Value, mini-Header-Value, nikon-Scramble-Value, photoshop-Charset-Value, xmp-Parser-Value, plist-Reader-Value, png-Progress-Value, png-Packed-Value, psd-Spot-Value, psd-Seen-Value, raw-Entry-Value, samples-Samples-Value, segments-Chunks-Value, segments-Extended-Value, trailers-Kind-Value, xmp-Element-Value, xmp-Attribute-Value, xmp-PathStep-Value, xmp_tags-Draft-Value, xmp_tags-Place-Value, xmp_names-About-Value
+from Rattle.store.contracts use Text-Value, V-Value, code-Node-Value, tables-Conv-Value, Function-Value
+from Rattle.core.contracts use slice-RefSlice-Value, slice-MutSlice-Value
+from Rattle.cities.contracts use Cities-Value
+
+abbrev pub binary-impl-Et-f-process_binary-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+binary-impl-Et-f-process_binary-size _ _ _ depth = depth
+
+abbrev pub binary-impl-Et-f-binary_info-size : (MutValue Et-Value) → (RefValue binary-Block-Value) → ℕ → Text-Value → ℤ → ℕ → ℕ
+binary-impl-Et-f-binary_info-size _ _ _ _ _ depth = depth
+
+abbrev pub binary-impl-Et-f-measure-size : (MutValue Et-Value) → (RefValue binary-Block-Value) → (MutValue binary-Entry-Value) → ℕ → ℕ → ℕ
+binary-impl-Et-f-measure-size _ _ _ _ depth = depth
+
+abbrev pub binary-impl-Et-f-measure_own-size : (MutValue Et-Value) → (RefValue binary-Block-Value) → (MutValue binary-Entry-Value) → ℕ → ℕ → ℕ
+binary-impl-Et-f-measure_own-size _ _ _ _ depth = depth
+
+abbrev pub binary-impl-Et-f-measure_variable-size : (MutValue Et-Value) → (RefValue binary-Block-Value) → (MutValue binary-Entry-Value) → ℕ → ℕ → ℕ
+binary-impl-Et-f-measure_variable-size _ _ _ _ depth = depth
+
+abbrev pub binary-impl-Et-f-use_entry-size : (MutValue Et-Value) → (RefValue binary-Block-Value) → (RefValue binary-Entry-Value) → ℕ → Text-Value → ℕ → ℕ → ℕ
+binary-impl-Et-f-use_entry-size _ _ _ _ _ _ depth = depth
+
+abbrev pub binary-impl-Et-f-open_block-size : (MutValue Et-Value) → (RefValue binary-Block-Value) → (RefValue binary-Entry-Value) → ℕ → Text-Value → ℕ → V-Value → ℕ → ℕ
+binary-impl-Et-f-open_block-size _ _ _ _ _ _ _ depth = depth
+
+abbrev pub boxes-impl-Et-f-run_boxes-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+boxes-impl-Et-f-run_boxes-size _ _ _ _ depth = depth
+
+abbrev pub boxes-impl-Et-f-process_jp2-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → Bool → ℕ → ℕ
+boxes-impl-Et-f-process_jp2-size _ _ _ depth = depth
+
+abbrev pub boxes-impl-Et-f-process_jp2_box-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → ℕ → ℕ
+boxes-impl-Et-f-process_jp2_box-size _ _ _ depth = depth
+
+abbrev pub boxes-impl-Et-f-open_jp2_box-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → ℕ → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+boxes-impl-Et-f-open_jp2_box-size _ _ _ _ _ _ depth = depth
+
+abbrev pub boxes-impl-Et-f-process_jumb-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → ℕ → ℕ
+boxes-impl-Et-f-process_jumb-size _ _ _ depth = depth
+
+abbrev pub boxes-impl-Et-f-process_jumd-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+boxes-impl-Et-f-process_jumd-size _ _ _ depth = depth
+
+abbrev pub boxes-impl-Et-f-process_jxl_codestream-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+boxes-impl-Et-f-process_jxl_codestream-size _ _ _ depth = depth
+
+abbrev pub canon-impl-Et-f-process_serial_data-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+canon-impl-Et-f-process_serial_data-size _ _ _ depth = depth
+
+abbrev pub canon-impl-Et-f-serial_size-size : (MutValue Et-Value) → ℕ → ℕ → V-Value → ℕ → ℕ → ℕ → ℕ
+canon-impl-Et-f-serial_size-size _ _ _ _ _ _ depth = depth
+
+abbrev pub canon-impl-Et-f-process_canon_custom-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+canon-impl-Et-f-process_canon_custom-size _ _ _ depth = depth
+
+abbrev pub canon-impl-Et-f-custom_tag-size : (MutValue Et-Value) → ℕ → ℕ → V-Value → ℕ → ℕ → ℕ
+canon-impl-Et-f-custom_tag-size _ _ _ _ _ depth = depth
+
+abbrev pub canon-impl-Et-f-process_canon_custom2-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+canon-impl-Et-f-process_canon_custom2-size _ _ _ depth = depth
+
+abbrev pub canon-impl-Et-f-custom_group-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ → ℕ
+canon-impl-Et-f-custom_group-size _ _ _ _ depth = depth
+
+abbrev pub canon-impl-Et-f-process_canon_filters-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+canon-impl-Et-f-process_canon_filters-size _ _ _ depth = depth
+
+abbrev pub canon-impl-Et-f-filter_params-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ → (slice-RefSlice-Value ℕ) → (MutValue ℕ) → ℕ → ℕ
+canon-impl-Et-f-filter_params-size _ _ _ _ _ _ _ depth = depth
+
+abbrev pub canon-impl-Et-f-process_vignetting-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+canon-impl-Et-f-process_vignetting-size _ _ _ depth = depth
+
+abbrev pub canon-impl-Et-f-process_exif_info-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+canon-impl-Et-f-process_exif_info-size _ _ _ depth = depth
+
+abbrev pub cbor-impl-Et-f-process_cbor-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+cbor-impl-Et-f-process_cbor-size _ _ _ depth = depth
+
+abbrev pub cbor-impl-Et-f-cbor-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ → ℕ
+cbor-impl-Et-f-cbor-size _ _ _ _ depth = depth
+
+abbrev pub cbor-impl-Et-f-cbor_pieces-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ → ℕ
+cbor-impl-Et-f-cbor_pieces-size _ _ _ _ depth = depth
+
+abbrev pub cbor-impl-Et-f-cbor_list-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → (Option ℕ) → Bool → ℕ → ℕ → ℕ
+cbor-impl-Et-f-cbor_list-size _ _ _ _ _ _ depth = depth
+
+abbrev pub cbor-impl-Et-f-cbor_special-size : (MutValue Et-Value) → ℕ → V-Value → ℕ → ℕ
+cbor-impl-Et-f-cbor_special-size _ _ _ depth = depth
+
+abbrev pub cbor-impl-Et-f-sorted-size {ℓ0} : {A1 : Type ℓ0} → (RefValue Et-Value) → A1 → ℕ → ℕ
+cbor-impl-Et-f-sorted-size _ _ depth = depth
+
+abbrev pub cbor-impl-Et-f-found_fields-size : (MutValue Et-Value) → ℕ → V-Value → ℕ → ℕ
+cbor-impl-Et-f-found_fields-size _ _ _ depth = depth
+
+abbrev pub cbor-impl-Et-f-found_json-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → V-Value → Bool → ℕ → ℕ
+cbor-impl-Et-f-found_json-size _ _ _ _ _ depth = depth
+
+abbrev pub charset-impl-Et-f-decode-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+charset-impl-Et-f-decode-size _ _ _ _ _ depth = depth
+
+abbrev pub cleaning-impl-Et-f-kept-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+cleaning-impl-Et-f-kept-size _ _ _ depth = depth
+
+abbrev pub cleaning-impl-Et-f-kept_number-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+cleaning-impl-Et-f-kept_number-size _ _ _ depth = depth
+
+abbrev pub cleaning-impl-Et-f-kept_text-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+cleaning-impl-Et-f-kept_text-size _ _ _ depth = depth
+
+abbrev pub cleaning-impl-Et-f-kept_gamma-size : (MutValue Et-Value) → ℕ → ℕ
+cleaning-impl-Et-f-kept_gamma-size _ depth = depth
+
+abbrev pub cleaning-impl-Et-f-keep-size : (MutValue Et-Value) → ℕ → ℕ
+cleaning-impl-Et-f-keep-size _ depth = depth
+
+abbrev pub compose-impl-Et-f-build_composites-size : (MutValue Et-Value) → ℕ → ℕ
+compose-impl-Et-f-build_composites-size _ depth = depth
+
+abbrev pub compose-impl-Et-f-compose-size : (MutValue Et-Value) → Text-Value → ℕ → Bool → (MutValue (List compose-Known-Value)) → ℕ → ℕ
+compose-impl-Et-f-compose-size _ _ _ _ _ depth = depth
+
+abbrev pub containers-impl-Et-f-process_gif-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+containers-impl-Et-f-process_gif-size _ _ depth = depth
+
+abbrev pub containers-impl-Et-f-gif_application-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+containers-impl-Et-f-gif_application-size _ _ _ depth = depth
+
+abbrev pub containers-impl-Et-f-process_riff-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+containers-impl-Et-f-process_riff-size _ _ depth = depth
+
+abbrev pub containers-impl-Et-f-process_bmp-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+containers-impl-Et-f-process_bmp-size _ _ depth = depth
+
+abbrev pub containers-impl-Et-f-process_ico-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+containers-impl-Et-f-process_ico-size _ _ depth = depth
+
+abbrev pub exif-impl-Et-f-process_exif-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+exif-impl-Et-f-process_exif-size _ _ _ depth = depth
+
+abbrev pub exif-impl-Et-f-process_profile-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+exif-impl-Et-f-process_profile-size _ _ _ depth = depth
+
+abbrev pub exif-impl-Et-f-next_directories-size : (MutValue Et-Value) → (RefValue Dir-Value) → (RefValue exif-Ifd-Value) → Bool → ℕ → ℕ
+exif-impl-Et-f-next_directories-size _ _ _ _ depth = depth
+
+abbrev pub exif-impl-Et-f-entry_format-size : (MutValue Et-Value) → (RefValue exif-Ifd-Value) → ℤ → ℤ → (MutValue exif-Progress-Value) → ℕ → ℕ
+exif-impl-Et-f-entry_format-size _ _ _ _ _ depth = depth
+
+abbrev pub exif-impl-Et-f-read_entry-size : (MutValue Et-Value) → (RefValue Dir-Value) → (RefValue exif-Ifd-Value) → ℤ → (MutValue exif-Progress-Value) → (MutValue (List ℤ)) → ℕ → ℕ
+exif-impl-Et-f-read_entry-size _ _ _ _ _ _ depth = depth
+
+abbrev pub exif-impl-Et-f-point-size : (MutValue Et-Value) → (RefValue Dir-Value) → (RefValue exif-Ifd-Value) → (MutValue exif-Entry-Value) → ℤ → (Option ℕ) → (MutValue exif-Progress-Value) → ℕ → ℕ
+exif-impl-Et-f-point-size _ _ _ _ _ _ _ depth = depth
+
+abbrev pub exif-impl-Et-f-fetch-size : (MutValue Et-Value) → (RefValue Dir-Value) → (RefValue exif-Ifd-Value) → (MutValue exif-Entry-Value) → (MutValue exif-Holder-Value) → (MutValue (List ℕ)) → (MutValue exif-Progress-Value) → ℕ → ℕ
+exif-impl-Et-f-fetch-size _ _ _ _ _ _ _ depth = depth
+
+abbrev pub exif-impl-Et-f-fetch_without_file-size : (MutValue Et-Value) → (RefValue exif-Ifd-Value) → (MutValue exif-Entry-Value) → (MutValue exif-Holder-Value) → (MutValue (List ℕ)) → (MutValue exif-Progress-Value) → ℕ → ℕ
+exif-impl-Et-f-fetch_without_file-size _ _ _ _ _ _ depth = depth
+
+abbrev pub exif-impl-Et-f-read_in-size : (MutValue Et-Value) → (RefValue Dir-Value) → (RefValue exif-Ifd-Value) → (MutValue exif-Entry-Value) → exif-Holder-Value → ℕ → ℕ
+exif-impl-Et-f-read_in-size _ _ _ _ _ depth = depth
+
+abbrev pub exif-impl-Et-f-store_entry-size : (MutValue Et-Value) → (RefValue exif-Ifd-Value) → (RefValue exif-Entry-Value) → ℕ → V-Value → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+exif-impl-Et-f-store_entry-size _ _ _ _ _ _ depth = depth
+
+abbrev pub exif-impl-Et-f-open_subdirs-size : (MutValue Et-Value) → (RefValue Dir-Value) → (RefValue exif-Ifd-Value) → ℕ → (RefValue exif-Holder-Value) → ℕ → ℕ
+exif-impl-Et-f-open_subdirs-size _ _ _ _ _ depth = depth
+
+abbrev pub exif-impl-Et-f-open_subdir-size : (MutValue Et-Value) → (RefValue Dir-Value) → (RefValue exif-Ifd-Value) → ℕ → (RefValue exif-Holder-Value) → V-Value → V-Value → ℤ → (MutValue ℤ) → ℕ → ℕ
+exif-impl-Et-f-open_subdir-size _ _ _ _ _ _ _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-process_fpxr-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+flashpix-impl-Et-f-process_fpxr-size _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-fpxr_list-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+flashpix-impl-Et-f-fpxr_list-size _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-stream_info-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+flashpix-impl-Et-f-stream_info-size _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-fpxr_piece-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+flashpix-impl-Et-f-fpxr_piece-size _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-add_piece-size : (MutValue Et-Value) → (MutValue flashpix-Stream-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ → ℕ → ℕ
+flashpix-impl-Et-f-add_piece-size _ _ _ _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-read_stream-size : (MutValue Et-Value) → (RefValue flashpix-Stream-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+flashpix-impl-Et-f-read_stream-size _ _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-end_fpxr-size : (MutValue Et-Value) → ℕ → ℕ → ℕ
+flashpix-impl-Et-f-end_fpxr-size _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-process_properties-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+flashpix-impl-Et-f-process_properties-size _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-property_names-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+flashpix-impl-Et-f-property_names-size _ _ _ _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-property-size : (MutValue Et-Value) → (MutValue flashpix-Reader-Value) → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+flashpix-impl-Et-f-property-size _ _ _ _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-property_values-size : (MutValue Et-Value) → (MutValue flashpix-Reader-Value) → ℕ → Bool → ℕ → ℕ
+flashpix-impl-Et-f-property_values-size _ _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-plain_values-size : (MutValue Et-Value) → (MutValue flashpix-Reader-Value) → (slice-RefSlice-Value ℕ) → ℕ → (MutValue (List V-Value)) → ℕ → ℕ
+flashpix-impl-Et-f-plain_values-size _ _ _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-property_item-size : (MutValue Et-Value) → (MutValue flashpix-Reader-Value) → flashpix-Kind-Value → (slice-RefSlice-Value ℕ) → Bool → ℕ → ℕ
+flashpix-impl-Et-f-property_item-size _ _ _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-property_text-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → flashpix-Kind-Value → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+flashpix-impl-Et-f-property_text-size _ _ _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-file_time-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+flashpix-impl-Et-f-file_time-size _ _ depth = depth
+
+abbrev pub flashpix-impl-Et-f-unix_time-size {ℓ0} : {A1 : Type ℓ0} → (MutValue Et-Value) → A1 → ℕ → ℕ
+flashpix-impl-Et-f-unix_time-size _ _ depth = depth
+
+abbrev pub flir-impl-Et-f-process_flir-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+flir-impl-Et-f-process_flir-size _ _ _ depth = depth
+
+abbrev pub flir-impl-Et-f-process_flir_text-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+flir-impl-Et-f-process_flir_text-size _ _ _ depth = depth
+
+abbrev pub flir-impl-Et-f-process_flir_measurements-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+flir-impl-Et-f-process_flir_measurements-size _ _ _ depth = depth
+
+abbrev pub functions-impl-Et-f-substitute-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → ℕ → ℕ
+functions-impl-Et-f-substitute-size _ _ _ depth = depth
+
+abbrev pub functions-impl-Et-f-transliterate-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → ℕ → ℕ
+functions-impl-Et-f-transliterate-size _ _ _ depth = depth
+
+abbrev pub functions-impl-Et-f-invoke-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → Bool → (MutValue (List V-Value)) → ℕ → ℕ
+functions-impl-Et-f-invoke-size _ _ _ _ _ depth = depth
+
+abbrev pub functions-impl-Et-f-invoke_inner-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → Bool → (MutValue (List V-Value)) → ℕ → ℕ
+functions-impl-Et-f-invoke_inner-size _ _ _ _ _ depth = depth
+
+abbrev pub functions-impl-Et-f-run_native-size : (MutValue Et-Value) → ℕ → (List V-Value) → Bool → (MutValue (List V-Value)) → ℕ → ℕ
+functions-impl-Et-f-run_native-size _ _ _ _ _ depth = depth
+
+abbrev pub functions-impl-Et-f-substr_range-size : (MutValue Et-Value) → ℕ → code-Node-Value → Frame-Value → ℕ → ℕ
+functions-impl-Et-f-substr_range-size _ _ _ _ depth = depth
+
+abbrev pub functions-impl-Et-f-argument-size : (MutValue Et-Value) → code-Node-Value → ℕ → Frame-Value → ℕ → ℕ
+functions-impl-Et-f-argument-size _ _ _ _ depth = depth
+
+abbrev pub functions-impl-Et-f-arguments-size : (MutValue Et-Value) → code-Node-Value → ℕ → Frame-Value → ℕ → ℕ
+functions-impl-Et-f-arguments-size _ _ _ _ depth = depth
+
+abbrev pub functions-impl-Et-f-builtin_list-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → (MutValue (List V-Value)) → ℕ → ℕ
+functions-impl-Et-f-builtin_list-size _ _ _ _ depth = depth
+
+abbrev pub functions-impl-Et-f-split-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → (MutValue (List V-Value)) → ℕ → ℕ
+functions-impl-Et-f-split-size _ _ _ _ depth = depth
+
+abbrev pub functions-impl-Et-f-splice-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → (MutValue (List V-Value)) → ℕ → ℕ
+functions-impl-Et-f-splice-size _ _ _ _ depth = depth
+
+abbrev pub functions-impl-Et-f-builtin-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → ℕ → ℕ
+functions-impl-Et-f-builtin-size _ _ _ depth = depth
+
+abbrev pub google-impl-Et-f-process_hdrp-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+google-impl-Et-f-process_hdrp-size _ _ _ depth = depth
+
+abbrev pub google-impl-Et-f-protobuf-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → (slice-RefSlice-Value Text-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+google-impl-Et-f-protobuf-size _ _ _ _ _ depth = depth
+
+abbrev pub google-impl-Et-f-hdrp_text-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+google-impl-Et-f-hdrp_text-size _ _ depth = depth
+
+abbrev pub google-impl-Et-f-hdrp_tag-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → V-Value → ℕ → ℕ
+google-impl-Et-f-hdrp_tag-size _ _ _ depth = depth
+
+abbrev pub gopro-impl-Et-f-process_gopro-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+gopro-impl-Et-f-process_gopro-size _ _ _ depth = depth
+
+abbrev pub gopro-impl-Et-f-is_first_list-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → ℕ → ℕ
+gopro-impl-Et-f-is_first_list-size _ _ _ depth = depth
+
+abbrev pub gopro-impl-Et-f-numbered_values-size : (MutValue Et-Value) → ℕ → V-Value → ℕ → ℕ
+gopro-impl-Et-f-numbered_values-size _ _ _ depth = depth
+
+abbrev pub gopro-impl-Et-f-gopro_info-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+gopro-impl-Et-f-gopro_info-size _ _ _ _ _ depth = depth
+
+abbrev pub heif-impl-Et-f-process_mov_file-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+heif-impl-Et-f-process_mov_file-size _ _ depth = depth
+
+abbrev pub heif-impl-Et-f-process_mov-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → ℕ → ℕ
+heif-impl-Et-f-process_mov-size _ _ _ depth = depth
+
+abbrev pub heif-impl-Et-f-walk-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → ℕ → ℕ → ℕ
+heif-impl-Et-f-walk-size _ _ _ _ depth = depth
+
+abbrev pub heif-impl-Et-f-count_box-size : (MutValue Et-Value) → ℕ → ℕ
+heif-impl-Et-f-count_box-size _ depth = depth
+
+abbrev pub heif-impl-Et-f-note_place-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℤ → ℕ → ℕ
+heif-impl-Et-f-note_place-size _ _ _ _ _ depth = depth
+
+abbrev pub heif-impl-Et-f-read_box-size : (MutValue Et-Value) → heif-Contents-Value → ℕ → ℕ → (MutValue ℤ) → ℕ → ℕ
+heif-impl-Et-f-read_box-size _ _ _ _ _ depth = depth
+
+abbrev pub heif-impl-Et-f-open_box-size : (MutValue Et-Value) → heif-Contents-Value → ℕ → ℕ → (MutValue ℤ) → ℕ → ℕ
+heif-impl-Et-f-open_box-size _ _ _ _ _ depth = depth
+
+abbrev pub heif-impl-Et-f-read_container-size : (MutValue Et-Value) → heif-Container-Value → ℕ → ℕ
+heif-impl-Et-f-read_container-size _ _ depth = depth
+
+abbrev pub icc-impl-Et-f-process_icc-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+icc-impl-Et-f-process_icc-size _ _ _ depth = depth
+
+abbrev pub icc-impl-Et-f-icc_entry-size : (MutValue Et-Value) → (RefValue Dir-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+icc-impl-Et-f-icc_entry-size _ _ _ _ _ depth = depth
+
+abbrev pub icc-impl-Et-f-icc_languages-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+icc-impl-Et-f-icc_languages-size _ _ _ _ depth = depth
+
+abbrev pub icc-impl-Et-f-icc_corrupted-size : (MutValue Et-Value) → ℕ → ℕ → ℕ
+icc-impl-Et-f-icc_corrupted-size _ _ depth = depth
+
+abbrev pub icc-impl-Et-f-process_icc_metadata-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+icc-impl-Et-f-process_icc_metadata-size _ _ _ depth = depth
+
+abbrev pub items-impl-Et-f-parse_item_info-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+items-impl-Et-f-parse_item_info-size _ _ depth = depth
+
+abbrev pub items-impl-Et-f-parse_item_properties-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+items-impl-Et-f-parse_item_properties-size _ _ depth = depth
+
+abbrev pub items-impl-Et-f-read_item_properties-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (MutValue ℕ) → ℕ → ℕ
+items-impl-Et-f-read_item_properties-size _ _ _ depth = depth
+
+abbrev pub items-impl-Et-f-parse_content_describes-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+items-impl-Et-f-parse_content_describes-size _ _ depth = depth
+
+abbrev pub items-impl-Et-f-read_items-size : (MutValue Et-Value) → ℕ → ℕ
+items-impl-Et-f-read_items-size _ depth = depth
+
+abbrev pub items-impl-Et-f-read_item-size : (MutValue Et-Value) → (RefValue items-Item-Value) → (Option ℕ) → ℕ → ℕ
+items-impl-Et-f-read_item-size _ _ _ depth = depth
+
+abbrev pub items-impl-Et-f-exif_start-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+items-impl-Et-f-exif_start-size _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-open-size : (MutValue Et-Value) → Dir-Value → ℕ → ℕ → ℕ
+jpeg-impl-Et-f-open-size _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-open_whole-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → Text-Value → ℕ → ℕ → ℕ
+jpeg-impl-Et-f-open_whole-size _ _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-process_jpeg-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+jpeg-impl-Et-f-process_jpeg-size _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-process_loose_segments-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+jpeg-impl-Et-f-process_loose_segments-size _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-jpeg_segments-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → Bool → ℕ → ℕ
+jpeg-impl-Et-f-jpeg_segments-size _ _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-end_segments-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (RefValue jpeg-Segment-Value) → (MutValue jpeg-Walk-Value) → ℕ → ℕ
+jpeg-impl-Et-f-end_segments-size _ _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-segment_tiff-size : (MutValue Et-Value) → Dir-Value → (Option ℕ) → ℕ → ℕ
+jpeg-impl-Et-f-segment_tiff-size _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-read_segment-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-read_segment-size _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-codestream_comment-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+jpeg-impl-Et-f-codestream_comment-size _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-frame_header-size : (MutValue Et-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-frame_header-size _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app0-size : (MutValue Et-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app0-size _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app1-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app1-size _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app1_exif-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ → ℕ
+jpeg-impl-Et-f-app1_exif-size _ _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-vivo_filter-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+jpeg-impl-Et-f-vivo_filter-size _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app2-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app2-size _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-flashpix-size : (MutValue Et-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-flashpix-size _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-end_preview-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → ℕ → ℕ
+jpeg-impl-Et-f-end_preview-size _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-xiaomi_preview-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+jpeg-impl-Et-f-xiaomi_preview-size _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app3-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app3-size _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app4-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app4-size _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app5-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app5-size _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app6-size : (MutValue Et-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app6-size _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app7-size : (MutValue Et-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app7-size _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app8-size : (MutValue Et-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app8-size _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app10-size : (MutValue Et-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app10-size _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app11-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app11-size _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app12-size : (MutValue Et-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app12-size _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app13-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app13-size _ _ _ depth = depth
+
+abbrev pub jpeg-impl-Et-f-app15-size : (MutValue Et-Value) → (RefValue jpeg-Here-Value) → ℕ → ℕ
+jpeg-impl-Et-f-app15-size _ _ depth = depth
+
+abbrev pub json-impl-Et-f-write_json-size : (RefValue Et-Value) → V-Value → Bool → (MutValue (List ℕ)) → ℕ → ℕ
+json-impl-Et-f-write_json-size _ _ _ _ depth = depth
+
+abbrev pub json-impl-Et-f-is_same-size : (RefValue Et-Value) → V-Value → V-Value → ℕ → ℕ
+json-impl-Et-f-is_same-size _ _ _ depth = depth
+
+abbrev pub json-impl-Et-f-to_json-size : (MutValue Et-Value) → ℕ → ℕ
+json-impl-Et-f-to_json-size _ depth = depth
+
+abbrev pub json_read-impl-Et-f-process_json-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+json_read-impl-Et-f-process_json-size _ _ _ depth = depth
+
+abbrev pub json_read-impl-Et-f-json_value-size : (MutValue Et-Value) → (MutValue json_read-Source-Value) → ℕ → ℕ
+json_read-impl-Et-f-json_value-size _ _ depth = depth
+
+abbrev pub json_read-impl-Et-f-json_members-size : (MutValue Et-Value) → (MutValue json_read-Source-Value) → ℕ → ℕ
+json_read-impl-Et-f-json_members-size _ _ depth = depth
+
+abbrev pub json_read-impl-Et-f-json_items-size : (MutValue Et-Value) → (MutValue json_read-Source-Value) → ℕ → ℕ
+json_read-impl-Et-f-json_items-size _ _ depth = depth
+
+abbrev pub kodak-impl-Et-f-process_kodak_ifd-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+kodak-impl-Et-f-process_kodak_ifd-size _ _ _ depth = depth
+
+abbrev pub kodak-impl-Et-f-process_kodak_text-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+kodak-impl-Et-f-process_kodak_text-size _ _ _ depth = depth
+
+abbrev pub kodak-impl-Et-f-process_ricoh_text-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+kodak-impl-Et-f-process_ricoh_text-size _ _ _ depth = depth
+
+abbrev pub kodak-impl-Et-f-process_ricoh_rmeta-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+kodak-impl-Et-f-process_ricoh_rmeta-size _ _ _ depth = depth
+
+abbrev pub kodak-impl-Et-f-ricoh_extra-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+kodak-impl-Et-f-ricoh_extra-size _ _ _ depth = depth
+
+abbrev pub kodak-impl-Et-f-ricoh_field-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → (Option ℕ) → ℕ → ℕ
+kodak-impl-Et-f-ricoh_field-size _ _ _ _ _ depth = depth
+
+abbrev pub makernotes-impl-Et-f-fix_base-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℤ → ℕ → ℕ
+makernotes-impl-Et-f-fix_base-size _ _ _ depth = depth
+
+abbrev pub makernotes-impl-Et-f-locate_ifd-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ
+makernotes-impl-Et-f-locate_ifd-size _ _ depth = depth
+
+abbrev pub makernotes-impl-Et-f-own_start-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+makernotes-impl-Et-f-own_start-size _ _ _ depth = depth
+
+abbrev pub makernotes-impl-Et-f-process_unknown-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+makernotes-impl-Et-f-process_unknown-size _ _ _ depth = depth
+
+abbrev pub makernotes-impl-Et-f-process_unknown_or_preview-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+makernotes-impl-Et-f-process_unknown_or_preview-size _ _ _ depth = depth
+
+abbrev pub makernotes-impl-Et-f-process_patched-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℤ → ℤ → ℕ → ℕ
+makernotes-impl-Et-f-process_patched-size _ _ _ _ _ depth = depth
+
+abbrev pub makernotes-impl-Et-f-process_kodak_patch-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+makernotes-impl-Et-f-process_kodak_patch-size _ _ _ depth = depth
+
+abbrev pub makernotes-impl-Et-f-process_ge2-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+makernotes-impl-Et-f-process_ge2-size _ _ _ depth = depth
+
+abbrev pub makernotes-impl-Et-f-fix_leica_base-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+makernotes-impl-Et-f-fix_leica_base-size _ _ _ depth = depth
+
+abbrev pub makernotes-impl-Et-f-leica_trailer-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ → ℕ
+makernotes-impl-Et-f-leica_trailer-size _ _ _ _ depth = depth
+
+abbrev pub makernotes-impl-Et-f-leica_notes-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℤ → ℤ → Bool → ℕ → ℕ
+makernotes-impl-Et-f-leica_notes-size _ _ _ _ _ depth = depth
+
+abbrev pub makers-impl-Et-f-run_makers-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+makers-impl-Et-f-run_makers-size _ _ _ _ depth = depth
+
+abbrev pub makers-impl-Et-f-process_fuji_faces-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+makers-impl-Et-f-process_fuji_faces-size _ _ _ depth = depth
+
+abbrev pub makers-impl-Et-f-process_distortion_info-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+makers-impl-Et-f-process_distortion_info-size _ _ _ depth = depth
+
+abbrev pub makers-impl-Et-f-process_dji_info-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+makers-impl-Et-f-process_dji_info-size _ _ _ depth = depth
+
+abbrev pub makers-impl-Et-f-process_hp-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+makers-impl-Et-f-process_hp-size _ _ _ depth = depth
+
+abbrev pub makers-impl-Et-f-process_leaf-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+makers-impl-Et-f-process_leaf-size _ _ _ depth = depth
+
+abbrev pub makers-impl-Et-f-read_packet-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+makers-impl-Et-f-read_packet-size _ _ _ _ depth = depth
+
+abbrev pub mini-impl-Et-f-process_mini-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+mini-impl-Et-f-process_mini-size _ _ _ depth = depth
+
+abbrev pub mini-impl-Et-f-mini_tag-size : (MutValue Et-Value) → (MutValue mini-Header-Value) → ℕ → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+mini-impl-Et-f-mini_tag-size _ _ _ _ _ depth = depth
+
+abbrev pub mini-impl-Et-f-mini_header-size : (MutValue Et-Value) → (MutValue mini-Header-Value) → ℕ → ℕ → ℕ
+mini-impl-Et-f-mini_header-size _ _ _ depth = depth
+
+abbrev pub mini-impl-Et-f-mini_size-size : (MutValue Et-Value) → (MutValue mini-Header-Value) → ℕ → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+mini-impl-Et-f-mini_size-size _ _ _ _ _ _ depth = depth
+
+abbrev pub mini-impl-Et-f-mini_gain_map-size : (MutValue Et-Value) → (MutValue mini-Header-Value) → ℕ → ℕ → ℕ → ℕ
+mini-impl-Et-f-mini_gain_map-size _ _ _ _ depth = depth
+
+abbrev pub mini-impl-Et-f-mini_part-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ → Bool → ℕ → ℕ
+mini-impl-Et-f-mini_part-size _ _ _ _ _ _ _ depth = depth
+
+abbrev pub nikon-impl-Et-f-process_nikon-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+nikon-impl-Et-f-process_nikon-size _ _ _ depth = depth
+
+abbrev pub nikon-impl-Et-f-process_nikon_encrypted-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+nikon-impl-Et-f-process_nikon_encrypted-size _ _ _ depth = depth
+
+abbrev pub nikon-impl-Et-f-unscramble_parts-size : (MutValue Et-Value) → (slice-MutSlice-Value ℕ) → nikon-Scramble-Value → ℕ → ℤ → ℕ → ℕ
+nikon-impl-Et-f-unscramble_parts-size _ _ _ _ _ depth = depth
+
+abbrev pub nikon-impl-Et-f-process_nikon_records-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+nikon-impl-Et-f-process_nikon_records-size _ _ _ depth = depth
+
+abbrev pub nikon-impl-Et-f-process_nikon_settings-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+nikon-impl-Et-f-process_nikon_settings-size _ _ _ depth = depth
+
+abbrev pub nikon-impl-Et-f-process_nikon_capture_offsets-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+nikon-impl-Et-f-process_nikon_capture_offsets-size _ _ _ depth = depth
+
+abbrev pub nikon-impl-Et-f-process_nikon_capture-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+nikon-impl-Et-f-process_nikon_capture-size _ _ _ depth = depth
+
+abbrev pub nikon-impl-Et-f-read_edit-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ → ℕ → ℕ
+nikon-impl-Et-f-read_edit-size _ _ _ _ _ _ depth = depth
+
+abbrev pub nikon-impl-Et-f-process_nikon_edit_versions-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+nikon-impl-Et-f-process_nikon_edit_versions-size _ _ _ depth = depth
+
+abbrev pub photoshop-impl-Et-f-process_photoshop-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+photoshop-impl-Et-f-process_photoshop-size _ _ _ depth = depth
+
+abbrev pub photoshop-impl-Et-f-begin_iptc-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+photoshop-impl-Et-f-begin_iptc-size _ _ depth = depth
+
+abbrev pub photoshop-impl-Et-f-process_iptc-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+photoshop-impl-Et-f-process_iptc-size _ _ _ depth = depth
+
+abbrev pub photoshop-impl-Et-f-read_iptc-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+photoshop-impl-Et-f-read_iptc-size _ _ _ depth = depth
+
+abbrev pub photoshop-impl-Et-f-read_iptc_value-size : (MutValue Et-Value) → ℕ → ℕ → ℕ → (slice-RefSlice-Value ℕ) → (MutValue photoshop-Charset-Value) → ℕ → ℕ
+photoshop-impl-Et-f-read_iptc_value-size _ _ _ _ _ _ depth = depth
+
+abbrev pub photoshop-impl-Et-f-found_text_tag-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+photoshop-impl-Et-f-found_text_tag-size _ _ _ depth = depth
+
+abbrev pub photoshop-impl-Et-f-process_channel_options-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+photoshop-impl-Et-f-process_channel_options-size _ _ _ depth = depth
+
+abbrev pub places-impl-Et-f-geolocate-size : (MutValue Et-Value) → ℕ → ℕ
+places-impl-Et-f-geolocate-size _ depth = depth
+
+abbrev pub places-impl-Et-f-find_position-size {ℓ0 ℓ1} : {A2 : Type ℓ0} → {A3 : Type ℓ1} → (MutValue Et-Value) → (RefValue Cities-Value) → A2 → A3 → ℕ → ℕ
+places-impl-Et-f-find_position-size _ _ _ _ depth = depth
+
+abbrev pub places-impl-Et-f-locate-size : (MutValue Et-Value) → (RefValue Cities-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+places-impl-Et-f-locate-size _ _ _ depth = depth
+
+abbrev pub places-impl-Et-f-found_city-size : (MutValue Et-Value) → (RefValue Cities-Value) → ℕ → ℕ → ℕ
+places-impl-Et-f-found_city-size _ _ _ depth = depth
+
+abbrev pub plist-impl-Et-f-process_plist-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → ℕ → ℕ
+plist-impl-Et-f-process_plist-size _ _ _ depth = depth
+
+abbrev pub plist-impl-Et-f-found_in_list-size : (MutValue Et-Value) → (MutValue xmp-Parser-Value) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+plist-impl-Et-f-found_in_list-size _ _ _ _ depth = depth
+
+abbrev pub plist-impl-Et-f-found_plist-size : (MutValue Et-Value) → ℕ → (Option ℕ) → (slice-RefSlice-Value ℕ) → V-Value → Bool → ℕ → ℕ
+plist-impl-Et-f-found_plist-size _ _ _ _ _ _ depth = depth
+
+abbrev pub plist-impl-Et-f-binary_plist-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (Option ℕ) → ℕ → ℕ
+plist-impl-Et-f-binary_plist-size _ _ _ depth = depth
+
+abbrev pub plist-impl-Et-f-object-size : (MutValue Et-Value) → (MutValue plist-Reader-Value) → ℕ → (Option ℕ) → (Option (slice-RefSlice-Value ℕ)) → ℕ → ℕ → ℕ
+plist-impl-Et-f-object-size _ _ _ _ _ _ depth = depth
+
+abbrev pub plist-impl-Et-f-dict-size : (MutValue Et-Value) → (MutValue plist-Reader-Value) → ℕ → ℕ → (Option ℕ) → (Option (slice-RefSlice-Value ℕ)) → ℕ → ℕ → ℕ
+plist-impl-Et-f-dict-size _ _ _ _ _ _ _ depth = depth
+
+abbrev pub plist-impl-Et-f-has_room-size : (MutValue Et-Value) → (MutValue plist-Reader-Value) → ℕ → ℕ → ℕ
+plist-impl-Et-f-has_room-size _ _ _ depth = depth
+
+abbrev pub plist-impl-Et-f-number_object-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ → ℕ → ℕ
+plist-impl-Et-f-number_object-size _ _ _ _ _ depth = depth
+
+abbrev pub png-impl-Et-f-process_png-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+png-impl-Et-f-process_png-size _ _ depth = depth
+
+abbrev pub png-impl-Et-f-png_chunk-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (MutValue png-Progress-Value) → ℕ → ℕ
+png-impl-Et-f-png_chunk-size _ _ _ depth = depth
+
+abbrev pub png-impl-Et-f-png_info-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+png-impl-Et-f-png_info-size _ _ _ _ depth = depth
+
+abbrev pub png-impl-Et-f-found_png-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → png-Packed-Value → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+png-impl-Et-f-found_png-size _ _ _ _ _ _ _ depth = depth
+
+abbrev pub png-impl-Et-f-run_png-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+png-impl-Et-f-run_png-size _ _ _ _ depth = depth
+
+abbrev pub png-impl-Et-f-png_plain_text-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+png-impl-Et-f-png_plain_text-size _ _ _ depth = depth
+
+abbrev pub png-impl-Et-f-png_international_text-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+png-impl-Et-f-png_international_text-size _ _ _ depth = depth
+
+abbrev pub png-impl-Et-f-png_compressed-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+png-impl-Et-f-png_compressed-size _ _ _ depth = depth
+
+abbrev pub png-impl-Et-f-png_exif-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ
+png-impl-Et-f-png_exif-size _ _ depth = depth
+
+abbrev pub png-impl-Et-f-png_profile-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+png-impl-Et-f-png_profile-size _ _ _ depth = depth
+
+abbrev pub psd-impl-Et-f-process_psd-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+psd-impl-Et-f-process_psd-size _ _ depth = depth
+
+abbrev pub psd-impl-Et-f-psd_layers-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → Bool → ℕ → ℕ
+psd-impl-Et-f-psd_layers-size _ _ _ _ depth = depth
+
+abbrev pub psd-impl-Et-f-psd_block-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ → Bool → ℕ → ℕ
+psd-impl-Et-f-psd_block-size _ _ _ _ _ _ depth = depth
+
+abbrev pub psd-impl-Et-f-layer_part-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+psd-impl-Et-f-layer_part-size _ _ _ _ depth = depth
+
+abbrev pub psd-impl-Et-f-no_layer_value-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+psd-impl-Et-f-no_layer_value-size _ _ _ depth = depth
+
+abbrev pub psd-impl-Et-f-process_layers-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → Bool → ℕ → ℕ → ℕ
+psd-impl-Et-f-process_layers-size _ _ _ _ _ depth = depth
+
+abbrev pub psd-impl-Et-f-read_layer-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → (MutValue psd-Spot-Value) → ℕ → Bool → ℕ → (MutValue (List psd-Seen-Value)) → ℕ → ℕ
+psd-impl-Et-f-read_layer-size _ _ _ _ _ _ _ _ depth = depth
+
+abbrev pub psd-impl-Et-f-fill_up-size : (MutValue Et-Value) → ℕ → ℕ → ℕ → (MutValue (List psd-Seen-Value)) → ℕ → ℕ
+psd-impl-Et-f-fill_up-size _ _ _ _ _ depth = depth
+
+abbrev pub psd-impl-Et-f-process_notes-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+psd-impl-Et-f-process_notes-size _ _ _ depth = depth
+
+abbrev pub psd-impl-Et-f-read_note-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+psd-impl-Et-f-read_note-size _ _ _ depth = depth
+
+abbrev pub psd-impl-Et-f-process_document_data-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+psd-impl-Et-f-process_document_data-size _ _ _ depth = depth
+
+abbrev pub raw-impl-Et-f-run_raw-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw-impl-Et-f-run_raw-size _ _ _ _ depth = depth
+
+abbrev pub raw-impl-Et-f-run_maker-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw-impl-Et-f-run_maker-size _ _ _ _ depth = depth
+
+abbrev pub raw-impl-Et-f-plain_info-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+raw-impl-Et-f-plain_info-size _ _ _ depth = depth
+
+abbrev pub raw-impl-Et-f-open_as-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ → ℕ
+raw-impl-Et-f-open_as-size _ _ _ _ depth = depth
+
+abbrev pub raw-impl-Et-f-process_crw-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+raw-impl-Et-f-process_crw-size _ _ depth = depth
+
+abbrev pub raw-impl-Et-f-process_canon_raw-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw-impl-Et-f-process_canon_raw-size _ _ _ depth = depth
+
+abbrev pub raw-impl-Et-f-crw_entry-size : (MutValue Et-Value) → (RefValue Dir-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℤ → ℕ → ℕ → ℕ
+raw-impl-Et-f-crw_entry-size _ _ _ _ _ _ _ depth = depth
+
+abbrev pub raw-impl-Et-f-crw_value-size : (MutValue Et-Value) → ℕ → ℕ → (RefValue raw-Entry-Value) → ℕ → ℕ
+raw-impl-Et-f-crw_value-size _ _ _ _ depth = depth
+
+abbrev pub raw-impl-Et-f-process_mrw-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+raw-impl-Et-f-process_mrw-size _ _ depth = depth
+
+abbrev pub raw-impl-Et-f-process_kyocera_raw-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+raw-impl-Et-f-process_kyocera_raw-size _ _ depth = depth
+
+abbrev pub raw-impl-Et-f-process_jpg_from_raw-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ
+raw-impl-Et-f-process_jpg_from_raw-size _ _ depth = depth
+
+abbrev pub raw_dng-impl-Et-f-process_adobe_data-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw_dng-impl-Et-f-process_adobe_data-size _ _ _ depth = depth
+
+abbrev pub raw_dng-impl-Et-f-adobe_block-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ → ℕ
+raw_dng-impl-Et-f-adobe_block-size _ _ _ _ _ _ depth = depth
+
+abbrev pub raw_dng-impl-Et-f-process_adobe_makn-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw_dng-impl-Et-f-process_adobe_makn-size _ _ _ depth = depth
+
+abbrev pub raw_dng-impl-Et-f-process_adobe_crw-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw_dng-impl-Et-f-process_adobe_crw-size _ _ _ depth = depth
+
+abbrev pub raw_dng-impl-Et-f-process_adobe_mrw-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ
+raw_dng-impl-Et-f-process_adobe_mrw-size _ _ depth = depth
+
+abbrev pub raw_dng-impl-Et-f-process_adobe_raf-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw_dng-impl-Et-f-process_adobe_raf-size _ _ _ depth = depth
+
+abbrev pub raw_dng-impl-Et-f-process_adobe_sr2-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw_dng-impl-Et-f-process_adobe_sr2-size _ _ _ depth = depth
+
+abbrev pub raw_dng-impl-Et-f-process_adobe_ifd-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw_dng-impl-Et-f-process_adobe_ifd-size _ _ _ depth = depth
+
+abbrev pub raw_dng-impl-Et-f-process_original_raw-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw_dng-impl-Et-f-process_original_raw-size _ _ _ depth = depth
+
+abbrev pub raw_fuji-impl-Et-f-process_raf-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+raw_fuji-impl-Et-f-process_raf-size _ _ depth = depth
+
+abbrev pub raw_fuji-impl-Et-f-open_mraw-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℤ → ℕ → ℕ → ℕ
+raw_fuji-impl-Et-f-open_mraw-size _ _ _ _ depth = depth
+
+abbrev pub raw_fuji-impl-Et-f-process_mraw-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw_fuji-impl-Et-f-process_mraw-size _ _ _ depth = depth
+
+abbrev pub raw_fuji-impl-Et-f-mraw_image-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+raw_fuji-impl-Et-f-mraw_image-size _ _ _ _ _ _ depth = depth
+
+abbrev pub raw_fuji-impl-Et-f-process_fuji_dir-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw_fuji-impl-Et-f-process_fuji_dir-size _ _ _ depth = depth
+
+abbrev pub raw_ifd-impl-Et-f-process_phase_one-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw_ifd-impl-Et-f-process_phase_one-size _ _ _ depth = depth
+
+abbrev pub raw_ifd-impl-Et-f-phase_one_entry-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+raw_ifd-impl-Et-f-phase_one_entry-size _ _ _ _ _ _ _ _ depth = depth
+
+abbrev pub raw_ifd-impl-Et-f-process_big_tiff-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+raw_ifd-impl-Et-f-process_big_tiff-size _ _ depth = depth
+
+abbrev pub raw_ifd-impl-Et-f-process_big_ifd-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw_ifd-impl-Et-f-process_big_ifd-size _ _ _ depth = depth
+
+abbrev pub raw_ifd-impl-Et-f-big_entry-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → Text-Value → ℕ → ℕ → ℕ
+raw_ifd-impl-Et-f-big_entry-size _ _ _ _ _ _ depth = depth
+
+abbrev pub raw_ifd-impl-Et-f-big_subdirs-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → V-Value → Text-Value → ℕ → ℕ → ℕ
+raw_ifd-impl-Et-f-big_subdirs-size _ _ _ _ _ _ depth = depth
+
+abbrev pub raw_sigma-impl-Et-f-process_x3f-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+raw_sigma-impl-Et-f-process_x3f-size _ _ depth = depth
+
+abbrev pub raw_sigma-impl-Et-f-process_x3f_header-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw_sigma-impl-Et-f-process_x3f_header-size _ _ _ depth = depth
+
+abbrev pub raw_sigma-impl-Et-f-x3f_directory-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+raw_sigma-impl-Et-f-x3f_directory-size _ _ _ depth = depth
+
+abbrev pub raw_sigma-impl-Et-f-x3f_section-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+raw_sigma-impl-Et-f-x3f_section-size _ _ _ depth = depth
+
+abbrev pub raw_sigma-impl-Et-f-process_x3f_properties-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+raw_sigma-impl-Et-f-process_x3f_properties-size _ _ _ depth = depth
+
+abbrev pub read-impl-Et-f-set_file_type-size : (MutValue Et-Value) → (Option (slice-RefSlice-Value ℕ)) → (Option (slice-RefSlice-Value ℕ)) → ℕ → ℕ
+read-impl-Et-f-set_file_type-size _ _ _ depth = depth
+
+abbrev pub read-impl-Et-f-read-size : (MutValue Et-Value) → ℕ → ℕ
+read-impl-Et-f-read-size _ depth = depth
+
+abbrev pub read-impl-Et-f-identify-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+read-impl-Et-f-identify-size _ _ _ depth = depth
+
+abbrev pub read-impl-Et-f-look_behind-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+read-impl-Et-f-look_behind-size _ _ _ depth = depth
+
+abbrev pub read-impl-Et-f-read_kind-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+read-impl-Et-f-read_kind-size _ _ _ _ depth = depth
+
+abbrev pub read-impl-Et-f-run-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+read-impl-Et-f-run-size _ _ _ _ depth = depth
+
+abbrev pub read-impl-Et-f-run_other-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+read-impl-Et-f-run_other-size _ _ _ _ depth = depth
+
+abbrev pub read-impl-Et-f-run_jpeg-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+read-impl-Et-f-run_jpeg-size _ _ _ _ depth = depth
+
+abbrev pub samples-impl-Et-f-process_samples-size : (MutValue Et-Value) → ℕ → ℕ
+samples-impl-Et-f-process_samples-size _ depth = depth
+
+abbrev pub samples-impl-Et-f-read_samples-size : (MutValue Et-Value) → (RefValue samples-Samples-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+samples-impl-Et-f-read_samples-size _ _ _ depth = depth
+
+abbrev pub samples-impl-Et-f-process_sample_desc-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → ℕ → ℕ
+samples-impl-Et-f-process_sample_desc-size _ _ _ depth = depth
+
+abbrev pub samples-impl-Et-f-process_hybrid-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → ℕ → ℕ
+samples-impl-Et-f-process_hybrid-size _ _ _ depth = depth
+
+abbrev pub samples-impl-Et-f-process_ctmd-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → ℕ → ℕ
+samples-impl-Et-f-process_ctmd-size _ _ _ depth = depth
+
+abbrev pub samsung-impl-Et-f-process_samsung_ifd-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+samsung-impl-Et-f-process_samsung_ifd-size _ _ _ depth = depth
+
+abbrev pub samsung-impl-Et-f-process_samsung_meta-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+samsung-impl-Et-f-process_samsung_meta-size _ _ _ depth = depth
+
+abbrev pub samsung-impl-Et-f-samsung_trailer-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+samsung-impl-Et-f-samsung_trailer-size _ _ _ depth = depth
+
+abbrev pub samsung-impl-Et-f-samsung_block-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+samsung-impl-Et-f-samsung_block-size _ _ _ _ depth = depth
+
+abbrev pub segments-joined_chunks-size : (MutValue Et-Value) → (MutValue segments-Chunks-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+segments-joined_chunks-size _ _ _ _ _ _ depth = depth
+
+abbrev pub segments-impl-Et-f-add_extended_xmp-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+segments-impl-Et-f-add_extended_xmp-size _ _ _ depth = depth
+
+abbrev pub segments-impl-Et-f-finish_extended_xmp-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → ℕ → ℕ
+segments-impl-Et-f-finish_extended_xmp-size _ _ depth = depth
+
+abbrev pub segments-impl-Et-f-read_extended_xmp-size : (MutValue Et-Value) → (RefValue segments-Extended-Value) → ℕ → ℕ
+segments-impl-Et-f-read_extended_xmp-size _ _ depth = depth
+
+abbrev pub segments-impl-Et-f-add_jumbf-size : (MutValue Et-Value) → (MutValue jpeg-Walk-Value) → (slice-RefSlice-Value ℕ) → ℤ → ℕ → ℕ
+segments-impl-Et-f-add_jumbf-size _ _ _ _ depth = depth
+
+abbrev pub services-impl-Et-f-native-size : (MutValue Et-Value) → ℕ → (List V-Value) → Bool → (MutValue (List V-Value)) → ℕ → ℕ
+services-impl-Et-f-native-size _ _ _ _ _ depth = depth
+
+abbrev pub services-impl-Et-f-service-size : (MutValue Et-Value) → ℕ → V-Value → (slice-RefSlice-Value V-Value) → ℕ → ℕ
+services-impl-Et-f-service-size _ _ _ _ depth = depth
+
+abbrev pub services-impl-Et-f-extract_image-size : (MutValue Et-Value) → ℤ → ℤ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+services-impl-Et-f-extract_image-size _ _ _ _ depth = depth
+
+abbrev pub services-impl-Et-f-extract_binary-size : (MutValue Et-Value) → ℤ → ℤ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+services-impl-Et-f-extract_binary-size _ _ _ _ depth = depth
+
+abbrev pub services-impl-Et-f-found_binary-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+services-impl-Et-f-found_binary-size _ _ _ depth = depth
+
+abbrev pub services-impl-Et-f-extract_mp_images-size : (MutValue Et-Value) → ℕ → ℕ
+services-impl-Et-f-extract_mp_images-size _ depth = depth
+
+abbrev pub small-impl-Et-f-process_mp_images-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+small-impl-Et-f-process_mp_images-size _ _ _ depth = depth
+
+abbrev pub small-impl-Et-f-process_jpeg_hdr-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+small-impl-Et-f-process_jpeg_hdr-size _ _ _ depth = depth
+
+abbrev pub small-impl-Et-f-process_print_im-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+small-impl-Et-f-process_print_im-size _ _ _ depth = depth
+
+abbrev pub small-impl-Et-f-process_app12-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+small-impl-Et-f-process_app12-size _ _ _ depth = depth
+
+abbrev pub small-impl-Et-f-process_ducky-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+small-impl-Et-f-process_ducky-size _ _ _ depth = depth
+
+abbrev pub small-impl-Et-f-process_scalado-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+small-impl-Et-f-process_scalado-size _ _ _ depth = depth
+
+abbrev pub small-impl-Et-f-process_ocad-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+small-impl-Et-f-process_ocad-size _ _ _ depth = depth
+
+abbrev pub small-impl-Et-f-process_jvc_text-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+small-impl-Et-f-process_jvc_text-size _ _ _ depth = depth
+
+abbrev pub small-impl-Et-f-process_tdhd-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+small-impl-Et-f-process_tdhd-size _ _ _ depth = depth
+
+abbrev pub sony-impl-Et-f-process_enciphered-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+sony-impl-Et-f-process_enciphered-size _ _ _ depth = depth
+
+abbrev pub sony-impl-Et-f-process_more_info-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+sony-impl-Et-f-process_more_info-size _ _ _ depth = depth
+
+abbrev pub sony-impl-Et-f-process_sony_pic-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+sony-impl-Et-f-process_sony_pic-size _ _ _ depth = depth
+
+abbrev pub sony-impl-Et-f-process_srf-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+sony-impl-Et-f-process_srf-size _ _ _ depth = depth
+
+abbrev pub sony-impl-Et-f-next_srf-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℤ → ℤ → ℕ → ℕ
+sony-impl-Et-f-next_srf-size _ _ _ _ _ depth = depth
+
+abbrev pub sony-impl-Et-f-process_sr2-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+sony-impl-Et-f-process_sr2-size _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-spend-size : (MutValue Et-Value) → ℕ → ℕ → ℕ
+tags-impl-Et-f-spend-size _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-conv_value-size : (MutValue Et-Value) → tables-Conv-Value → ℕ → ℕ
+tags-impl-Et-f-conv_value-size _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-mentions-size : (RefValue Et-Value) → code-Node-Value → Bool → ℕ → ℕ
+tags-impl-Et-f-mentions-size _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-tag_info-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → (Option (slice-RefSlice-Value ℕ)) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+tags-impl-Et-f-tag_info-size _ _ _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-info_for-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+tags-impl-Et-f-info_for-size _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-warn-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+tags-impl-Et-f-warn-size _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-minor-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+tags-impl-Et-f-minor-size _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-warn_if-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → Bool → ℕ → ℕ
+tags-impl-Et-f-warn_if-size _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-warn_as-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+tags-impl-Et-f-warn_as-size _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-fail-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+tags-impl-Et-f-fail-size _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-found-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → V-Value → ℕ → ℕ
+tags-impl-Et-f-found-size _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-found_text-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+tags-impl-Et-f-found_text-size _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-conv_warning-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → Text-Value → (Option (slice-RefSlice-Value ℕ)) → ℕ → ℕ
+tags-impl-Et-f-conv_warning-size _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-raw_conv-size : (MutValue Et-Value) → ℕ → Text-Value → V-Value → ℕ → ℕ
+tags-impl-Et-f-raw_conv-size _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-convert_call-size : (MutValue Et-Value) → ℕ → V-Value → (Option V-Value) → ℕ → ℕ
+tags-impl-Et-f-convert_call-size _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-found_tag-size : (MutValue Et-Value) → ℕ → V-Value → ℕ → ℕ
+tags-impl-Et-f-found_tag-size _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-found_in-size : (MutValue Et-Value) → ℕ → V-Value → (Option Text-Value) → (Option Text-Value) → ℕ → ℕ
+tags-impl-Et-f-found_in-size _ _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-process-size : (MutValue Et-Value) → (MutValue Dir-Value) → ℕ → (Option Text-Value) → ℕ → ℕ
+tags-impl-Et-f-process-size _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-handle-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → V-Value → ℕ → ℕ
+tags-impl-Et-f-handle-size _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-handle_text-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+tags-impl-Et-f-handle_text-size _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-handle_as-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → V-Value → (slice-RefSlice-Value ℕ) → (Option ℕ) → ℕ → ℕ
+tags-impl-Et-f-handle_as-size _ _ _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-handle_data-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → Dir-Value → ℕ → ℕ
+tags-impl-Et-f-handle_data-size _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-handle_info-size : (MutValue Et-Value) → ℕ → Dir-Value → ℕ → ℕ → ℕ
+tags-impl-Et-f-handle_info-size _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-handle_dir-size : (MutValue Et-Value) → ℕ → V-Value → Dir-Value → ℕ → ℕ → ℕ
+tags-impl-Et-f-handle_dir-size _ _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-open_dir-size : (MutValue Et-Value) → ℕ → V-Value → Dir-Value → ℕ → ℕ → ℕ
+tags-impl-Et-f-open_dir-size _ _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-eval_field-size : (MutValue Et-Value) → ℕ → ℕ → Frame-Value → ℕ → ℕ
+tags-impl-Et-f-eval_field-size _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-both-size : (MutValue Et-Value) → ℕ → ℕ → ℕ
+tags-impl-Et-f-both-size _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-convert_both-size : (MutValue Et-Value) → ℕ → Text-Value → V-Value → ℕ → ℕ
+tags-impl-Et-f-convert_both-size _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-value_of-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+tags-impl-Et-f-value_of-size _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-plain_value-size : (MutValue Et-Value) → ℕ → ℕ → ℕ
+tags-impl-Et-f-plain_value-size _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-convert-size : (MutValue Et-Value) → ℕ → Text-Value → V-Value → Bool → ℕ → ℕ
+tags-impl-Et-f-convert-size _ _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-convert_parts-size : (MutValue Et-Value) → ℕ → Text-Value → V-Value → ℕ → ℕ → Bool → ℕ → ℕ
+tags-impl-Et-f-convert_parts-size _ _ _ _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-convert_one-size : (MutValue Et-Value) → ℕ → Text-Value → V-Value → tables-Conv-Value → Bool → ℕ → ℕ
+tags-impl-Et-f-convert_one-size _ _ _ _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-gather-size : (MutValue Et-Value) → ℕ → ℕ → ℕ → ℕ
+tags-impl-Et-f-gather-size _ _ _ depth = depth
+
+abbrev pub tags-impl-Et-f-from_dict-size : (MutValue Et-Value) → ℕ → Text-Value → V-Value → ℕ → Bool → ℕ → ℕ
+tags-impl-Et-f-from_dict-size _ _ _ _ _ _ depth = depth
+
+abbrev pub tiff-impl-Et-f-tiff_in-size : (MutValue Et-Value) → (RefValue Dir-Value) → (Option ℕ) → ℕ → ℕ
+tiff-impl-Et-f-tiff_in-size _ _ _ depth = depth
+
+abbrev pub tiff-impl-Et-f-tiff_at-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ → ℕ
+tiff-impl-Et-f-tiff_at-size _ _ _ _ depth = depth
+
+abbrev pub tiff-impl-Et-f-tiff_nested-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (RefValue Dir-Value) → (Option ℕ) → (slice-RefSlice-Value ℕ) → (Option (slice-RefSlice-Value ℕ)) → ℕ → ℕ
+tiff-impl-Et-f-tiff_nested-size _ _ _ _ _ _ depth = depth
+
+abbrev pub tiff-impl-Et-f-process_tiff_file-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+tiff-impl-Et-f-process_tiff_file-size _ _ _ _ depth = depth
+
+abbrev pub tiff-impl-Et-f-tiff_body-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (RefValue Dir-Value) → (Option ℕ) → (slice-RefSlice-Value ℕ) → (Option (slice-RefSlice-Value ℕ)) → ℕ → ℕ
+tiff-impl-Et-f-tiff_body-size _ _ _ _ _ _ depth = depth
+
+abbrev pub tiff-impl-Et-f-count_pages-size : (MutValue Et-Value) → ℕ → ℕ
+tiff-impl-Et-f-count_pages-size _ depth = depth
+
+abbrev pub tiff-impl-Et-f-raw_bytes-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+tiff-impl-Et-f-raw_bytes-size _ _ depth = depth
+
+abbrev pub tiff-impl-Et-f-process_geotiff-size : (MutValue Et-Value) → ℕ → ℕ
+tiff-impl-Et-f-process_geotiff-size _ depth = depth
+
+abbrev pub trailers-impl-Et-f-process_trailers-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (Option ℕ) → ℕ → ℕ
+trailers-impl-Et-f-process_trailers-size _ _ _ depth = depth
+
+abbrev pub trailers-impl-Et-f-read_trailer-size : (MutValue Et-Value) → trailers-Kind-Value → (slice-RefSlice-Value ℕ) → (Option ℕ) → ℕ → ℕ
+trailers-impl-Et-f-read_trailer-size _ _ _ _ depth = depth
+
+abbrev pub trailers-impl-Et-f-photo_mechanic_trailer-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+trailers-impl-Et-f-photo_mechanic_trailer-size _ _ depth = depth
+
+abbrev pub trailers-impl-Et-f-foto_station_trailer-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+trailers-impl-Et-f-foto_station_trailer-size _ _ depth = depth
+
+abbrev pub trailers-impl-Et-f-afcp_trailer-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+trailers-impl-Et-f-afcp_trailer-size _ _ depth = depth
+
+abbrev pub trailers-impl-Et-f-nikon_app_trailer-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+trailers-impl-Et-f-nikon_app_trailer-size _ _ depth = depth
+
+abbrev pub trailers-impl-Et-f-vivo_trailer-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+trailers-impl-Et-f-vivo_trailer-size _ _ depth = depth
+
+abbrev pub trailers-impl-Et-f-one_plus_trailer-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+trailers-impl-Et-f-one_plus_trailer-size _ _ _ depth = depth
+
+abbrev pub trailers-impl-Et-f-google_trailer-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+trailers-impl-Et-f-google_trailer-size _ _ depth = depth
+
+abbrev pub trailers-impl-Et-f-google_trouble-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+trailers-impl-Et-f-google_trouble-size _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-snippet-size : (MutValue Et-Value) → ℕ → Frame-Value → ℕ → ℕ
+vm-impl-Et-f-snippet-size _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-finish-size : (MutValue Et-Value) → ℕ → Frame-Value → Bool → (MutValue (List V-Value)) → ℕ → ℕ
+vm-impl-Et-f-finish-size _ _ _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-call_code-size : (MutValue Et-Value) → ℕ → (List V-Value) → Bool → (MutValue (List V-Value)) → ℕ → ℕ
+vm-impl-Et-f-call_code-size _ _ _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-call_list-size : (MutValue Et-Value) → Function-Value → ℕ → Bool → (MutValue (List V-Value)) → ℕ → ℕ
+vm-impl-Et-f-call_list-size _ _ _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-call-size : (MutValue Et-Value) → ℕ → (List V-Value) → ℕ → ℕ
+vm-impl-Et-f-call-size _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-body-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → Bool → (MutValue (List V-Value)) → ℕ → ℕ
+vm-impl-Et-f-body-size _ _ _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-value-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → Bool → (MutValue (List V-Value)) → ℕ → ℕ
+vm-impl-Et-f-value-size _ _ _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-repeat-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → ℕ → ℕ
+vm-impl-Et-f-repeat-size _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-foreach-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → ℕ → ℕ
+vm-impl-Et-f-foreach-size _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-array-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → ℕ → ℕ
+vm-impl-Et-f-array-size _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-hash-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → ℕ → ℕ
+vm-impl-Et-f-hash-size _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-cell-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → ℕ → ℕ
+vm-impl-Et-f-cell-size _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-matched_in-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → ℕ → ℕ
+vm-impl-Et-f-matched_in-size _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-store-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → V-Value → ℕ → ℕ
+vm-impl-Et-f-store-size _ _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-assign_list-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → (slice-RefSlice-Value V-Value) → (MutValue ℕ) → ℕ → ℕ
+vm-impl-Et-f-assign_list-size _ _ _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-ev-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → ℕ → ℕ
+vm-impl-Et-f-ev-size _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-reference-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → ℕ → ℕ
+vm-impl-Et-f-reference-size _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-evl-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → (MutValue (List V-Value)) → ℕ → ℕ
+vm-impl-Et-f-evl-size _ _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-declares-size : (RefValue Et-Value) → code-Node-Value → ℕ → ℕ
+vm-impl-Et-f-declares-size _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-sort-size : (MutValue Et-Value) → code-Node-Value → ℕ → Frame-Value → (slice-RefSlice-Value V-Value) → (MutValue (List V-Value)) → ℕ → ℕ
+vm-impl-Et-f-sort-size _ _ _ _ _ _ depth = depth
+
+abbrev pub vm-impl-Et-f-matches-size : (MutValue Et-Value) → code-Node-Value → Frame-Value → (Option (MutValue (List V-Value))) → ℕ → ℕ
+vm-impl-Et-f-matches-size _ _ _ _ depth = depth
+
+abbrev pub xmp-impl-Et-f-run_xmp-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (MutValue Dir-Value) → ℕ → ℕ → ℕ
+xmp-impl-Et-f-run_xmp-size _ _ _ _ depth = depth
+
+abbrev pub xmp-impl-Et-f-process_xmp_file-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+xmp-impl-Et-f-process_xmp_file-size _ _ depth = depth
+
+abbrev pub xmp-impl-Et-f-process_xml-size : (MutValue Et-Value) → (RefValue Dir-Value) → ℕ → Bool → ℕ → ℕ
+xmp-impl-Et-f-process_xml-size _ _ _ _ depth = depth
+
+abbrev pub xmp-impl-Et-f-work-size : (MutValue Et-Value) → ℕ → ℕ → ℕ
+xmp-impl-Et-f-work-size _ _ depth = depth
+
+abbrev pub xmp-impl-Et-f-work_on_name-size : (MutValue Et-Value) → ℕ → ℕ → ℕ
+xmp-impl-Et-f-work_on_name-size _ _ depth = depth
+
+abbrev pub xmp-impl-Et-f-elements-size : (MutValue Et-Value) → (MutValue xmp-Parser-Value) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+xmp-impl-Et-f-elements-size _ _ _ _ depth = depth
+
+abbrev pub xmp-impl-Et-f-element-size : (MutValue Et-Value) → (MutValue xmp-Parser-Value) → ℕ → xmp-Element-Value → ℤ → (MutValue ℕ) → ℕ → ℕ
+xmp-impl-Et-f-element-size _ _ _ _ _ _ depth = depth
+
+abbrev pub xmp-impl-Et-f-save_blank-size : (MutValue Et-Value) → (MutValue xmp-Parser-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+xmp-impl-Et-f-save_blank-size _ _ _ depth = depth
+
+abbrev pub xmp-impl-Et-f-found_nodes-size : (MutValue Et-Value) → (MutValue xmp-Parser-Value) → ℕ → ℕ → ℕ
+xmp-impl-Et-f-found_nodes-size _ _ _ depth = depth
+
+abbrev pub xmp-impl-Et-f-found_blank-size : (MutValue Et-Value) → (MutValue xmp-Parser-Value) → ℕ → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+xmp-impl-Et-f-found_blank-size _ _ _ _ _ depth = depth
+
+abbrev pub xmp_names-impl-Et-f-attributes-size : (MutValue Et-Value) → (MutValue xmp-Parser-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+xmp_names-impl-Et-f-attributes-size _ _ _ depth = depth
+
+abbrev pub xmp_names-impl-Et-f-declare-size : (MutValue Et-Value) → (MutValue xmp-Parser-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+xmp_names-impl-Et-f-declare-size _ _ _ _ depth = depth
+
+abbrev pub xmp_names-impl-Et-f-other_version-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+xmp_names-impl-Et-f-other_version-size _ _ depth = depth
+
+abbrev pub xmp_names-impl-Et-f-shorthand-size : (MutValue Et-Value) → (MutValue xmp-Parser-Value) → ℕ → (slice-RefSlice-Value ℕ) → Bool → (slice-RefSlice-Value xmp-Attribute-Value) → ℕ → ℕ
+xmp_names-impl-Et-f-shorthand-size _ _ _ _ _ _ depth = depth
+
+abbrev pub xmp_names-impl-Et-f-known_attribute-size : (MutValue Et-Value) → (slice-RefSlice-Value ℕ) → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+xmp_names-impl-Et-f-known_attribute-size _ _ _ depth = depth
+
+abbrev pub xmp_structs-impl-Et-f-restore_structs-size : (MutValue Et-Value) → ℕ → ℕ
+xmp_structs-impl-Et-f-restore_structs-size _ depth = depth
+
+abbrev pub xmp_structs-impl-Et-f-root_of-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value xmp-PathStep-Value) → ℕ → ℕ
+xmp_structs-impl-Et-f-root_of-size _ _ _ depth = depth
+
+abbrev pub xmp_structs-impl-Et-f-misplaced-size : (MutValue Et-Value) → ℕ → ℕ → ℕ → ℕ
+xmp_structs-impl-Et-f-misplaced-size _ _ _ depth = depth
+
+abbrev pub xmp_structs-impl-Et-f-fill_gaps-size : (MutValue Et-Value) → V-Value → ℕ → ℕ
+xmp_structs-impl-Et-f-fill_gaps-size _ _ depth = depth
+
+abbrev pub xmp_structs-impl-Et-f-flatten-size : (MutValue Et-Value) → ℕ → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+xmp_structs-impl-Et-f-flatten-size _ _ _ depth = depth
+
+abbrev pub xmp_structs-impl-Et-f-convert_struct-size : (MutValue Et-Value) → ℕ → V-Value → Bool → ℕ → ℕ
+xmp_structs-impl-Et-f-convert_struct-size _ _ _ _ depth = depth
+
+abbrev pub xmp_structs-impl-Et-f-convert_field-size : (MutValue Et-Value) → ℕ → V-Value → Bool → (slice-RefSlice-Value ℕ) → ℕ → ℕ
+xmp_structs-impl-Et-f-convert_field-size _ _ _ _ _ depth = depth
+
+abbrev pub xmp_tags-impl-Et-f-add_draft-size : (MutValue Et-Value) → ℕ → (RefValue xmp_tags-Draft-Value) → ℕ → ℕ
+xmp_tags-impl-Et-f-add_draft-size _ _ _ depth = depth
+
+abbrev pub xmp_tags-impl-Et-f-place_of-size : (MutValue Et-Value) → (RefValue xmp-Parser-Value) → ℕ → (List ℕ) → Text-Value → ℕ → ℕ
+xmp_tags-impl-Et-f-place_of-size _ _ _ _ _ depth = depth
+
+abbrev pub xmp_tags-impl-Et-f-definition-size : (MutValue Et-Value) → (RefValue xmp-Parser-Value) → (MutValue xmp_tags-Place-Value) → (MutValue (List xmp-PathStep-Value)) → xmp_names-About-Value → Bool → ℕ → ℕ
+xmp_tags-impl-Et-f-definition-size _ _ _ _ _ _ depth = depth
+
+abbrev pub xmp_tags-impl-Et-f-field_draft-size {ℓ0} : {A3 : Type ℓ0} → (MutValue Et-Value) → (MutValue xmp_tags-Place-Value) → (MutValue (List xmp-PathStep-Value)) → A3 → (slice-RefSlice-Value (List ℕ)) → (MutValue (List ℕ)) → ℕ → ℕ
+xmp_tags-impl-Et-f-field_draft-size _ _ _ _ _ _ depth = depth
+
+abbrev pub xmp_tags-impl-Et-f-found_xmp-size : (MutValue Et-Value) → (RefValue xmp-Parser-Value) → ℕ → (slice-RefSlice-Value ℕ) → (Option xmp_names-About-Value) → ℕ → ℕ
+xmp_tags-impl-Et-f-found_xmp-size _ _ _ _ _ depth = depth
+
+abbrev pub xmp_tags-impl-Et-f-open_xmp-size : (MutValue Et-Value) → ℕ → ℕ → ℕ → ℕ
+xmp_tags-impl-Et-f-open_xmp-size _ _ _ depth = depth
+
+abbrev pub impl-Et-f-new {𝓁} : impl-Et-f-new-given {𝓁, _}
+impl-Et-f-new = record {
+  loop-k = λ now. ⊤;
+}
+
+abbrev pub binary-impl-Et-f-process_binary {𝓁} : binary-impl-Et-f-process_binary-given {𝓁, _}
+binary-impl-Et-f-process_binary = record {
+  loop-index = λ now. ⊤;
+}
+
+abbrev pub binary-zero_unit {𝓁} : binary-zero_unit-given {𝓁, _}
+binary-zero_unit = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub boxes-impl-Et-f-process_jp2_box {𝓁} : boxes-impl-Et-f-process_jp2_box-given {𝓁, _}
+boxes-impl-Et-f-process_jp2_box = record {
+  boxes = λ now. ⊤;
+  boxes-measure = λ now. length now.d - now.pos;
+}
+
+abbrev pub boxes-impl-Et-f-labelled {𝓁} : boxes-impl-Et-f-labelled-given {𝓁, _}
+boxes-impl-Et-f-labelled = record {
+  names = λ now. ⊤;
+  names-measure = λ now. now.turns;
+}
+
+abbrev pub boxes-impl-Bits-a-next {𝓁} : boxes-impl-Bits-a-next-given {𝓁, _}
+boxes-impl-Bits-a-next = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub boxes-label_name {𝓁} : boxes-label_name-given {𝓁, _}
+boxes-label_name = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub canon-impl-Et-f-process_serial_data {𝓁} : canon-impl-Et-f-process_serial_data-given {𝓁, _}
+canon-impl-Et-f-process_serial_data = record {
+  loop-index = λ now. ⊤;
+}
+
+abbrev pub canon-impl-Et-f-process_canon_custom {𝓁} : canon-impl-Et-f-process_canon_custom-given {𝓁, _}
+canon-impl-Et-f-process_canon_custom = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub canon-impl-Et-f-custom_tag {𝓁} : canon-impl-Et-f-custom_tag-given {𝓁, _}
+canon-impl-Et-f-custom_tag = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub canon-impl-Et-f-process_canon_custom2 {𝓁} : canon-impl-Et-f-process_canon_custom2-given {𝓁, _}
+canon-impl-Et-f-process_canon_custom2 = record {
+  groups = λ now. ⊤;
+  groups-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub canon-impl-Et-f-custom_group {𝓁} : canon-impl-Et-f-custom_group-given {𝓁, _}
+canon-impl-Et-f-custom_group = record {
+  tags = λ now. ⊤;
+  tags-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub canon-impl-Et-f-process_canon_filters {𝓁} : canon-impl-Et-f-process_canon_filters-given {𝓁, _}
+canon-impl-Et-f-process_canon_filters = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub canon-impl-Et-f-filter_params {𝓁} : canon-impl-Et-f-filter_params-given {𝓁, _}
+canon-impl-Et-f-filter_params = record {
+  loop-j = λ now. ⊤;
+}
+
+abbrev pub canon-impl-Et-f-find_curves {𝓁} : canon-impl-Et-f-find_curves-given {𝓁, _}
+canon-impl-Et-f-find_curves = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub canon-impl-Et-f-skip_zeros {𝓁} : canon-impl-Et-f-skip_zeros-given {𝓁, _}
+canon-impl-Et-f-skip_zeros = record {
+  units = λ now. ⊤;
+  units-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub canon-impl-Et-f-process_vignetting {𝓁} : canon-impl-Et-f-process_vignetting-given {𝓁, _}
+canon-impl-Et-f-process_vignetting = record {
+  ids = λ now. ⊤;
+  curves = λ now. ⊤;
+  restored = λ now. ⊤;
+}
+
+abbrev pub canon-impl-Et-f-process_exif_info {𝓁} : canon-impl-Et-f-process_exif_info-given {𝓁, _}
+canon-impl-Et-f-process_exif_info = record {
+  blocks = λ now. ⊤;
+  blocks-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub cbor-impl-Et-f-process_cbor {𝓁} : cbor-impl-Et-f-process_cbor-given {𝓁, _}
+cbor-impl-Et-f-process_cbor = record {
+  values = λ now. ⊤;
+  values-measure = λ now. length now.d - now.at;
+  items = λ now. ⊤;
+}
+
+abbrev pub cbor-impl-Et-f-cbor {𝓁} : cbor-impl-Et-f-cbor-given {𝓁, _}
+cbor-impl-Et-f-cbor = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub cbor-impl-Et-f-cbor_pieces {𝓁} : cbor-impl-Et-f-cbor_pieces-given {𝓁, _}
+cbor-impl-Et-f-cbor_pieces = record {
+  pieces = λ now. ⊤;
+  pieces-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub cbor-impl-Et-f-cbor_list {𝓁} : cbor-impl-Et-f-cbor_list-given {𝓁, _}
+cbor-impl-Et-f-cbor_list = record {
+  values = λ now. ⊤;
+  values-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub cbor-impl-Et-f-cbor_whole {𝓁} : cbor-impl-Et-f-cbor_whole-given {𝓁, _}
+cbor-impl-Et-f-cbor_whole = record {
+  pairs = λ now. ⊤;
+  pairs-measure = λ now. length now.list - now.i;
+}
+
+abbrev pub cbor-impl-Et-f-cbor_special {𝓁} : cbor-impl-Et-f-cbor_special-given {𝓁, _}
+cbor-impl-Et-f-cbor_special = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub cbor-impl-Et-f-cbor_date {𝓁} : cbor-impl-Et-f-cbor_date-given {𝓁, _}
+cbor-impl-Et-f-cbor_date = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub cbor-impl-Et-f-structure {𝓁} : cbor-impl-Et-f-structure-given {𝓁, _}
+cbor-impl-Et-f-structure = record {
+  loop-k = λ now. ⊤;
+}
+
+abbrev pub cbor-impl-Et-f-sorted {𝓁} : cbor-impl-Et-f-sorted-given {𝓁, _}
+cbor-impl-Et-f-sorted = record {
+  second = λ now. now.i ≤ length now.a;
+  second-measure = λ now. length now.b - now.k;
+  first = λ now. now.i ≤ length now.a;
+  first-measure = λ now. length now.a - now.i;
+  rest = λ now. ⊤;
+  rest-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub cbor-impl-Et-f-found_fields {𝓁} : cbor-impl-Et-f-found_fields-given {𝓁, _}
+cbor-impl-Et-f-found_fields = record {
+  loop-k = λ now. ⊤;
+}
+
+abbrev pub cbor-impl-Et-f-found_json {𝓁} : cbor-impl-Et-f-found_json-given {𝓁, _}
+cbor-impl-Et-f-found_json = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub cbor-impl-Et-f-define_json {𝓁} : cbor-impl-Et-f-define_json-given {𝓁, _}
+cbor-impl-Et-f-define_json = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub charset-impl-Et-f-decode {𝓁} : charset-impl-Et-f-decode-given {𝓁, _}
+charset-impl-Et-f-decode = record {
+  loop-b = λ now. ⊤;
+  loop-i = λ now. ⊤;
+  units = λ now. ⊤;
+  chars = λ now. ⊤;
+}
+
+abbrev pub charset-impl-Et-f-wide {𝓁} : charset-impl-Et-f-wide-given {𝓁, _}
+charset-impl-Et-f-wide = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub charset-from_jis {𝓁} : charset-from_jis-given {𝓁, _}
+charset-from_jis = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub charset-units {𝓁} : charset-units-given {𝓁, _}
+charset-units = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub charset-distinct {𝓁} : charset-distinct-given {𝓁, _}
+charset-distinct = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub charset-zeros {𝓁} : charset-zeros-given {𝓁, _}
+charset-zeros = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub compose-impl-Et-f-build_composites {𝓁} : compose-impl-Et-f-build_composites-given {𝓁, _}
+compose-impl-Et-f-build_composites = record {
+  loop-_round = λ now. ⊤;
+  names = λ now. ⊤;
+  tags = λ now. ⊤;
+}
+
+abbrev pub compose-impl-Et-f-compose {𝓁} : compose-impl-Et-f-compose-given {𝓁, _}
+compose-impl-Et-f-compose = record {
+  loop-_i = λ now. ⊤;
+  parts = λ now. ⊤;
+  uses = λ now. ⊤;
+}
+
+abbrev pub compose-impl-Et-f-may_repeat {𝓁} : compose-impl-Et-f-may_repeat-given {𝓁, _}
+compose-impl-Et-f-may_repeat = record {
+  needed = λ now. ⊤;
+  named = λ now. ⊤;
+}
+
+abbrev pub compose-impl-Et-f-of_document {𝓁} : compose-impl-Et-f-of_document-given {𝓁, _}
+compose-impl-Et-f-of_document = record {
+  loop-k = λ now. ⊤;
+  loop-tag = λ now. ⊤;
+  loop-k-2 = λ now. ⊤;
+}
+
+abbrev pub compose-number_for {𝓁} : compose-number_for-given {𝓁, _}
+compose-number_for = record {
+  loop-d = λ now. ⊤;
+}
+
+abbrev pub containers-blocks {𝓁} : containers-blocks-given {𝓁, _}
+containers-blocks = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub containers-impl-Et-f-process_gif {𝓁} : containers-impl-Et-f-process_gif-given {𝓁, _}
+containers-impl-Et-f-process_gif = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub containers-impl-Et-f-gif_application {𝓁} : containers-impl-Et-f-gif_application-given {𝓁, _}
+containers-impl-Et-f-gif_application = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub containers-impl-Et-f-process_riff {𝓁} : containers-impl-Et-f-process_riff-given {𝓁, _}
+containers-impl-Et-f-process_riff = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub containers-impl-Et-f-new_riff_tag {𝓁} : containers-impl-Et-f-new_riff_tag-given {𝓁, _}
+containers-impl-Et-f-new_riff_tag = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub containers-impl-Et-f-process_ico {𝓁} : containers-impl-Et-f-process_ico-given {𝓁, _}
+containers-impl-Et-f-process_ico = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub containers-packet_end {𝓁} : containers-packet_end-given {𝓁, _}
+containers-packet_end = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub doubts-is_numeric {𝓁} : doubts-is_numeric-given {𝓁, _}
+doubts-is_numeric = record {
+  start = λ now. ⊤;
+  start-measure = λ now. length now.t - now.from;
+  end = λ now. now.to ≤ length now.t.now;
+  end-measure = λ now. now.to;
+}
+
+abbrev pub doubts-shown_argument {𝓁} : doubts-shown_argument-given {𝓁, _}
+doubts-shown_argument = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub doubts-impl-Et-f-is_known_text {𝓁} : doubts-impl-Et-f-is_known_text-given {𝓁, _}
+doubts-impl-Et-f-is_known_text = record {
+  loop-known = λ now. ⊤;
+}
+
+abbrev pub doubts-impl-Et-f-take_notes {𝓁} : doubts-impl-Et-f-take_notes-given {𝓁, _}
+doubts-impl-Et-f-take_notes = record {
+  loop-v = λ now. ⊤;
+}
+
+abbrev pub doubts-impl-Et-f-based_number {𝓁} : doubts-impl-Et-f-based_number-given {𝓁, _}
+doubts-impl-Et-f-based_number = record {
+  digits = λ now. ⊤;
+  digits-measure = λ now. length now.t - now.i;
+}
+
+abbrev pub exif-impl-Et-f-process_exif {𝓁} : exif-impl-Et-f-process_exif-given {𝓁, _}
+exif-impl-Et-f-process_exif = record {
+  loop-index = λ now. ⊤;
+}
+
+abbrev pub exif-impl-Et-f-next_directories {𝓁} : exif-impl-Et-f-next_directories-given {𝓁, _}
+exif-impl-Et-f-next_directories = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub exif-impl-Et-f-offset_list {𝓁} : exif-impl-Et-f-offset_list-given {𝓁, _}
+exif-impl-Et-f-offset_list = record {
+  loop-i = λ now. ⊤;
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub exif-impl-Et-f-fix_count {𝓁} : exif-impl-Et-f-fix_count-given {𝓁, _}
+exif-impl-Et-f-fix_count = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub exif-impl-Et-f-store_entry {𝓁} : exif-impl-Et-f-store_entry-given {𝓁, _}
+exif-impl-Et-f-store_entry = record {
+  loop-w = λ now. ⊤;
+}
+
+abbrev pub exif-impl-Et-f-photoshop_raw {𝓁} : exif-impl-Et-f-photoshop_raw-given {𝓁, _}
+exif-impl-Et-f-photoshop_raw = record {
+  loop-i = λ now. ⊤;
+  lines = λ now. ⊤;
+  letters = λ now. ⊤;
+}
+
+abbrev pub exif-impl-Et-f-open_subdirs {𝓁} : exif-impl-Et-f-open_subdirs-given {𝓁, _}
+exif-impl-Et-f-open_subdirs = record {
+  loop-v = λ now. ⊤;
+}
+
+abbrev pub exif-impl-Et-f-is_valid_ifd {𝓁} : exif-impl-Et-f-is_valid_ifd-given {𝓁, _}
+exif-impl-Et-f-is_valid_ifd = record {
+  loop-e = λ now. ⊤;
+}
+
+abbrev pub flashpix-impl-Et-f-fpxr_list {𝓁} : flashpix-impl-Et-f-fpxr_list-given {𝓁, _}
+flashpix-impl-Et-f-fpxr_list = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub flashpix-impl-Et-f-end_fpxr {𝓁} : flashpix-impl-Et-f-end_fpxr-given {𝓁, _}
+flashpix-impl-Et-f-end_fpxr = record {
+  loop-s = λ now. ⊤;
+}
+
+abbrev pub flashpix-impl-Et-f-process_properties {𝓁} : flashpix-impl-Et-f-process_properties-given {𝓁, _}
+flashpix-impl-Et-f-process_properties = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub flashpix-impl-Et-f-property_names {𝓁} : flashpix-impl-Et-f-property_names-given {𝓁, _}
+flashpix-impl-Et-f-property_names = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub flashpix-impl-Et-f-property_values {𝓁} : flashpix-impl-Et-f-property_values-given {𝓁, _}
+flashpix-impl-Et-f-property_values = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub flashpix-impl-Et-f-plain_values {𝓁} : flashpix-impl-Et-f-plain_values-given {𝓁, _}
+flashpix-impl-Et-f-plain_values = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub flashpix-impl-Et-f-one_value {𝓁} : flashpix-impl-Et-f-one_value-given {𝓁, _}
+flashpix-impl-Et-f-one_value = record {
+  loop-v = λ now. ⊤;
+}
+
+abbrev pub flashpix-stream_name {𝓁} : flashpix-stream_name-given {𝓁, _}
+flashpix-stream_name = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub flashpix-short_name {𝓁} : flashpix-short_name-given {𝓁, _}
+flashpix-short_name = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub flashpix-joined_words {𝓁} : flashpix-joined_words-given {𝓁, _}
+flashpix-joined_words = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub flir-impl-Et-f-process_flir {𝓁} : flir-impl-Et-f-process_flir-given {𝓁, _}
+flir-impl-Et-f-process_flir = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub flir-impl-Et-f-process_flir_text {𝓁} : flir-impl-Et-f-process_flir_text-given {𝓁, _}
+flir-impl-Et-f-process_flir_text = record {
+  lines = λ now. ⊤;
+  lines-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub flir-impl-Et-f-process_flir_measurements {𝓁} : flir-impl-Et-f-process_flir_measurements-given {𝓁, _}
+flir-impl-Et-f-process_flir_measurements = record {
+  tools = λ now. ⊤;
+  tools-measure = λ now. length now.d - now.at;
+  parts = λ now. ⊤;
+  text = λ now. ⊤;
+}
+
+abbrev pub flir-unescaped {𝓁} : flir-unescaped-given {𝓁, _}
+flir-unescaped = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.t - now.i;
+  digits = λ now. ⊤;
+}
+
+abbrev pub functions-impl-Et-f-substitute {𝓁} : functions-impl-Et-f-substitute-given {𝓁, _}
+functions-impl-Et-f-substitute = record {
+  all = λ now. ⊤;
+  all-measure = λ now. (now.len + 1) - now.from;
+}
+
+abbrev pub functions-impl-Et-f-invoke {𝓁} : functions-impl-Et-f-invoke-given {𝓁, _}
+functions-impl-Et-f-invoke = record {
+  loans = λ now. ⊤;
+  loans-measure = λ now. length now.self.loans;
+}
+
+abbrev pub functions-impl-Et-f-invoke_inner {𝓁} : functions-impl-Et-f-invoke_inner-given {𝓁, _}
+functions-impl-Et-f-invoke_inner = record {
+  called = λ now. ⊤;
+  loop-i = λ now. ⊤;
+  back = λ now. ⊤;
+}
+
+abbrev pub functions-impl-Et-f-arguments {𝓁} : functions-impl-Et-f-arguments-given {𝓁, _}
+functions-impl-Et-f-arguments = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub functions-impl-Et-f-builtin_list {𝓁} : functions-impl-Et-f-builtin_list-given {𝓁, _}
+functions-impl-Et-f-builtin_list = record {
+  items = λ now. now.i ≤ length now.items;
+  items-measure = λ now. now.i;
+  places = λ now. ⊤;
+  each_member = λ now. ⊤;
+  names = λ now. ⊤;
+  fields = λ now. ⊤;
+  keys = λ now. ⊤;
+}
+
+abbrev pub functions-impl-Et-f-split {𝓁} : functions-impl-Et-f-split-given {𝓁, _}
+functions-impl-Et-f-split = record {
+  parts = λ now. ⊤;
+  parts-measure = λ now. (now.len + 1) - now.from;
+  each_group = λ now. ⊤;
+  empty = λ now. ⊤;
+  empty-measure = λ now. length now.out;
+}
+
+abbrev pub functions-impl-Et-f-split_words {𝓁} : functions-impl-Et-f-split_words-given {𝓁, _}
+functions-impl-Et-f-split_words = record {
+  start = λ now. ⊤;
+  start-measure = λ now. length now.d - now.i;
+  words = λ now. ⊤;
+  words-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub functions-impl-Et-f-splice {𝓁} : functions-impl-Et-f-splice-given {𝓁, _}
+functions-impl-Et-f-splice = record {
+  loop-v = λ now. ⊤;
+}
+
+abbrev pub functions-impl-Et-f-builtin {𝓁} : functions-impl-Et-f-builtin-given {𝓁, _}
+functions-impl-Et-f-builtin = record {
+  loop-v = λ now. ⊤;
+  pushed = λ now. ⊤;
+}
+
+abbrev pub functions-impl-Et-f-of_one {𝓁} : functions-impl-Et-f-of_one-given {𝓁, _}
+functions-impl-Et-f-of_one = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub functions-impl-Et-f-join {𝓁} : functions-impl-Et-f-join-given {𝓁, _}
+functions-impl-Et-f-join = record {
+  loop-v = λ now. ⊤;
+}
+
+abbrev pub functions-word_end {𝓁} : functions-word_end-given {𝓁, _}
+functions-word_end = record {
+  word = λ now. ⊤;
+  word-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub functions-space_end {𝓁} : functions-space_end-given {𝓁, _}
+functions-space_end = record {
+  spaces = λ now. ⊤;
+  spaces-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub functions-translate {𝓁} : functions-translate-given {𝓁, _}
+functions-translate = record {
+  loop-b = λ now. ⊤;
+  bytes = λ now. ⊤;
+}
+
+abbrev pub google-decrypt {𝓁} : google-decrypt-given {𝓁, _}
+google-decrypt = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub google-varint {𝓁} : google-varint-given {𝓁, _}
+google-varint = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub google-impl-Et-f-has_start {𝓁} : google-impl-Et-f-has_start-given {𝓁, _}
+google-impl-Et-f-has_start = record {
+  halves = λ now. now.high ≤ length now.ids.now;
+  halves-measure = λ now. now.high - now.low;
+}
+
+abbrev pub google-impl-Et-f-protobuf {𝓁} : google-impl-Et-f-protobuf-given {𝓁, _}
+google-impl-Et-f-protobuf = record {
+  fields = λ now. ⊤;
+  fields-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub google-impl-Et-f-hdrp_text {𝓁} : google-impl-Et-f-hdrp_text-given {𝓁, _}
+google-impl-Et-f-hdrp_text = record {
+  lines = λ now. ⊤;
+  lines-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub google-is_words {𝓁} : google-is_words-given {𝓁, _}
+google-is_words = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub gopro-is_id {𝓁} : gopro-is_id-given {𝓁, _}
+gopro-is_id = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub gopro-impl-Et-f-process_gopro {𝓁} : gopro-impl-Et-f-process_gopro-given {𝓁, _}
+gopro-impl-Et-f-process_gopro = record {
+  records = λ now. ⊤;
+  records-measure = λ now. length now.d - now.at;
+  numbers = λ now. ⊤;
+}
+
+abbrev pub gopro-impl-Et-f-numbered_values {𝓁} : gopro-impl-Et-f-numbered_values-given {𝓁, _}
+gopro-impl-Et-f-numbered_values = record {
+  loop-text = λ now. ⊤;
+  values = λ now. ⊤;
+}
+
+abbrev pub gopro-impl-Et-f-gopro_info {𝓁} : gopro-impl-Et-f-gopro_info-given {𝓁, _}
+gopro-impl-Et-f-gopro_info = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub gopro-impl-Et-f-gopro_value {𝓁} : gopro-impl-Et-f-gopro_value-given {𝓁, _}
+gopro-impl-Et-f-gopro_value = record {
+  rows = λ now. ⊤;
+  items = λ now. ⊤;
+}
+
+abbrev pub gopro-impl-Et-f-gopro_row {𝓁} : gopro-impl-Et-f-gopro_row-given {𝓁, _}
+gopro-impl-Et-f-gopro_row = record {
+  loop-k = λ now. ⊤;
+}
+
+abbrev pub gopro-impl-Et-f-scaled {𝓁} : gopro-impl-Et-f-scaled-given {𝓁, _}
+gopro-impl-Et-f-scaled = record {
+  loop-item = λ now. ⊤;
+}
+
+abbrev pub gopro-impl-Et-f-scaled_words {𝓁} : gopro-impl-Et-f-scaled_words-given {𝓁, _}
+gopro-impl-Et-f-scaled_words = record {
+  loop-w = λ now. ⊤;
+}
+
+abbrev pub gopro-without_padding {𝓁} : gopro-without_padding-given {𝓁, _}
+gopro-without_padding = record {
+  ends = λ now. ⊤;
+  ends-measure = λ now. now.n;
+}
+
+abbrev pub heif-kind_of_others {𝓁} : heif-kind_of_others-given {𝓁, _}
+heif-kind_of_others = record {
+  brands = λ now. ⊤;
+  brands-measure = λ now. length now.brands - now.at;
+}
+
+abbrev pub heif-has_pictures {𝓁} : heif-has_pictures-given {𝓁, _}
+heif-has_pictures = record {
+  brands = λ now. ⊤;
+  brands-measure = λ now. length now.brands - now.at;
+}
+
+abbrev pub heif-is_word_of_letters {𝓁} : heif-is_word_of_letters-given {𝓁, _}
+heif-is_word_of_letters = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub heif-spelled {𝓁} : heif-spelled-given {𝓁, _}
+heif-spelled = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub heif-printable {𝓁} : heif-printable-given {𝓁, _}
+heif-printable = record {
+  loop-b = λ now. ⊤;
+  bytes = λ now. ⊤;
+}
+
+abbrev pub heif-impl-Et-f-walk {𝓁} : heif-impl-Et-f-walk-given {𝓁, _}
+heif-impl-Et-f-walk = record {
+  boxes = λ now. ⊤;
+  boxes-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub icc-impl-Et-f-icc_value {𝓁} : icc-impl-Et-f-icc_value-given {𝓁, _}
+icc-impl-Et-f-icc_value = record {
+  loop-mark = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub icc-impl-Et-f-process_icc {𝓁} : icc-impl-Et-f-process_icc-given {𝓁, _}
+icc-impl-Et-f-process_icc = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub icc-impl-Et-f-icc_languages {𝓁} : icc-impl-Et-f-icc_languages-given {𝓁, _}
+icc-impl-Et-f-icc_languages = record {
+  loop-k = λ now. ⊤;
+}
+
+abbrev pub icc-impl-Et-f-process_icc_metadata {𝓁} : icc-impl-Et-f-process_icc_metadata-given {𝓁, _}
+icc-impl-Et-f-process_icc_metadata = record {
+  loop-i = λ now. ⊤;
+  letters = λ now. ⊤;
+}
+
+abbrev pub icc-is_letters {𝓁} : icc-is_letters-given {𝓁, _}
+icc-is_letters = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub items-impl-Items-find {𝓁} : items-impl-Items-find-given {𝓁, _}
+items-impl-Items-find = record {
+  loop-shift = λ now. ⊤;
+}
+
+abbrev pub items-impl-Items-item {𝓁} : items-impl-Items-item-given {𝓁, _}
+items-impl-Items-item = record {
+  loop-shift = λ now. ⊤;
+}
+
+abbrev pub items-impl-Items-order {𝓁} : items-impl-Items-order-given {𝓁, _}
+items-impl-Items-order = record {
+  levels = λ now. ⊤;
+  nodes = λ now. ⊤;
+  links = λ now. ⊤;
+  found = λ now. ⊤;
+}
+
+abbrev pub items-impl-Reader-a-n {𝓁} : items-impl-Reader-a-n-given {𝓁, _}
+items-impl-Reader-a-n = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub items-impl-Et-f-read_item_location {𝓁} : items-impl-Et-f-read_item_location-given {𝓁, _}
+items-impl-Et-f-read_item_location = record {
+  items = λ now. ⊤;
+  parts = λ now. ⊤;
+}
+
+abbrev pub items-impl-Et-f-read_item_properties {𝓁} : items-impl-Et-f-read_item_properties-given {𝓁, _}
+items-impl-Et-f-read_item_properties = record {
+  items = λ now. ⊤;
+  properties = λ now. ⊤;
+}
+
+abbrev pub items-impl-Et-f-parse_content_describes {𝓁} : items-impl-Et-f-parse_content_describes-given {𝓁, _}
+items-impl-Et-f-parse_content_describes = record {
+  references = λ now. ⊤;
+  references-measure = λ now. length now.d - now.r.at;
+}
+
+abbrev pub items-impl-Et-f-read_items {𝓁} : items-impl-Et-f-read_items-given {𝓁, _}
+items-impl-Et-f-read_items = record {
+  items = λ now. ⊤;
+  documents = λ now. ⊤;
+}
+
+abbrev pub items-impl-Et-f-read_item {𝓁} : items-impl-Et-f-read_item-given {𝓁, _}
+items-impl-Et-f-read_item = record {
+  loop-from = λ now. ⊤;
+  refers = λ now. ⊤;
+}
+
+abbrev pub items-impl-Et-f-note_users {𝓁} : items-impl-Et-f-note_users-given {𝓁, _}
+items-impl-Et-f-note_users = record {
+  loop-id = λ now. ⊤;
+  items = λ now. ⊤;
+  describes = λ now. ⊤;
+  numbers = λ now. ⊤;
+  lists = λ now. ⊤;
+  users = λ now. ⊤;
+  properties = λ now. ⊤;
+}
+
+abbrev pub items-impl-Et-f-choose_item {𝓁} : items-impl-Et-f-choose_item-given {𝓁, _}
+items-impl-Et-f-choose_item = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub jpeg-read_segments {𝓁} : jpeg-read_segments-given {𝓁, _}
+jpeg-read_segments = record {
+  loop-_i = λ now. ⊤;
+  fill = λ now. ⊤;
+  fill-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub jpeg-impl-Et-f-jpeg_segments {𝓁} : jpeg-impl-Et-f-jpeg_segments-given {𝓁, _}
+jpeg-impl-Et-f-jpeg_segments = record {
+  loop-s = λ now. ⊤;
+}
+
+abbrev pub jpeg-exif_start {𝓁} : jpeg-exif_start-given {𝓁, _}
+jpeg-exif_start = record {
+  places = λ now. ⊤;
+  places-measure = λ now. now.i;
+}
+
+abbrev pub jpeg-readable {𝓁} : jpeg-readable-given {𝓁, _}
+jpeg-readable = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub json-quote {𝓁} : json-quote-given {𝓁, _}
+json-quote = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub json-digits {𝓁} : json-digits-given {𝓁, _}
+json-digits = record {
+  digits = λ now. ⊤;
+  digits-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub json-impl-Et-f-write_json {𝓁} : json-impl-Et-f-write_json-given {𝓁, _}
+json-impl-Et-f-write_json = record {
+  loop-x = λ now. ⊤;
+  each_field = λ now. ⊤;
+}
+
+abbrev pub json-impl-Et-f-fields {𝓁} : json-impl-Et-f-fields-given {𝓁, _}
+json-impl-Et-f-fields = record {
+  loop-k = λ now. ⊤;
+}
+
+abbrev pub json-impl-Et-f-is_same {𝓁} : json-impl-Et-f-is_same-given {𝓁, _}
+json-impl-Et-f-is_same = record {
+  items = λ now. ⊤;
+  items-measure = λ now. length now.x - now.i;
+  each_member = λ now. ⊤;
+}
+
+abbrev pub json-impl-Et-f-count_warnings {𝓁} : json-impl-Et-f-count_warnings-given {𝓁, _}
+json-impl-Et-f-count_warnings = record {
+  warnings = λ now. ⊤;
+  copies = λ now. ⊤;
+}
+
+abbrev pub json-impl-Et-f-grouped {𝓁} : json-impl-Et-f-grouped-given {𝓁, _}
+json-impl-Et-f-grouped = record {
+  tags = λ now. ⊤;
+  tags-measure = λ now. 4294967295 - now.i;
+  later = λ now. now.at ≤ length now.order;
+  later-measure = λ now. now.at;
+  sorted = λ now. ⊤;
+}
+
+abbrev pub json-impl-Et-f-to_json {𝓁} : json-impl-Et-f-to_json-given {𝓁, _}
+json-impl-Et-f-to_json = record {
+  loop-g = λ now. ⊤;
+  tags = λ now. ⊤;
+}
+
+abbrev pub json_read-impl-Source-a-next {𝓁} : json_read-impl-Source-a-next-given {𝓁, _}
+json_read-impl-Source-a-next = record {
+  spaces = λ now. ⊤;
+  spaces-measure = λ now. length now.d - now.self.at;
+}
+
+abbrev pub json_read-impl-Source-a-string {𝓁} : json_read-impl-Source-a-string-given {𝓁, _}
+json_read-impl-Source-a-string = record {
+  characters = λ now. ⊤;
+  characters-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub json_read-impl-Source-a-word {𝓁} : json_read-impl-Source-a-word-given {𝓁, _}
+json_read-impl-Source-a-word = record {
+  word = λ now. ⊤;
+  word-measure = λ now. length now.d - now.self.at;
+}
+
+abbrev pub json_read-code {𝓁} : json_read-code-given {𝓁, _}
+json_read-code = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub json_read-unescape {𝓁} : json_read-unescape-given {𝓁, _}
+json_read-unescape = record {
+  numbers = λ now. ⊤;
+  numbers-measure = λ now. length now.t - now.i;
+  others = λ now. ⊤;
+  others-measure = λ now. length now.wide - now.k;
+}
+
+abbrev pub json_read-binary {𝓁} : json_read-binary-given {𝓁, _}
+json_read-binary = record {
+  padding = λ now. ⊤;
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub json_read-impl-Et-f-process_json {𝓁} : json_read-impl-Et-f-process_json-given {𝓁, _}
+json_read-impl-Et-f-process_json = record {
+  roots = λ now. ⊤;
+  members = λ now. ⊤;
+  files = λ now. ⊤;
+  names = λ now. ⊤;
+  each = λ now. ⊤;
+}
+
+abbrev pub json_read-impl-Et-f-json_members {𝓁} : json_read-impl-Et-f-json_members-given {𝓁, _}
+json_read-impl-Et-f-json_members = record {
+  members = λ now. ⊤;
+}
+
+abbrev pub json_read-impl-Et-f-json_items {𝓁} : json_read-impl-Et-f-json_items-given {𝓁, _}
+json_read-impl-Et-f-json_items = record {
+  items = λ now. ⊤;
+}
+
+abbrev pub kodak-joined {𝓁} : kodak-joined-given {𝓁, _}
+kodak-joined = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.t - now.i;
+}
+
+abbrev pub kodak-after_spaces {𝓁} : kodak-after_spaces-given {𝓁, _}
+kodak-after_spaces = record {
+  spaces = λ now. ⊤;
+  spaces-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub kodak-impl-Et-f-process_kodak_text {𝓁} : kodak-impl-Et-f-process_kodak_text-given {𝓁, _}
+kodak-impl-Et-f-process_kodak_text = record {
+  lines = λ now. ⊤;
+  lines-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub kodak-impl-Et-f-process_ricoh_text {𝓁} : kodak-impl-Et-f-process_ricoh_text-given {𝓁, _}
+kodak-impl-Et-f-process_ricoh_text = record {
+  items = λ now. ⊤;
+  items-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub kodak-impl-Et-f-process_ricoh_rmeta {𝓁} : kodak-impl-Et-f-process_ricoh_rmeta-given {𝓁, _}
+kodak-impl-Et-f-process_ricoh_rmeta = record {
+  sections = λ now. ⊤;
+  sections-measure = λ now. length now.d - now.at;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub kodak-impl-Et-f-bar_codes {𝓁} : kodak-impl-Et-f-bar_codes-given {𝓁, _}
+kodak-impl-Et-f-bar_codes = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub kodak-impl-Et-f-ricoh_field {𝓁} : kodak-impl-Et-f-ricoh_field-given {𝓁, _}
+kodak-impl-Et-f-ricoh_field = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub kodak-after_code_header {𝓁} : kodak-after_code_header-given {𝓁, _}
+kodak-after_code_header = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub kodak-number_before_comma {𝓁} : kodak-number_before_comma-given {𝓁, _}
+kodak-number_before_comma = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub kodak-first_line {𝓁} : kodak-first_line-given {𝓁, _}
+kodak-first_line = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub kodak-ricoh_item {𝓁} : kodak-ricoh_item-given {𝓁, _}
+kodak-ricoh_item = record {
+  digits = λ now. ⊤;
+  digits-measure = λ now. length now.v - now.n;
+}
+
+abbrev pub makernotes-place_of {𝓁} : makernotes-place_of-given {𝓁, _}
+makernotes-place_of = record {
+  halves = λ now. now.high ≤ length now.list.now;
+  halves-measure = λ now. now.high - now.low;
+}
+
+abbrev pub makernotes-impl-Et-f-value_blocks {𝓁} : makernotes-impl-Et-f-value_blocks-given {𝓁, _}
+makernotes-impl-Et-f-value_blocks = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub makernotes-impl-Et-f-fix_base {𝓁} : makernotes-impl-Et-f-fix_base-given {𝓁, _}
+makernotes-impl-Et-f-fix_base = record {
+  loop-p = λ now. ⊤;
+  gaps = λ now. ⊤;
+}
+
+abbrev pub makernotes-impl-Et-f-locate_ifd {𝓁} : makernotes-impl-Et-f-locate_ifd-given {𝓁, _}
+makernotes-impl-Et-f-locate_ifd = record {
+  tries = λ now. ⊤;
+}
+
+abbrev pub makernotes-impl-Et-f-judge_ifd {𝓁} : makernotes-impl-Et-f-judge_ifd-given {𝓁, _}
+makernotes-impl-Et-f-judge_ifd = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub makernotes-impl-Et-f-leica_notes {𝓁} : makernotes-impl-Et-f-leica_notes-given {𝓁, _}
+makernotes-impl-Et-f-leica_notes = record {
+  loop-tag = λ now. ⊤;
+}
+
+abbrev pub makernotes-impl-Et-f-leica_gap {𝓁} : makernotes-impl-Et-f-leica_gap-given {𝓁, _}
+makernotes-impl-Et-f-leica_gap = record {
+  shown = λ now. ⊤;
+  shown-measure = λ now. length now.text - now.n;
+  zeros = λ now. ⊤;
+  zeros-measure = λ now. length now.text - now.n;
+}
+
+abbrev pub makernotes-points_to_print_im {𝓁} : makernotes-points_to_print_im-given {𝓁, _}
+makernotes-points_to_print_im = record {
+  loop-tag = λ now. ⊤;
+}
+
+abbrev pub makers-impl-Et-f-process_fuji_faces {𝓁} : makers-impl-Et-f-process_fuji_faces-given {𝓁, _}
+makers-impl-Et-f-process_fuji_faces = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub makers-impl-Et-f-process_dji_info {𝓁} : makers-impl-Et-f-process_dji_info-given {𝓁, _}
+makers-impl-Et-f-process_dji_info = record {
+  entries = λ now. ⊤;
+  entries-measure = λ now. length now.d - now.at;
+  bytes = λ now. now.at < now.end;
+  bytes-measure = λ now. length now.d - now.end;
+}
+
+abbrev pub makers-impl-Et-f-process_hp {𝓁} : makers-impl-Et-f-process_hp-given {𝓁, _}
+makers-impl-Et-f-process_hp = record {
+  loop-id = λ now. ⊤;
+}
+
+abbrev pub makers-impl-Et-f-process_leaf {𝓁} : makers-impl-Et-f-process_leaf-given {𝓁, _}
+makers-impl-Et-f-process_leaf = record {
+  packets = λ now. ⊤;
+  packets-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub makers-impl-Et-f-read_packet {𝓁} : makers-impl-Et-f-read_packet-given {𝓁, _}
+makers-impl-Et-f-read_packet = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub makers-impl-Et-f-define_packet {𝓁} : makers-impl-Et-f-define_packet-given {𝓁, _}
+makers-impl-Et-f-define_packet = record {
+  letters = λ now. ⊤;
+}
+
+abbrev pub makers-without_zeros {𝓁} : makers-without_zeros-given {𝓁, _}
+makers-without_zeros = record {
+  zeros = λ now. ⊤;
+  zeros-measure = λ now. now.n;
+}
+
+abbrev pub makers-is_printable {𝓁} : makers-is_printable-given {𝓁, _}
+makers-is_printable = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub makers-birthday {𝓁} : makers-birthday-given {𝓁, _}
+makers-birthday = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub makers-lens_sum {𝓁} : makers-lens_sum-given {𝓁, _}
+makers-lens_sum = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub mini-impl-Header-a-bits {𝓁} : mini-impl-Header-a-bits-given {𝓁, _}
+mini-impl-Header-a-bits = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub mini-impl-Et-f-process_mini {𝓁} : mini-impl-Et-f-process_mini-given {𝓁, _}
+mini-impl-Et-f-process_mini = record {
+  loop-n = λ now. ⊤;
+  loop-n-2 = λ now. ⊤;
+}
+
+abbrev pub mini-joined {𝓁} : mini-joined-given {𝓁, _}
+mini-joined = record {
+  loop-b = λ now. ⊤;
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.words - now.i;
+}
+
+abbrev pub named-capitals_between {𝓁} : named-capitals_between-given {𝓁, _}
+named-capitals_between = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub named-made_name {𝓁} : named-made_name-given {𝓁, _}
+named-made_name = record {
+  words = λ now. ⊤;
+  words-measure = λ now. length now.id - now.i;
+  joints = λ now. ⊤;
+}
+
+abbrev pub nikon-impl-Scramble-undo {𝓁} : nikon-impl-Scramble-undo-given {𝓁, _}
+nikon-impl-Scramble-undo = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub nikon-impl-Et-f-prescan {𝓁} : nikon-impl-Et-f-prescan-given {𝓁, _}
+nikon-impl-Et-f-prescan = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub nikon-impl-Et-f-known_range {𝓁} : nikon-impl-Et-f-known_range-given {𝓁, _}
+nikon-impl-Et-f-known_range = record {
+  loop-index = λ now. ⊤;
+}
+
+abbrev pub nikon-impl-Et-f-unscramble_parts {𝓁} : nikon-impl-Et-f-unscramble_parts-given {𝓁, _}
+nikon-impl-Et-f-unscramble_parts = record {
+  offsets = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub nikon-impl-Et-f-known_size {𝓁} : nikon-impl-Et-f-known_size-given {𝓁, _}
+nikon-impl-Et-f-known_size = record {
+  loop-index = λ now. ⊤;
+}
+
+abbrev pub nikon-impl-Et-f-process_nikon_records {𝓁} : nikon-impl-Et-f-process_nikon_records-given {𝓁, _}
+nikon-impl-Et-f-process_nikon_records = record {
+  records = λ now. ⊤;
+  records-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub nikon-impl-Et-f-process_nikon_settings {𝓁} : nikon-impl-Et-f-process_nikon_settings-given {𝓁, _}
+nikon-impl-Et-f-process_nikon_settings = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub nikon-impl-Et-f-process_nikon_capture_offsets {𝓁} : nikon-impl-Et-f-process_nikon_capture_offsets-given {𝓁, _}
+nikon-impl-Et-f-process_nikon_capture_offsets = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub nikon-impl-Et-f-process_nikon_capture {𝓁} : nikon-impl-Et-f-process_nikon_capture-given {𝓁, _}
+nikon-impl-Et-f-process_nikon_capture = record {
+  records = λ now. ⊤;
+  records-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub nikon-impl-Et-f-process_nikon_edit_versions {𝓁} : nikon-impl-Et-f-process_nikon_edit_versions-given {𝓁, _}
+nikon-impl-Et-f-process_nikon_edit_versions = record {
+  versions = λ now. ⊤;
+  versions-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub numbers-impl-Et-f-read_as {𝓁} : numbers-impl-Et-f-read_as-given {𝓁, _}
+numbers-impl-Et-f-read_as = record {
+  loop-k = λ now. ⊤;
+}
+
+abbrev pub numbers-split_number {𝓁} : numbers-split_number-given {𝓁, _}
+numbers-split_number = record {
+  digits = λ now. ⊤;
+  digits-measure = λ now. now.i;
+}
+
+abbrev pub photoshop-impl-Et-f-process_photoshop {𝓁} : photoshop-impl-Et-f-process_photoshop-given {𝓁, _}
+photoshop-impl-Et-f-process_photoshop = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub photoshop-impl-Et-f-begin_iptc {𝓁} : photoshop-impl-Et-f-begin_iptc-given {𝓁, _}
+photoshop-impl-Et-f-begin_iptc = record {
+  loop-p = λ now. ⊤;
+}
+
+abbrev pub photoshop-impl-Et-f-read_iptc {𝓁} : photoshop-impl-Et-f-read_iptc-given {𝓁, _}
+photoshop-impl-Et-f-read_iptc = record {
+  loop-_i = λ now. ⊤;
+  digits = λ now. ⊤;
+}
+
+abbrev pub photoshop-impl-Et-f-process_channel_options {𝓁} : photoshop-impl-Et-f-process_channel_options-given {𝓁, _}
+photoshop-impl-Et-f-process_channel_options = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub photoshop-shown {𝓁} : photoshop-shown-given {𝓁, _}
+photoshop-shown = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub photoshop-unswapped {𝓁} : photoshop-unswapped-given {𝓁, _}
+photoshop-unswapped = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub photoshop-has_low {𝓁} : photoshop-has_low-given {𝓁, _}
+photoshop-has_low = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub photoshop-shifts {𝓁} : photoshop-shifts-given {𝓁, _}
+photoshop-shifts = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub photoshop-whole {𝓁} : photoshop-whole-given {𝓁, _}
+photoshop-whole = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub photoshop-without_zeros {𝓁} : photoshop-without_zeros-given {𝓁, _}
+photoshop-without_zeros = record {
+  zeros = λ now. ⊤;
+  zeros-measure = λ now. now.n;
+}
+
+abbrev pub photoshop-md5 {𝓁} : photoshop-md5-given {𝓁, _}
+photoshop-md5 = record {
+  loop-k = λ now. ⊤;
+  words = λ now. ⊤;
+}
+
+abbrev pub photoshop-md5_block {𝓁} : photoshop-md5_block-given {𝓁, _}
+photoshop-md5_block = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub places-impl-Et-f-geolocate {𝓁} : places-impl-Et-f-geolocate-given {𝓁, _}
+places-impl-Et-f-geolocate = record {
+  loop-key = λ now. ⊤;
+}
+
+abbrev pub places-impl-Et-f-place_tags {𝓁} : places-impl-Et-f-place_tags-given {𝓁, _}
+places-impl-Et-f-place_tags = record {
+  loop-group = λ now. ⊤;
+  later = λ now. now.at ≤ length now.found;
+  later-measure = λ now. now.at;
+  groups_found = λ now. ⊤;
+  known = λ now. ⊤;
+  members = λ now. ⊤;
+}
+
+abbrev pub places-impl-Et-f-best_in {𝓁} : places-impl-Et-f-best_in-given {𝓁, _}
+places-impl-Et-f-best_in = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub places-impl-Et-f-locate {𝓁} : places-impl-Et-f-locate-given {𝓁, _}
+places-impl-Et-f-locate = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub places-impl-Et-f-found_city {𝓁} : places-impl-Et-f-found_city-given {𝓁, _}
+places-impl-Et-f-found_city = record {
+  loop-name = λ now. ⊤;
+}
+
+abbrev pub plist-impl-Reader-a-has_all {𝓁} : plist-impl-Reader-a-has_all-given {𝓁, _}
+plist-impl-Reader-a-has_all = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub plist-impl-Et-f-found_in_list {𝓁} : plist-impl-Et-f-found_in_list-given {𝓁, _}
+plist-impl-Et-f-found_in_list = record {
+  loop-key = λ now. ⊤;
+}
+
+abbrev pub plist-impl-Et-f-object {𝓁} : plist-impl-Et-f-object-given {𝓁, _}
+plist-impl-Et-f-object = record {
+  items = λ now. ⊤;
+}
+
+abbrev pub plist-impl-Et-f-dict {𝓁} : plist-impl-Et-f-dict-given {𝓁, _}
+plist-impl-Et-f-dict = record {
+  members = λ now. ⊤;
+}
+
+abbrev pub plist-impl-Et-f-unique_id {𝓁} : plist-impl-Et-f-unique_id-given {𝓁, _}
+plist-impl-Et-f-unique_id = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub plist-unsigned {𝓁} : plist-unsigned-given {𝓁, _}
+plist-unsigned = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub plist-unhex {𝓁} : plist-unhex-given {𝓁, _}
+plist-unhex = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub plist-words {𝓁} : plist-words-given {𝓁, _}
+plist-words = record {
+  outer = λ now. ⊤;
+  outer-measure = λ now. length now.t;
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub plist-field_name {𝓁} : plist-field_name-given {𝓁, _}
+plist-field_name = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub png-impl-Et-f-process_png {𝓁} : png-impl-Et-f-process_png-given {𝓁, _}
+png-impl-Et-f-process_png = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub png-impl-Et-f-new_png_tag {𝓁} : png-impl-Et-f-new_png_tag-given {𝓁, _}
+png-impl-Et-f-new_png_tag = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub png-impl-Et-f-png_profile {𝓁} : png-impl-Et-f-png_profile-given {𝓁, _}
+png-impl-Et-f-png_profile = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub png-all_letters {𝓁} : png-all_letters-given {𝓁, _}
+png-all_letters = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub png-dashed {𝓁} : png-dashed-given {𝓁, _}
+png-dashed = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub png-profile_text {𝓁} : png-profile_text-given {𝓁, _}
+png-profile_text = record {
+  loop-_i = λ now. ⊤;
+  spaces = λ now. ⊤;
+  spaces-measure = λ now. length now.start - now.i;
+  digits = λ now. ⊤;
+  digits-measure = λ now. length now.start - now.i;
+}
+
+abbrev pub png-from_hex {𝓁} : png-from_hex-given {𝓁, _}
+png-from_hex = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub psd-impl-Et-f-psd_layers {𝓁} : psd-impl-Et-f-psd_layers-given {𝓁, _}
+psd-impl-Et-f-psd_layers = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub psd-impl-Et-f-process_layers {𝓁} : psd-impl-Et-f-process_layers-given {𝓁, _}
+psd-impl-Et-f-process_layers = record {
+  loop-n = λ now. ⊤;
+  loop-s = λ now. ⊤;
+  missing = λ now. ⊤;
+}
+
+abbrev pub psd-impl-Et-f-read_layer {𝓁} : psd-impl-Et-f-read_layer-given {𝓁, _}
+psd-impl-Et-f-read_layer = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub psd-impl-Et-f-fill_up {𝓁} : psd-impl-Et-f-fill_up-given {𝓁, _}
+psd-impl-Et-f-fill_up = record {
+  before = λ now. ⊤;
+}
+
+abbrev pub psd-impl-Et-f-process_notes {𝓁} : psd-impl-Et-f-process_notes-given {𝓁, _}
+psd-impl-Et-f-process_notes = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub psd-impl-Et-f-read_note {𝓁} : psd-impl-Et-f-read_note-given {𝓁, _}
+psd-impl-Et-f-read_note = record {
+  loop-i = λ now. ⊤;
+  letters = λ now. ⊤;
+}
+
+abbrev pub psd-impl-Et-f-process_document_data {𝓁} : psd-impl-Et-f-process_document_data-given {𝓁, _}
+psd-impl-Et-f-process_document_data = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub psd-place_of {𝓁} : psd-place_of-given {𝓁, _}
+psd-place_of = record {
+  sorted = λ now. ⊤;
+  sorted-measure = λ now. length now.seen - now.i;
+}
+
+abbrev pub raw-impl-Et-f-process_canon_raw {𝓁} : raw-impl-Et-f-process_canon_raw-given {𝓁, _}
+raw-impl-Et-f-process_canon_raw = record {
+  places = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub raw-impl-Et-f-process_mrw {𝓁} : raw-impl-Et-f-process_mrw-given {𝓁, _}
+raw-impl-Et-f-process_mrw = record {
+  blocks = λ now. ⊤;
+  blocks-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub raw_dng-impl-Et-f-process_adobe_data {𝓁} : raw_dng-impl-Et-f-process_adobe_data-given {𝓁, _}
+raw_dng-impl-Et-f-process_adobe_data = record {
+  blocks = λ now. ⊤;
+  blocks-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub raw_dng-impl-Et-f-process_adobe_crw {𝓁} : raw_dng-impl-Et-f-process_adobe_crw-given {𝓁, _}
+raw_dng-impl-Et-f-process_adobe_crw = record {
+  loop-k = λ now. ⊤;
+}
+
+abbrev pub raw_dng-impl-Et-f-process_adobe_raf {𝓁} : raw_dng-impl-Et-f-process_adobe_raf-given {𝓁, _}
+raw_dng-impl-Et-f-process_adobe_raf = record {
+  blocks = λ now. ⊤;
+  blocks-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub raw_dng-impl-Et-f-process_adobe_ifd {𝓁} : raw_dng-impl-Et-f-process_adobe_ifd-given {𝓁, _}
+raw_dng-impl-Et-f-process_adobe_ifd = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub raw_dng-impl-Et-f-process_original_raw {𝓁} : raw_dng-impl-Et-f-process_original_raw-given {𝓁, _}
+raw_dng-impl-Et-f-process_original_raw = record {
+  loop-index = λ now. ⊤;
+}
+
+abbrev pub raw_fuji-impl-Et-f-process_raf {𝓁} : raw_fuji-impl-Et-f-process_raf-given {𝓁, _}
+raw_fuji-impl-Et-f-process_raf = record {
+  loop-offset = λ now. ⊤;
+}
+
+abbrev pub raw_fuji-impl-Et-f-process_mraw {𝓁} : raw_fuji-impl-Et-f-process_mraw-given {𝓁, _}
+raw_fuji-impl-Et-f-process_mraw = record {
+  images = λ now. ⊤;
+  images-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub raw_fuji-impl-Et-f-mraw_image {𝓁} : raw_fuji-impl-Et-f-mraw_image-given {𝓁, _}
+raw_fuji-impl-Et-f-mraw_image = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub raw_fuji-impl-Et-f-process_fuji_dir {𝓁} : raw_fuji-impl-Et-f-process_fuji_dir-given {𝓁, _}
+raw_fuji-impl-Et-f-process_fuji_dir = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub raw_ifd-impl-Et-f-process_phase_one {𝓁} : raw_ifd-impl-Et-f-process_phase_one-given {𝓁, _}
+raw_ifd-impl-Et-f-process_phase_one = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub raw_ifd-impl-Et-f-process_big_ifd {𝓁} : raw_ifd-impl-Et-f-process_big_ifd-given {𝓁, _}
+raw_ifd-impl-Et-f-process_big_ifd = record {
+  chain = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub raw_ifd-impl-Et-f-big_subdirs {𝓁} : raw_ifd-impl-Et-f-big_subdirs-given {𝓁, _}
+raw_ifd-impl-Et-f-big_subdirs = record {
+  loop-offset = λ now. ⊤;
+}
+
+abbrev pub raw_sigma-impl-Et-f-process_x3f_header {𝓁} : raw_sigma-impl-Et-f-process_x3f_header-given {𝓁, _}
+raw_sigma-impl-Et-f-process_x3f_header = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub raw_sigma-impl-Et-f-x3f_directory {𝓁} : raw_sigma-impl-Et-f-x3f_directory-given {𝓁, _}
+raw_sigma-impl-Et-f-x3f_directory = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub raw_sigma-impl-Et-f-process_x3f_properties {𝓁} : raw_sigma-impl-Et-f-process_x3f_properties-given {𝓁, _}
+raw_sigma-impl-Et-f-process_x3f_properties = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub raw_sigma-is_name {𝓁} : raw_sigma-is_name-given {𝓁, _}
+raw_sigma-is_name = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub raw_sigma-utf16_text {𝓁} : raw_sigma-utf16_text-given {𝓁, _}
+raw_sigma-utf16_text = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub read-impl-Et-f-base_types {𝓁} : read-impl-Et-f-base_types-given {𝓁, _}
+read-impl-Et-f-base_types = record {
+  loop-_i = λ now. ⊤;
+  types = λ now. ⊤;
+}
+
+abbrev pub read-impl-Et-f-trouble {𝓁} : read-impl-Et-f-trouble-given {𝓁, _}
+read-impl-Et-f-trouble = record {
+  same = λ now. ⊤;
+  same-measure = λ now. length now.file - now.same;
+}
+
+abbrev pub read-impl-Et-f-size_text {𝓁} : read-impl-Et-f-size_text-given {𝓁, _}
+read-impl-Et-f-size_text = record {
+  loop-unit = λ now. ⊤;
+}
+
+abbrev pub read-impl-Et-f-identify {𝓁} : read-impl-Et-f-identify-given {𝓁, _}
+read-impl-Et-f-identify = record {
+  loop-t = λ now. ⊤;
+  others = λ now. ⊤;
+  own = λ now. ⊤;
+  kinds = λ now. ⊤;
+}
+
+abbrev pub read-impl-Et-f-look_behind {𝓁} : read-impl-Et-f-look_behind-given {𝓁, _}
+read-impl-Et-f-look_behind = record {
+  loop-mark = λ now. ⊤;
+}
+
+abbrev pub samples-impl-Clock-a-next {𝓁} : samples-impl-Clock-a-next-given {𝓁, _}
+samples-impl-Clock-a-next = record {
+  rows = λ now. ⊤;
+  rows-measure = λ now. length now.times - now.self.row;
+}
+
+abbrev pub samples-pairs {𝓁} : samples-pairs-given {𝓁, _}
+samples-pairs = record {
+  rows = λ now. ⊤;
+}
+
+abbrev pub samples-impl-Et-f-note_samples {𝓁} : samples-impl-Et-f-note_samples-given {𝓁, _}
+samples-impl-Et-f-note_samples = record {
+  sizes = λ now. ⊤;
+  chunks = λ now. ⊤;
+}
+
+abbrev pub samples-impl-Et-f-read_samples {𝓁} : samples-impl-Et-f-read_samples-given {𝓁, _}
+samples-impl-Et-f-read_samples = record {
+  chunks = λ now. ⊤;
+  runs = λ now. ⊤;
+  runs-measure = λ now. length now.samples.per_chunk - now.row;
+  samples = λ now. ⊤;
+  found = λ now. ⊤;
+}
+
+abbrev pub samples-impl-Et-f-process_sample_desc {𝓁} : samples-impl-Et-f-process_sample_desc-given {𝓁, _}
+samples-impl-Et-f-process_sample_desc = record {
+  kinds = λ now. ⊤;
+  kinds-measure = λ now. now.left;
+}
+
+abbrev pub samples-impl-Et-f-process_ctmd {𝓁} : samples-impl-Et-f-process_ctmd-given {𝓁, _}
+samples-impl-Et-f-process_ctmd = record {
+  records = λ now. ⊤;
+  records-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub samples-first_box {𝓁} : samples-first_box-given {𝓁, _}
+samples-first_box = record {
+  places = λ now. (now.at ≤ length now.d.now - now.from) × (length now.good ≡ length now.d.now - now.from);
+  places-measure = λ now. now.at;
+}
+
+abbrev pub samples-is_name {𝓁} : samples-is_name-given {𝓁, _}
+samples-is_name = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub samsung-impl-Et-f-process_samsung_meta {𝓁} : samsung-impl-Et-f-process_samsung_meta-given {𝓁, _}
+samsung-impl-Et-f-process_samsung_meta = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub samsung-impl-Et-f-samsung_trailer {𝓁} : samsung-impl-Et-f-samsung_trailer-given {𝓁, _}
+samsung-impl-Et-f-samsung_trailer = record {
+  loop-_i = λ now. ⊤;
+  places = λ now. ⊤;
+  entries = λ now. ⊤;
+}
+
+abbrev pub samsung-is_kind {𝓁} : samsung-is_kind-given {𝓁, _}
+samsung-is_kind = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub segments-impl-Chunks-add {𝓁} : segments-impl-Chunks-add-given {𝓁, _}
+segments-impl-Chunks-add = record {
+  parts = λ now. ⊤;
+  parts-measure = λ now. length now.self.parts - now.i;
+}
+
+abbrev pub segments-joined_chunks {𝓁} : segments-joined_chunks-given {𝓁, _}
+segments-joined_chunks = record {
+  loop-p = λ now. ⊤;
+}
+
+abbrev pub segments-add_part {𝓁} : segments-add_part-given {𝓁, _}
+segments-add_part = record {
+  parts = λ now. ⊤;
+  parts-measure = λ now. length now.parts - now.i;
+}
+
+abbrev pub segments-impl-Et-f-add_extended_xmp {𝓁} : segments-impl-Et-f-add_extended_xmp-given {𝓁, _}
+segments-impl-Et-f-add_extended_xmp = record {
+  loop-c = λ now. ⊤;
+  known = λ now. ⊤;
+  known-measure = λ now. length now.w.extended - now.i;
+}
+
+abbrev pub segments-impl-Et-f-finish_extended_xmp {𝓁} : segments-impl-Et-f-finish_extended_xmp-given {𝓁, _}
+segments-impl-Et-f-finish_extended_xmp = record {
+  loop-_i = λ now. ⊤;
+  lowest = λ now. ⊤;
+  lowest-measure = λ now. length now.all - now.k;
+}
+
+abbrev pub segments-impl-Et-f-read_extended_xmp {𝓁} : segments-impl-Et-f-read_extended_xmp-given {𝓁, _}
+segments-impl-Et-f-read_extended_xmp = record {
+  loop-p = λ now. ⊤;
+}
+
+abbrev pub segments-impl-Et-f-add_jumbf {𝓁} : segments-impl-Et-f-add_jumbf-given {𝓁, _}
+segments-impl-Et-f-add_jumbf = record {
+  loop-p = λ now. ⊤;
+  parts = λ now. ⊤;
+}
+
+abbrev pub segments-note_kind {𝓁} : segments-note_kind-given {𝓁, _}
+segments-note_kind = record {
+  loop-j = λ now. ⊤;
+}
+
+abbrev pub services-impl-Et-f-native {𝓁} : services-impl-Et-f-native-given {𝓁, _}
+services-impl-Et-f-native = record {
+  loop-k = λ now. ⊤;
+  found = λ now. ⊤;
+}
+
+abbrev pub services-impl-Et-f-extract_mp_images {𝓁} : services-impl-Et-f-extract_mp_images-given {𝓁, _}
+services-impl-Et-f-extract_mp_images = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub services-impl-Et-f-rotation {𝓁} : services-impl-Et-f-rotation-given {𝓁, _}
+services-impl-Et-f-rotation = record {
+  loop-i = λ now. ⊤;
+  matrices = λ now. ⊤;
+}
+
+abbrev pub services-guid_text {𝓁} : services-guid_text-given {𝓁, _}
+services-guid_text = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub services-base64 {𝓁} : services-base64-given {𝓁, _}
+services-base64 = record {
+  loop-b = λ now. now.n < 8;
+}
+
+abbrev pub services-tiff_header {𝓁} : services-tiff_header-given {𝓁, _}
+services-tiff_header = record {
+  loop-tag = λ now. ⊤;
+  bits = λ now. ⊤;
+  resolution = λ now. ⊤;
+}
+
+abbrev pub services-decision_size {𝓁} : services-decision_size-given {𝓁, _}
+services-decision_size = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub small-plain_name {𝓁} : small-plain_name-given {𝓁, _}
+small-plain_name = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub small-impl-Et-f-process_mp_images {𝓁} : small-impl-Et-f-process_mp_images-given {𝓁, _}
+small-impl-Et-f-process_mp_images = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub small-impl-Et-f-process_jpeg_hdr {𝓁} : small-impl-Et-f-process_jpeg_hdr-given {𝓁, _}
+small-impl-Et-f-process_jpeg_hdr = record {
+  loop-_i = λ now. ⊤;
+  name = λ now. ⊤;
+  name-measure = λ now. now.start;
+  value = λ now. ⊤;
+  value-measure = λ now. length now.rest - now.n;
+}
+
+abbrev pub small-impl-Et-f-process_print_im {𝓁} : small-impl-Et-f-process_print_im-given {𝓁, _}
+small-impl-Et-f-process_print_im = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub small-impl-Et-f-process_app12 {𝓁} : small-impl-Et-f-process_app12-given {𝓁, _}
+small-impl-Et-f-process_app12 = record {
+  loop-_i = λ now. ⊤;
+  run = λ now. ⊤;
+  run-measure = λ now. length now.token - now.n;
+}
+
+abbrev pub small-impl-Et-f-process_ducky {𝓁} : small-impl-Et-f-process_ducky-given {𝓁, _}
+small-impl-Et-f-process_ducky = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub small-impl-Et-f-process_scalado {𝓁} : small-impl-Et-f-process_scalado-given {𝓁, _}
+small-impl-Et-f-process_scalado = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub small-impl-Et-f-process_ocad {𝓁} : small-impl-Et-f-process_ocad-given {𝓁, _}
+small-impl-Et-f-process_ocad = record {
+  loop-_i = λ now. ⊤;
+  value = λ now. ⊤;
+  value-measure = λ now. length now.v - now.n;
+}
+
+abbrev pub small-impl-Et-f-process_jvc_text {𝓁} : small-impl-Et-f-process_jvc_text-given {𝓁, _}
+small-impl-Et-f-process_jvc_text = record {
+  loop-_i = λ now. ⊤;
+  name = λ now. ⊤;
+  name-measure = λ now. now.start;
+}
+
+abbrev pub small-impl-Et-f-process_tdhd {𝓁} : small-impl-Et-f-process_tdhd-given {𝓁, _}
+small-impl-Et-f-process_tdhd = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub small-word_length {𝓁} : small-word_length-given {𝓁, _}
+small-word_length = record {
+  word = λ now. ⊤;
+  word-measure = λ now. length now.d - now.n;
+}
+
+abbrev pub small-number_after {𝓁} : small-number_after-given {𝓁, _}
+small-number_after = record {
+  digits = λ now. ⊤;
+  digits-measure = λ now. length now.rest - now.n;
+}
+
+abbrev pub sony-decipher {𝓁} : sony-decipher-given {𝓁, _}
+sony-decipher = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub sony-decrypt {𝓁} : sony-decrypt-given {𝓁, _}
+sony-decrypt = record {
+  start = λ now. ⊤;
+  loop-i = λ now. ⊤;
+  loop-k = λ now. ⊤;
+}
+
+abbrev pub sony-impl-Et-f-process_more_info {𝓁} : sony-impl-Et-f-process_more_info-given {𝓁, _}
+sony-impl-Et-f-process_more_info = record {
+  loop-i = λ now. ⊤;
+  loop-id = λ now. ⊤;
+  others = λ now. ⊤;
+}
+
+abbrev pub sony-impl-Et-f-process_sony_pic {𝓁} : sony-impl-Et-f-process_sony_pic-given {𝓁, _}
+sony-impl-Et-f-process_sony_pic = record {
+  ids = λ now. ⊤;
+  texts = λ now. ⊤;
+  texts-measure = λ now. length now.d - now.at;
+  shown = λ now. now.from < now.at;
+  shown-measure = λ now. length now.d - now.at;
+  keys = λ now. ⊤;
+}
+
+abbrev pub sony-impl-Et-f-process_sr2 {𝓁} : sony-impl-Et-f-process_sr2-given {𝓁, _}
+sony-impl-Et-f-process_sr2 = record {
+  loop-w = λ now. ⊤;
+  directories = λ now. ⊤;
+}
+
+abbrev pub sony-sorted {𝓁} : sony-sorted-given {𝓁, _}
+sony-sorted = record {
+  loop-x = λ now. ⊤;
+  later = λ now. now.at ≤ length now.out;
+  later-measure = λ now. now.at;
+}
+
+abbrev pub tags-impl-Et-f-member {𝓁} : tags-impl-Et-f-member-given {𝓁, _}
+tags-impl-Et-f-member = record {
+  loop-p = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-host_keys {𝓁} : tags-impl-Et-f-host_keys-given {𝓁, _}
+tags-impl-Et-f-host_keys = record {
+  loop-i = λ now. ⊤;
+  loop-k = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-conv_value {𝓁} : tags-impl-Et-f-conv_value-given {𝓁, _}
+tags-impl-Et-f-conv_value = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-slot_of {𝓁} : tags-impl-Et-f-slot_of-given {𝓁, _}
+tags-impl-Et-f-slot_of = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-find_tag {𝓁} : tags-impl-Et-f-find_tag-given {𝓁, _}
+tags-impl-Et-f-find_tag = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-index_tag {𝓁} : tags-impl-Et-f-index_tag-given {𝓁, _}
+tags-impl-Et-f-index_tag = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-unindex_tag {𝓁} : tags-impl-Et-f-unindex_tag-given {𝓁, _}
+tags-impl-Et-f-unindex_tag = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-grow_index {𝓁} : tags-impl-Et-f-grow_index-given {𝓁, _}
+tags-impl-Et-f-grow_index = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-remove_tag {𝓁} : tags-impl-Et-f-remove_tag-given {𝓁, _}
+tags-impl-Et-f-remove_tag = record {
+  loop-info = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-mentions {𝓁} : tags-impl-Et-f-mentions-given {𝓁, _}
+tags-impl-Et-f-mentions = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-tag_info {𝓁} : tags-impl-Et-f-tag_info-given {𝓁, _}
+tags-impl-Et-f-tag_info = record {
+  loop-k = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-warn_as {𝓁} : tags-impl-Et-f-warn_as-given {𝓁, _}
+tags-impl-Et-f-warn_as = record {
+  known = λ now. ⊤;
+  known-measure = λ now. length now.self.warned - now.i;
+}
+
+abbrev pub tags-impl-Et-f-raw_conv {𝓁} : tags-impl-Et-f-raw_conv-given {𝓁, _}
+tags-impl-Et-f-raw_conv = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-list_of {𝓁} : tags-impl-Et-f-list_of-given {𝓁, _}
+tags-impl-Et-f-list_of = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-drop_list_tag {𝓁} : tags-impl-Et-f-drop_list_tag-given {𝓁, _}
+tags-impl-Et-f-drop_list_tag = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-drop_low_priority {𝓁} : tags-impl-Et-f-drop_low_priority-given {𝓁, _}
+tags-impl-Et-f-drop_low_priority = record {
+  loop-d = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-is_low_priority {𝓁} : tags-impl-Et-f-is_low_priority-given {𝓁, _}
+tags-impl-Et-f-is_low_priority = record {
+  loop-d = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-rename_uses {𝓁} : tags-impl-Et-f-rename_uses-given {𝓁, _}
+tags-impl-Et-f-rename_uses = record {
+  uses = λ now. ⊤;
+  uses-measure = λ now. length now.self.comp_keys - now.i;
+}
+
+abbrev pub tags-impl-Et-f-count_outside {𝓁} : tags-impl-Et-f-count_outside-given {𝓁, _}
+tags-impl-Et-f-count_outside = record {
+  places = λ now. ⊤;
+  places-measure = λ now. length now.self.outside - now.i;
+}
+
+abbrev pub tags-impl-Et-f-processed_place {𝓁} : tags-impl-Et-f-processed_place-given {𝓁, _}
+tags-impl-Et-f-processed_place = record {
+  halves = λ now. ⊤;
+  halves-measure = λ now. now.to - now.from;
+}
+
+abbrev pub tags-impl-Et-f-convert {𝓁} : tags-impl-Et-f-convert-given {𝓁, _}
+tags-impl-Et-f-convert = record {
+  items = λ now. ⊤;
+  loop-item = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-convert_parts {𝓁} : tags-impl-Et-f-convert_parts-given {𝓁, _}
+tags-impl-Et-f-convert_parts = record {
+  order = λ now. ⊤;
+  group = λ now. ⊤;
+  loop-item = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-is_repeat {𝓁} : tags-impl-Et-f-is_repeat-given {𝓁, _}
+tags-impl-Et-f-is_repeat = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-gather {𝓁} : tags-impl-Et-f-gather-given {𝓁, _}
+tags-impl-Et-f-gather = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-decode_bits {𝓁} : tags-impl-Et-f-decode_bits-given {𝓁, _}
+tags-impl-Et-f-decode_bits = record {
+  loop-w = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-words {𝓁} : tags-impl-Et-f-words-given {𝓁, _}
+tags-impl-Et-f-words = record {
+  loop-w = λ now. ⊤;
+}
+
+abbrev pub tags-impl-Et-f-group_matches {𝓁} : tags-impl-Et-f-group_matches-given {𝓁, _}
+tags-impl-Et-f-group_matches = record {
+  loop-n = λ now. ⊤;
+  parts = λ now. ⊤;
+  parts-measure = λ now. now.turns;
+}
+
+abbrev pub tags-impl-Et-f-keys_of {𝓁} : tags-impl-Et-f-keys_of-given {𝓁, _}
+tags-impl-Et-f-keys_of = record {
+  copies = λ now. ⊤;
+  copies-measure = λ now. now.i;
+}
+
+abbrev pub tags-leading_number {𝓁} : tags-leading_number-given {𝓁, _}
+tags-leading_number = record {
+  digits = λ now. ⊤;
+  digits-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub tags-words_of {𝓁} : tags-words_of-given {𝓁, _}
+tags-words_of = record {
+  bytes = λ now. now.from ≤ now.i;
+  bytes-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub tags-describe {𝓁} : tags-describe-given {𝓁, _}
+tags-describe = record {
+  loop-b = λ now. ⊤;
+  digits = λ now. ⊤;
+}
+
+abbrev pub tags-spaced {𝓁} : tags-spaced-given {𝓁, _}
+tags-spaced = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.t - now.i;
+}
+
+abbrev pub tiff-impl-Et-f-process_geotiff {𝓁} : tiff-impl-Et-f-process_geotiff-given {𝓁, _}
+tiff-impl-Et-f-process_geotiff = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub trailers-jpeg_end {𝓁} : trailers-jpeg_end-given {𝓁, _}
+trailers-jpeg_end = record {
+  loop-_i = λ now. ⊤;
+  fill = λ now. ⊤;
+  fill-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub trailers-impl-Et-f-process_trailers {𝓁} : trailers-impl-Et-f-process_trailers-given {𝓁, _}
+trailers-impl-Et-f-process_trailers = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub trailers-impl-Et-f-foto_station_trailer {𝓁} : trailers-impl-Et-f-foto_station_trailer-given {𝓁, _}
+trailers-impl-Et-f-foto_station_trailer = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub trailers-impl-Et-f-afcp_trailer {𝓁} : trailers-impl-Et-f-afcp_trailer-given {𝓁, _}
+trailers-impl-Et-f-afcp_trailer = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub trailers-impl-Et-f-nikon_app_trailer {𝓁} : trailers-impl-Et-f-nikon_app_trailer-given {𝓁, _}
+trailers-impl-Et-f-nikon_app_trailer = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub trailers-impl-Et-f-one_plus_trailer {𝓁} : trailers-impl-Et-f-one_plus_trailer-given {𝓁, _}
+trailers-impl-Et-f-one_plus_trailer = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub trailers-impl-Et-f-google_trailer {𝓁} : trailers-impl-Et-f-google_trailer-given {𝓁, _}
+trailers-impl-Et-f-google_trailer = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub trailers-jpeg_start {𝓁} : trailers-jpeg_start-given {𝓁, _}
+trailers-jpeg_start = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub trailers-film_start {𝓁} : trailers-film_start-given {𝓁, _}
+trailers-film_start = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-call_list {𝓁} : vm-impl-Et-f-call_list-given {𝓁, _}
+vm-impl-Et-f-call_list = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-body {𝓁} : vm-impl-Et-f-body-given {𝓁, _}
+vm-impl-Et-f-body = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-repeat {𝓁} : vm-impl-Et-f-repeat-given {𝓁, _}
+vm-impl-Et-f-repeat = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-foreach {𝓁} : vm-impl-Et-f-foreach-given {𝓁, _}
+vm-impl-Et-f-foreach = record {
+  loop-k = λ now. ⊤;
+  loop-item = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-single {𝓁} : vm-impl-Et-f-single-given {𝓁, _}
+vm-impl-Et-f-single = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-assign_list {𝓁} : vm-impl-Et-f-assign_list-given {𝓁, _}
+vm-impl-Et-f-assign_list = record {
+  loop-i = λ now. ⊤;
+  rest = λ now. ⊤;
+  rest-measure = λ now. length now.items - now.next;
+  loop-k = λ now. ⊤;
+  named = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-pairs {𝓁} : vm-impl-Et-f-pairs-given {𝓁, _}
+vm-impl-Et-f-pairs = record {
+  pairs = λ now. ⊤;
+  pairs-measure = λ now. length now.items - now.i;
+}
+
+abbrev pub vm-impl-Et-f-ev {𝓁} : vm-impl-Et-f-ev-given {𝓁, _}
+vm-impl-Et-f-ev = record {
+  loop-i = λ now. ⊤;
+  items = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-closure {𝓁} : vm-impl-Et-f-closure-given {𝓁, _}
+vm-impl-Et-f-closure = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-evl {𝓁} : vm-impl-Et-f-evl-given {𝓁, _}
+vm-impl-Et-f-evl = record {
+  loop-i = λ now. ⊤;
+  loop-k = λ now. ⊤;
+  places = λ now. ⊤;
+  keys = λ now. ⊤;
+  numbers = λ now. ⊤;
+  times = λ now. ⊤;
+  mapped = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-declares {𝓁} : vm-impl-Et-f-declares-given {𝓁, _}
+vm-impl-Et-f-declares = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-sort {𝓁} : vm-impl-Et-f-sort-given {𝓁, _}
+vm-impl-Et-f-sort = record {
+  loop-item = λ now. ⊤;
+  halves = λ now. now.high ≤ length now.sorted;
+  halves-measure = λ now. now.high - now.low;
+}
+
+abbrev pub vm-impl-Et-f-binary {𝓁} : vm-impl-Et-f-binary-given {𝓁, _}
+vm-impl-Et-f-binary = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-regex {𝓁} : vm-impl-Et-f-regex-given {𝓁, _}
+vm-impl-Et-f-regex = record {
+  loop-x = λ now. ⊤;
+  loop-known = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-capture {𝓁} : vm-impl-Et-f-capture-given {𝓁, _}
+vm-impl-Et-f-capture = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-position_of {𝓁} : vm-impl-Et-f-position_of-given {𝓁, _}
+vm-impl-Et-f-position_of = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-set_pos {𝓁} : vm-impl-Et-f-set_pos-given {𝓁, _}
+vm-impl-Et-f-set_pos = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-push_groups {𝓁} : vm-impl-Et-f-push_groups-given {𝓁, _}
+vm-impl-Et-f-push_groups = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub vm-impl-Et-f-matches {𝓁} : vm-impl-Et-f-matches-given {𝓁, _}
+vm-impl-Et-f-matches = record {
+  all = λ now. ⊤;
+  all-measure = λ now. (now.len + 1) - now.at;
+}
+
+abbrev pub vm-whole_power {𝓁} : vm-whole_power-given {𝓁, _}
+vm-whole_power = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub vm-combine {𝓁} : vm-combine-given {𝓁, _}
+vm-combine = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub xmp-impl-Et-f-process_xml {𝓁} : xmp-impl-Et-f-process_xml-given {𝓁, _}
+xmp-impl-Et-f-process_xml = record {
+  loop-k = λ now. ⊤;
+}
+
+abbrev pub xmp-impl-Et-f-elements {𝓁} : xmp-impl-Et-f-elements-given {𝓁, _}
+xmp-impl-Et-f-elements = record {
+  elements = λ now. ⊤;
+  elements-measure = λ now. length now.d - now.from;
+}
+
+abbrev pub xmp-impl-Et-f-element {𝓁} : xmp-impl-Et-f-element-given {𝓁, _}
+xmp-impl-Et-f-element = record {
+  node = λ now. ⊤;
+}
+
+abbrev pub xmp-impl-Et-f-is_in_description {𝓁} : xmp-impl-Et-f-is_in_description-given {𝓁, _}
+xmp-impl-Et-f-is_in_description = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub xmp-impl-Et-f-save_blank {𝓁} : xmp-impl-Et-f-save_blank-given {𝓁, _}
+xmp-impl-Et-f-save_blank = record {
+  loop-x = λ now. ⊤;
+  nodes = λ now. ⊤;
+  nodes-measure = λ now. length now.path - now.from;
+}
+
+abbrev pub xmp-impl-Et-f-found_nodes {𝓁} : xmp-impl-Et-f-found_nodes-given {𝓁, _}
+xmp-impl-Et-f-found_nodes = record {
+  nodes = λ now. ⊤;
+  places = λ now. ⊤;
+  values = λ now. ⊤;
+  unused = λ now. ⊤;
+}
+
+abbrev pub xmp-impl-Et-f-found_blank {𝓁} : xmp-impl-Et-f-found_blank-given {𝓁, _}
+xmp-impl-Et-f-found_blank = record {
+  names = λ now. ⊤;
+}
+
+abbrev pub xmp-impl-Et-f-is_inside {𝓁} : xmp-impl-Et-f-is_inside-given {𝓁, _}
+xmp-impl-Et-f-is_inside = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub xmp-add_node {𝓁} : xmp-add_node-given {𝓁, _}
+xmp-add_node = record {
+  nodes = λ now. ⊤;
+  nodes-measure = λ now. length now.nodes - now.at;
+  places = λ now. ⊤;
+  places-measure = λ now. length now.node.before - now.place;
+  values = λ now. ⊤;
+  values-measure = λ now. length now.node.values - now.i;
+}
+
+abbrev pub xmp-is_blank {𝓁} : xmp-is_blank-given {𝓁, _}
+xmp-is_blank = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub xmp-is_meta {𝓁} : xmp-is_meta-given {𝓁, _}
+xmp-is_meta = record {
+  loop-name = λ now. ⊤;
+}
+
+abbrev pub xmp-head_of {𝓁} : xmp-head_of-given {𝓁, _}
+xmp-head_of = record {
+  pieces = λ now. ⊤;
+  pieces-measure = λ now. length now.file - now.at;
+  loop-b = λ now. ⊤;
+  comments = λ now. ⊤;
+  comments-measure = λ now. length now.out;
+  ends = λ now. ⊤;
+  ends-measure = λ now. length now.out - now.from;
+}
+
+abbrev pub xmp-spaced {𝓁} : xmp-spaced-given {𝓁, _}
+xmp-spaced = record {
+  loop-c = λ now. ⊤;
+  loop-_k = λ now. ⊤;
+}
+
+abbrev pub xmp-units_of_packet {𝓁} : xmp-units_of_packet-given {𝓁, _}
+xmp-units_of_packet = record {
+  loop-size = λ now. ⊤;
+  loop-big = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub xmp-starts_loosely {𝓁} : xmp-starts_loosely-given {𝓁, _}
+xmp-starts_loosely = record {
+  loop-c = λ now. ⊤;
+  zeros = λ now. ⊤;
+  zeros-measure = λ now. length now.rest - now.i;
+}
+
+abbrev pub xmp-characters {𝓁} : xmp-characters-given {𝓁, _}
+xmp-characters = record {
+  units = λ now. ⊤;
+  units-measure = λ now. length now.d - now.from;
+}
+
+abbrev pub xmp-encoded_once {𝓁} : xmp-encoded_once-given {𝓁, _}
+xmp-encoded_once = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub xmp-narrowed {𝓁} : xmp-narrowed-given {𝓁, _}
+xmp-narrowed = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub xmp_names-impl-Et-f-attributes {𝓁} : xmp_names-impl-Et-f-attributes-given {𝓁, _}
+xmp_names-impl-Et-f-attributes = record {
+  attributes = λ now. ⊤;
+  attributes-measure = λ now. length now.d - now.from;
+  same = λ now. now.i ≤ length now.all;
+  same-measure = λ now. now.i;
+}
+
+abbrev pub xmp_names-impl-Et-f-rename {𝓁} : xmp_names-impl-Et-f-rename-given {𝓁, _}
+xmp_names-impl-Et-f-rename = record {
+  attributes = λ now. ⊤;
+  attributes-measure = λ now. length now.all - now.i;
+}
+
+abbrev pub xmp_names-impl-Et-f-prefix {𝓁} : xmp_names-impl-Et-f-prefix-given {𝓁, _}
+xmp_names-impl-Et-f-prefix = record {
+  inner_first = λ now. now.i ≤ length now.p.now.prefixes;
+  inner_first-measure = λ now. now.i;
+}
+
+abbrev pub xmp_names-impl-Et-f-set_prefix {𝓁} : xmp_names-impl-Et-f-set_prefix-given {𝓁, _}
+xmp_names-impl-Et-f-set_prefix = record {
+  own = λ now. ⊤;
+  own-measure = λ now. length now.p.prefixes - now.i;
+}
+
+abbrev pub xmp_names-impl-Et-f-declare {𝓁} : xmp_names-impl-Et-f-declare-given {𝓁, _}
+xmp_names-impl-Et-f-declare = record {
+  loop-own = λ now. ⊤;
+}
+
+abbrev pub xmp_names-impl-Et-f-spare_prefix {𝓁} : xmp_names-impl-Et-f-spare_prefix-given {𝓁, _}
+xmp_names-impl-Et-f-spare_prefix = record {
+  loop-_i = λ now. ⊤;
+  spaces = λ now. ⊤;
+}
+
+abbrev pub xmp_names-impl-Et-f-other_version {𝓁} : xmp_names-impl-Et-f-other_version-given {𝓁, _}
+xmp_names-impl-Et-f-other_version = record {
+  loop-known = λ now. ⊤;
+}
+
+abbrev pub xmp_names-impl-Et-f-is_ignored {𝓁} : xmp_names-impl-Et-f-is_ignored-given {𝓁, _}
+xmp_names-impl-Et-f-is_ignored = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub xmp_names-impl-Et-f-shorthand {𝓁} : xmp_names-impl-Et-f-shorthand-given {𝓁, _}
+xmp_names-impl-Et-f-shorthand = record {
+  loop-a = λ now. ⊤;
+}
+
+abbrev pub xmp_structs-impl-Et-f-restore_structs {𝓁} : xmp_structs-impl-Et-f-restore_structs-given {𝓁, _}
+xmp_structs-impl-Et-f-restore_structs = record {
+  loop-n = λ now. ⊤;
+  filled = λ now. ⊤;
+  own = λ now. ⊤;
+}
+
+abbrev pub xmp_structs-impl-Et-f-root_of {𝓁} : xmp_structs-impl-Et-f-root_of-given {𝓁, _}
+xmp_structs-impl-Et-f-root_of = record {
+  loop-step = λ now. ⊤;
+  marks = λ now. ⊤;
+  marks-measure = λ now. length now.space;
+}
+
+abbrev pub xmp_structs-impl-Et-f-place {𝓁} : xmp_structs-impl-Et-f-place-given {𝓁, _}
+xmp_structs-impl-Et-f-place = record {
+  names = λ now. ⊤;
+  names-measure = λ now. length now.path - now.i;
+  items = λ now. (now.i < now.end) × (now.end ≤ length now.path.now);
+  items-measure = λ now. length now.path - now.end;
+  inner = λ now. ⊤;
+}
+
+abbrev pub xmp_structs-impl-Et-f-fill_gaps {𝓁} : xmp_structs-impl-Et-f-fill_gaps-given {𝓁, _}
+xmp_structs-impl-Et-f-fill_gaps = record {
+  gaps = λ now. ⊤;
+  members = λ now. ⊤;
+}
+
+abbrev pub xmp_structs-impl-Et-f-flatten {𝓁} : xmp_structs-impl-Et-f-flatten-given {𝓁, _}
+xmp_structs-impl-Et-f-flatten = record {
+  loop-name = λ now. ⊤;
+  fields = λ now. ⊤;
+}
+
+abbrev pub xmp_structs-impl-Et-f-convert_field {𝓁} : xmp_structs-impl-Et-f-convert_field-given {𝓁, _}
+xmp_structs-impl-Et-f-convert_field = record {
+  members = λ now. ⊤;
+  items = λ now. ⊤;
+}
+
+abbrev pub xmp_tags-impl-Draft-has {𝓁} : xmp_tags-impl-Draft-has-given {𝓁, _}
+xmp_tags-impl-Draft-has = record {
+  loop-g = λ now. ⊤;
+}
+
+abbrev pub xmp_tags-impl-Draft-remove {𝓁} : xmp_tags-impl-Draft-remove-given {𝓁, _}
+xmp_tags-impl-Draft-remove = record {
+  loop-g = λ now. ⊤;
+}
+
+abbrev pub xmp_tags-impl-Et-f-tag_id {𝓁} : xmp_tags-impl-Et-f-tag_id-given {𝓁, _}
+xmp_tags-impl-Et-f-tag_id = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub xmp_tags-impl-Et-f-place_of {𝓁} : xmp_tags-impl-Et-f-place_of-given {𝓁, _}
+xmp_tags-impl-Et-f-place_of = record {
+  loop-x = λ now. ⊤;
+  allowed = λ now. ⊤;
+}
+
+abbrev pub xmp_tags-impl-Et-f-short_space {𝓁} : xmp_tags-impl-Et-f-short_space-given {𝓁, _}
+xmp_tags-impl-Et-f-short_space = record {
+  loop-own = λ now. ⊤;
+}
+
+abbrev pub xmp_tags-impl-Et-f-long_space {𝓁} : xmp_tags-impl-Et-f-long_space-given {𝓁, _}
+xmp_tags-impl-Et-f-long_space = record {
+  loop-own = λ now. ⊤;
+}
+
+abbrev pub xmp_tags-impl-Et-f-definition {𝓁} : xmp_tags-impl-Et-f-definition-given {𝓁, _}
+xmp_tags-impl-Et-f-definition = record {
+  names = λ now. ⊤;
+  starts = λ now. ⊤;
+}
+
+abbrev pub xmp_tags-impl-Et-f-own_groups {𝓁} : xmp_tags-impl-Et-f-own_groups-given {𝓁, _}
+xmp_tags-impl-Et-f-own_groups = record {
+  loop-own = λ now. ⊤;
+}
+
+abbrev pub xmp_tags-impl-Et-f-field_draft {𝓁} : xmp_tags-impl-Et-f-field_draft-given {𝓁, _}
+xmp_tags-impl-Et-f-field_draft = record {
+  outer = λ now. now.i ≤ length now.names.now - 1;
+  outer-measure = λ now. now.i;
+  inner = λ now. ⊤;
+}
+
+abbrev pub xmp_tags-impl-Et-f-name_step {𝓁} : xmp_tags-impl-Et-f-name_step-given {𝓁, _}
+xmp_tags-impl-Et-f-name_step = record {
+  steps = λ now. now.n ≤ now.i;
+  steps-measure = λ now. length now.path - now.i;
+}
+
+abbrev pub xmp_tags-impl-Et-f-found_xmp {𝓁} : xmp_tags-impl-Et-f-found_xmp-given {𝓁, _}
+xmp_tags-impl-Et-f-found_xmp = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub xmp_tags-impl-Et-f-xmp_value {𝓁} : xmp_tags-impl-Et-f-xmp_value-given {𝓁, _}
+xmp_tags-impl-Et-f-xmp_value = record {
+  odd = λ now. ⊤;
+}
+
+abbrev pub xmp_tags-impl-Et-f-set_binary {𝓁} : xmp_tags-impl-Et-f-set_binary-given {𝓁, _}
+xmp_tags-impl-Et-f-set_binary = record {
+  tags = λ now. ⊤;
+  tags-measure = λ now. 4294967295 - now.n;
+  lists = λ now. ⊤;
+  lists-measure = λ now. length now.self.list_tags - now.k;
+}
+
+abbrev pub xmp_text-blanks {𝓁} : xmp_text-blanks-given {𝓁, _}
+xmp_text-blanks = record {
+  blanks = λ now. now.i ≤ length now.d.now;
+  blanks-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub xmp_text-digits {𝓁} : xmp_text-digits-given {𝓁, _}
+xmp_text-digits = record {
+  digits = λ now. now.i ≤ length now.d.now;
+  digits-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub xmp_text-name_length {𝓁} : xmp_text-name_length-given {𝓁, _}
+xmp_text-name_length = record {
+  name = λ now. ⊤;
+  name-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub xmp_text-next_tag {𝓁} : xmp_text-next_tag-given {𝓁, _}
+xmp_text-next_tag = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub xmp_text-close_of {𝓁} : xmp_text-close_of-given {𝓁, _}
+xmp_text-close_of = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub xmp_text-strip_comments {𝓁} : xmp_text-strip_comments-given {𝓁, _}
+xmp_text-strip_comments = record {
+  comments = λ now. ⊤;
+  comments-measure = λ now. length now.d - now.from;
+}
+
+abbrev pub xmp_text-next_attribute {𝓁} : xmp_text-next_attribute-given {𝓁, _}
+xmp_text-next_attribute = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub xmp_text-quoted_after {𝓁} : xmp_text-quoted_after-given {𝓁, _}
+xmp_text-quoted_after = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.d - now.i;
+  loop-name = λ now. ⊤;
+  value = λ now. ⊤;
+  value-measure = λ now. length now.rest - now.n;
+}
+
+abbrev pub xmp_text-entity {𝓁} : xmp_text-entity-given {𝓁, _}
+xmp_text-entity = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub xmp_text-unescape {𝓁} : xmp_text-unescape-given {𝓁, _}
+xmp_text-unescape = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.t - now.i;
+}
+
+abbrev pub xmp_text-unescape_all {𝓁} : xmp_text-unescape_all-given {𝓁, _}
+xmp_text-unescape_all = record {
+  sections = λ now. ⊤;
+  sections-measure = λ now. length now.t - now.from;
+}
+
+abbrev pub xmp_text-looks_like {𝓁} : xmp_text-looks_like-given {𝓁, _}
+xmp_text-looks_like = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.shape - now.i;
+}
+
+abbrev pub xmp_text-xmp_date {𝓁} : xmp_text-xmp_date-given {𝓁, _}
+xmp_text-xmp_date = record {
+  zone = λ now. ⊤;
+  zone-measure = λ now. length now.zone - now.n;
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub xmp_text-standard_language {𝓁} : xmp_text-standard_language-given {𝓁, _}
+xmp_text-standard_language = record {
+  letters = λ now. ⊤;
+  letters-measure = λ now. length now.t - now.n;
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub xmp_text-has_lower {𝓁} : xmp_text-has_lower-given {𝓁, _}
+xmp_text-has_lower = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub xmp_text-camel {𝓁} : xmp_text-camel-given {𝓁, _}
+xmp_text-camel = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.low - now.i;
+}
+
+abbrev pub xmp_text-tag_name {𝓁} : xmp_text-tag_name-given {𝓁, _}
+xmp_text-tag_name = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub xmp_text-is_prefix {𝓁} : xmp_text-is_prefix-given {𝓁, _}
+xmp_text-is_prefix = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub xmp_text-version_of {𝓁} : xmp_text-version_of-given {𝓁, _}
+xmp_text-version_of = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.uri - now.i;
+}
+
+abbrev pub xmp_text-describes {𝓁} : xmp_text-describes-given {𝓁, _}
+xmp_text-describes = record {
+  loop-kind = λ now. ⊤;
+}

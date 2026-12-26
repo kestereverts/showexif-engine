@@ -1,0 +1,214 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The list of cities, and what it says of a place: the city nearest to a position, and what is known of a city.
+
+#![total]
+
+mod load;
+mod search;
+
+use base::bytes::{find_byte, part, tail};
+use base::floats::{F, is_negative, number_text, push_fixed, read_float, unsigned};
+
+pub use search::Found;
+
+
+/// A part of the data.
+#[derive(Clone, Copy)]
+struct Span {
+    at: u32,
+    len: u32,
+}
+
+#[derive(Clone, Copy)]
+struct City {
+    /// From the south pole and from the date line, in steps of which 2^20 go around the whole range.
+    lat: u32,
+    lon: u32,
+    name: Span,
+    region: u16,
+    subregion: u16,
+    zone: u16,
+    country: u8,
+    /// The number of people: its power of ten and first digit, and its second digit.
+    people: u8,
+    more_people: u8,
+    feature: u8,
+}
+
+/// The lowest and highest position of a few cities that follow each other in the list.
+#[derive(Clone, Copy)]
+struct Area {
+    south: u32,
+    north: u32,
+    west: u32,
+    east: u32,
+}
+/// How many cities an area has. Neighbours in the list are mostly neighbours on Earth too.
+const AREA: usize = 32;
+
+#[derive(Drop)]
+pub struct Cities {
+    d: Vec<u8>,
+    cities: Vec<City>,
+    areas: Vec<Area>,
+    /// The numbers of the cities with over 300,000 people.
+    large: Vec<usize>,
+    countries: Vec<Span>,
+    regions: Vec<Span>,
+    subregions: Vec<Span>,
+    zones: Vec<Span>,
+    features: Vec<Span>,
+    ghost cities_fit: {
+        specs.AllFit (length d) (length countries) (length regions) (length subregions) cities
+    },
+    ghost countries_inside: { specs.AllInside (length d) countries },
+    ghost regions_inside: { specs.AllInside (length d) regions },
+    ghost subregions_inside: { specs.AllInside (length d) subregions },
+    ghost zones_inside: { specs.AllInside (length d) zones },
+    ghost features_inside: { specs.AllInside (length d) features },
+}
+
+impl Cities {
+    /// Reads a list. None if it is damaged.
+    pub fn new(d: Vec<u8>) -> Option<Cities> {
+        load::load(d)
+    }
+    pub fn count(&self) -> usize {
+        self.cities.len()
+    }
+    fn text(&self, s: Span) -> &[u8]
+        requires { specs.Inside (length self.now.d) s }
+        ensures { result.now ≡ specs.text self.now.d s }
+    {
+        let from = s.at as usize;
+        &self.d[from..from + s.len as usize]
+    }
+    /// A line of one of the lists. Empty if it isn't there.
+    fn line(&self, list: &[Span], i: usize) -> &[u8]
+        requires { specs.AllInside (length self.now.d) list.now }
+        ensures { result.now ≡ specs.line self.now.d list.now i }
+    {
+        if i < list.len() { self.text(list[i]) } else { &[] }
+    }
+
+    /// How many cities have this name and lie in all of these places, and the number of the first one. A place is a
+    /// country, its code, a region or a subregion. Capitals make no difference.
+    pub fn named(&self, name: &[u8], places: &[&[u8]]) -> (usize, usize)
+        ensures count {
+            specs.Counted (λ c. specs.IsNamed self.now c name.now places.now) self.now.cities result.0
+        }
+        ensures first {
+            0 < result.0 → specs.IsNamedAt self.now result.1 name.now places.now
+        }
+    {
+        let mut count: usize = 0;
+        let mut first = 0;
+        let mut i = 0;
+        // inv: (.i ≤ length .self.now.cities) × (.count ≤ .i)
+        //      × specs.Counted (λ c. specs.IsNamed .self.now c .name.now .places.now) (take .i .self.now.cities) .count
+        //      × (0 < .count → specs.IsNamedAt .self.now .first .name.now .places.now)
+        // size: length .self.cities - .i
+        'cities: while i < self.cities.len() {
+            if self.is_named(&self.cities[i], name, places) {
+                if count == 0 {
+                    first = i;
+                }
+                count += 1;
+            }
+            i += 1;
+        }
+        (count, first)
+    }
+    fn is_named(&self, c: &City, name: &[u8], places: &[&[u8]]) -> bool
+        requires { specs.FitsIn self.now c.now }
+        ensures { result ≡ true ↔ specs.IsNamed self.now c.now name.now places.now }
+    {
+        self.text(c.name).eq_ignore_ascii_case(name) && self.is_in_all(c, places)
+    }
+    fn is_in_all(&self, c: &City, places: &[&[u8]]) -> bool
+        requires { specs.FitsIn self.now c.now }
+        ensures {
+            result ≡ true
+              ↔ specs.LiesInAll self.now.d self.now.countries self.now.regions self.now.subregions c.now places.now
+        }
+    {
+        // inv: specs.LiesInAll .self.now.d .self.now.countries .self.now.regions .self.now.subregions .c.now .p-iterator
+        //      ↔ specs.LiesInAll .self.now.d .self.now.countries .self.now.regions .self.now.subregions .c.now .places.now
+        for &p in places {
+            if !self.is_in(c, p) {
+                return false;
+            }
+        }
+        true
+    }
+    fn is_in(&self, c: &City, place: &[u8]) -> bool
+        requires { specs.FitsIn self.now c.now }
+        ensures {
+            result ≡ true
+              ↔ specs.LiesIn self.now.d self.now.countries self.now.regions self.now.subregions c.now place.now
+        }
+    {
+        let country = self.line(&self.countries, c.country as usize);
+        part(country, 0, 2).eq_ignore_ascii_case(place)
+            || tail(country, 2).eq_ignore_ascii_case(place)
+            || self.line(&self.regions, c.region as usize).eq_ignore_ascii_case(place)
+            || self.line(&self.subregions, c.subregion as usize).eq_ignore_ascii_case(place)
+    }
+
+    /// The tags that describe a city, without the `Geolocation` that their names start with. Those of which the list
+    /// says nothing are left out.
+    pub fn details(&self, city: usize) -> Vec<(&'static [u8], Vec<u8>)> {
+        let mut out = Vec::new();
+        let Some(&c) = self.cities.get(city) else { return out };
+        let country = self.line(&self.countries, c.country as usize);
+        let feature = self.line(&self.features, c.feature as usize);
+        let (code, kind) = match find_byte(feature, b' ') {
+            Some(i) => (part(feature, 0, i), tail(feature, i.wrapping_add(1))),
+            None => (feature, part(feature, 0, 0)),
+        };
+        always(&mut out, b"City", self.text(c.name));
+        known(&mut out, b"Region", self.line(&self.regions, c.region as usize));
+        known(&mut out, b"Subregion", self.line(&self.subregions, c.subregion as usize));
+        always(&mut out, b"CountryCode", part(country, 0, 2));
+        known(&mut out, b"Country", tail(country, 2));
+        known(&mut out, b"TimeZone", self.line(&self.zones, c.zone as usize));
+        always(&mut out, b"FeatureCode", if code.is_empty() { b"Other" } else { code });
+        known(&mut out, b"FeatureType", kind);
+        always(&mut out, b"Population", &population(&c));
+        always(&mut out, b"Position", &position(&c));
+        out
+    }
+}
+
+fn always(out: &mut Vec<(&'static [u8], Vec<u8>)>, name: &'static [u8], value: &[u8]) {
+    out.push((name, base::bytes::copy(value)));
+}
+fn known(out: &mut Vec<(&'static [u8], Vec<u8>)>, name: &'static [u8], value: &[u8]) {
+    if !value.is_empty() && value != b"0" {
+        always(out, name, value);
+    }
+}
+fn population(c: &City) -> Vec<u8> {
+    // Such as 5.3e5. A damaged list can have a second digit above 9, which then counts for more.
+    let tenths = (c.people & 15) as u64 * 10 + c.more_people as u64;
+    let mut t = Vec::new();
+    base::numbers::push_unsigned(&mut t, tenths);
+    t.push(b'e');
+    base::numbers::push_int(&mut t, (c.people >> 4) as i64 - 1);
+    number_text(read_float(&t))
+}
+fn position(c: &City) -> Vec<u8> {
+    let mut out = Vec::new();
+    push_degrees(&mut out, c.lat, 180.0);
+    out.push(b' ');
+    push_degrees(&mut out, c.lon, 360.0);
+    out
+}
+fn push_degrees(out: &mut Vec<u8>, n: u32, range: F) {
+    let degrees = unsigned(n as u64) * range / 1048576.0 - range / 2.0;
+    if is_negative(degrees) {
+        out.push(b'-');
+    }
+    push_fixed(out, degrees, 4);
+}

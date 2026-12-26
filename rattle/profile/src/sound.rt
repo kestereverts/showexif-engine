@@ -1,0 +1,287 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Checks that all parts of a profile are in their range. `specs` says what that means, by the same names.
+
+use crate::{Curve, Field, Profile, Steps, Table, Value};
+
+fn is_within(limit: u32, n: u32) -> bool
+    requires { (1 ≤ limit) × (limit ≤ 16) }
+    ensures { result ≡ true → specs.IsWithin limit n }
+{
+    n <= limit * 0x1_0000 || n >= (0xffff_ffff - limit * 0x1_0000) + 1
+}
+fn are_within(limit: u32, list: &[u32]) -> bool
+    requires { (1 ≤ limit) × (limit ≤ 16) }
+    ensures { result ≡ true → specs.AreWithin limit list.now }
+{
+    // inv: specs.AreWithin .limit .n-iterator → specs.AreWithin .limit .list.now
+    for &n in list {
+        if !is_within(limit, n) {
+            return false;
+        }
+    }
+    true
+}
+fn are_rising(list: &[u16]) -> bool
+    ensures { result ≡ true → specs.AreRising 1028 0 list.now }
+{
+    let mut least: u16 = 0;
+    // inv: specs.AreRising 1028 .least .n-iterator → specs.AreRising 1028 0 .list.now
+    for &n in list {
+        if n < least || n as u32 > least as u32 + 1028 {
+            return false;
+        }
+        least = n;
+    }
+    true
+}
+fn are_points(list: &[u16]) -> bool
+    ensures { result ≡ true → specs.ArePoints list.now }
+{
+    match list {
+        [] => true,
+        [n] => *n <= 1280,
+        _ => list.len() >= 256 && are_rising(list),
+    }
+}
+fn fractions(kind: u8) -> usize
+    ensures { result ≡ specs.fractions kind }
+{
+    match kind {
+        0 => 1,
+        1 => 3,
+        2 => 4,
+        3 => 5,
+        4 => 7,
+        _ => 0,
+    }
+}
+fn is_curve(it: &Curve) -> bool
+    ensures { result ≡ true → specs.IsCurve it.now }
+{
+    match it {
+        Curve::Points(points) => are_points(points),
+        Curve::Formula(kind, values) => *kind <= 4 && values.len() == fractions(*kind) && are_within(16, values),
+    }
+}
+fn are_curves(list: &[Curve]) -> bool
+    ensures { result ≡ true → specs.AreCurves list.now }
+{
+    // inv: specs.AreCurves .it-iterator → specs.AreCurves .list.now
+    for it in list {
+        if !is_curve(it) {
+            return false;
+        }
+    }
+    true
+}
+/// The product of these, if it isn't far too large.
+fn product(list: &[u8]) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → (n ≡ specs.product list.now) × (n ≤ 67108864) }
+{
+    let mut n: usize = 1;
+    // inv: (.n ≤ 67108864) × (.n * specs.product .g-iterator ≡ specs.product .list.now)
+    for &g in list {
+        if n > 0x400_0000 / 256 {
+            return None;
+        }
+        n *= g as usize;
+    }
+    Some(n)
+}
+fn power(base: u8, times: u8) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → (n ≡ specs.power base times) × (n ≤ 67108864) }
+{
+    let mut n: usize = 1;
+    // inv: (.n ≤ 67108864) × (.n * specs.power .base (._i-end - ._i) ≡ specs.power .base .times) × (._i ≤ ._i-end)
+    for _i in 0..times {
+        if n > 0x400_0000 / 256 {
+            return None;
+        }
+        n *= base as usize;
+    }
+    Some(n)
+}
+fn is_table(it: &Table) -> bool
+    ensures { result ≡ true → specs.IsTable it.now }
+{
+    if it.inputs > 4 || it.outputs > 4 || it.grid < 2 || it.matrix.len() != 9 || !are_within(4, &it.matrix) {
+        return false;
+    }
+    if it.before > 4096 || it.after > 4096 || (!it.wide && (it.before != 256 || it.after != 256)) {
+        return false;
+    }
+    let (inputs, outputs) = (it.inputs as usize, it.outputs as usize);
+    let Some(points) = power(it.grid, it.inputs) else { return false };
+    let count = inputs * it.before as usize + points * outputs + outputs * it.after as usize;
+    it.numbers.len() == if it.wide { 2 } else { 1 } * count
+}
+fn are_zeros(list: &[u8]) -> bool
+    ensures { result ≡ true → list.now ≡ specs.zeros (length list.now) }
+{
+    // inv: (.b-iterator ≡ specs.zeros (length .b-iterator)) → .list.now ≡ specs.zeros (length .list.now)
+    for &b in list {
+        if b != 0 {
+            return false;
+        }
+    }
+    true
+}
+fn is_grid(it: &Steps) -> bool
+    requires { (it.now.inputs ≤ 4) × (it.now.outputs ≤ 4) }
+    ensures {
+        result ≡ true → ((it.now.grid ≡ []) × (it.now.numbers ≡ []))
+        ⊎ ((length it.now.grid ≡ 16) × (drop it.now.inputs it.now.grid ≡ specs.zeros (16 - it.now.inputs))
+          × (length it.now.numbers
+              ≡ specs.width it.now.wide * (specs.product (take it.now.inputs it.now.grid) * it.now.outputs)))
+    }
+{
+    if it.grid.is_empty() {
+        return it.numbers.is_empty();
+    }
+    if it.grid.len() != 16 {
+        return false;
+    }
+    let (used, rest) = it.grid.split_at(it.inputs as usize);
+    let Some(points) = product(used) else { return false };
+    are_zeros(rest) && it.numbers.len() == if it.wide { 2 } else { 1 } * (points * it.outputs as usize)
+}
+fn are_each(count: u8, list: &[Curve]) -> bool
+    ensures { result ≡ true → specs.AreEach count (length list.now) }
+{
+    list.is_empty() || list.len() == count as usize
+}
+fn are_steps(it: &Steps) -> bool
+    ensures { result ≡ true → specs.AreSteps it.now }
+{
+    let near = if it.back { it.inputs } else { it.outputs };
+    let far = if it.back { it.outputs } else { it.inputs };
+    if it.inputs > 4 || it.outputs > 4 || !are_each(near, &it.b) || !are_each(near, &it.m) || !are_each(far, &it.a) {
+        return false;
+    }
+    if !it.matrix.is_empty() && (it.matrix.len() != 12 || !are_within(4, &it.matrix)) {
+        return false;
+    }
+    are_curves(&it.b) && are_curves(&it.m) && are_curves(&it.a) && is_grid(it)
+}
+fn is_value(it: &Value) -> bool
+    ensures { result ≡ true → specs.IsValue it.now }
+{
+    match it {
+        Value::Colour(x, y, z) => is_within(4, *x) && is_within(4, *y) && is_within(4, *z),
+        Value::Matrix(list) => list.len() == 9 && are_within(4, list),
+        Value::Light(it) => is_curve(it),
+        Value::Registered(colours, light, matrix, full) => *colours <= 22 && *light <= 18 && *matrix <= 17 && *full <= 1,
+        Value::Old(it) => is_table(it),
+        Value::New(it) => are_steps(it),
+    }
+}
+fn all_tags(list: &[Field]) -> Vec<u8>
+    ensures { result ≡ specs.all_tags list.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    // inv: .out ++ specs.all_tags .it-iterator ≡ specs.all_tags .list.now
+    for it in list {
+        out.extend_from_slice(&it.tags);
+    }
+    out
+}
+fn none() -> Vec<bool>
+    ensures { result ≡ specs.none 17 }
+{
+    let mut out: Vec<bool> = Vec::new();
+    let count: usize = 17;
+    // inv: .out ++ specs.none (._i-end - ._i) ≡ specs.none .count
+    for _i in 0..count {
+        out.push(false);
+    }
+    out
+}
+/// Whether no tag is there twice.
+fn are_new(tags: &[u8]) -> bool
+    ensures { result ≡ true → specs.AreNew (specs.none 17) tags.now }
+{
+    let mut seen: Vec<bool> = none();
+    // inv: specs.AreNew .seen .t-iterator → specs.AreNew (specs.none 17) .tags.now
+    for &t in tags {
+        let t = t as usize;
+        if t >= seen.len() || seen[t] {
+            return false;
+        }
+        seen[t] = true;
+    }
+    true
+}
+fn channels(space: u8) -> u8
+    ensures { result ≡ specs.channels space }
+{
+    match space {
+        0 | 3 | 4 => 3,
+        1 => 1,
+        2 => 4,
+        _ => 0,
+    }
+}
+fn kind_of(tag: u8) -> u8
+    ensures { result ≡ specs.kind_of tag }
+{
+    match tag {
+        0 | 1 | 3 | 4 | 5 => 1,
+        2 => 2,
+        6 | 7 | 8 | 9 => 3,
+        10 => 4,
+        11 | 12 | 13 => 5,
+        14 | 15 | 16 => 6,
+        _ => 0,
+    }
+}
+fn does_turn(kind: u8, from: u8, to: u8, inputs: u8, outputs: u8) -> bool
+    ensures { result ≡ true → specs.DoesTurn kind from to inputs outputs }
+{
+    (kind == 5 && inputs == from && outputs == to) || (kind == 6 && inputs == to && outputs == from)
+}
+fn does_fit(kind: u8, from: u8, to: u8, it: &Value) -> bool
+    ensures { result ≡ true → specs.DoesFit kind from to it.now }
+{
+    match it {
+        Value::Colour(_, _, _) => kind == 1,
+        Value::Matrix(_) => kind == 2,
+        Value::Light(_) => kind == 3,
+        Value::Registered(_, _, _, _) => kind == 4,
+        Value::Old(it) => does_turn(kind, from, to, it.inputs, it.outputs),
+        Value::New(it) => does_turn(kind, from, to, it.inputs, it.outputs),
+    }
+}
+/// Whether a value is what all these tags have.
+fn do_all_fit(from: u8, to: u8, it: &Value, tags: &[u8]) -> bool
+    ensures { result ≡ true → specs.DoAllFit from to it.now tags.now }
+{
+    // inv: specs.DoAllFit .from .to .it.now .t-iterator → specs.DoAllFit .from .to .it.now .tags.now
+    for &t in tags {
+        if !does_fit(kind_of(t), from, to, it) {
+            return false;
+        }
+    }
+    true
+}
+/// Whether all fields are sound, and no more than there are tags.
+fn are_fields(from: u8, to: u8, list: &[Field]) -> bool
+    ensures { result ≡ true → specs.AreFields from to list.now × (specs.count list.now ≤ 17) }
+{
+    let mut n: usize = 0;
+    // inv: (.n ≤ 17) × (specs.AreFields .from .to .it-iterator → specs.AreFields .from .to .list.now)
+    //      × (.n + specs.count .it-iterator ≡ specs.count .list.now)
+    for it in list {
+        if it.tags.is_empty() || it.tags.len() > 17 - n || !do_all_fit(from, to, &it.value, &it.tags) || !is_value(&it.value) {
+            return false;
+        }
+        n += it.tags.len();
+    }
+    true
+}
+/// Whether all parts of a profile are in their range.
+pub fn is_sound(it: &Profile) -> bool
+    ensures { result ≡ true → specs.IsSound it.now }
+{
+    (it.version == 2 || it.version == 4) && it.minor <= 0x40 && it.intent <= 3 && are_new(&all_tags(&it.fields)) && are_fields(channels(it.space), channels(it.connection), &it.fields)
+}

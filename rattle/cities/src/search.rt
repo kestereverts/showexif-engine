@@ -1,0 +1,234 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Finds the city nearest to a position, as ExifTool does.
+
+use crate::{AREA, Area, Cities, City};
+use base::floats::{F, atan2, cos, sin, to_int, unsigned};
+use std::cmp::Ordering;
+
+/// As ExifTool has it, so that distances round the same.
+const PI: F = 3.1415926536;
+/// Twice the radius of the Earth in km.
+const DIAMETER: F = 12742.0;
+/// Steps of latitude in twice the way from pole to pole. A distance here is half an angle, so PI is this many steps.
+const STEPS: F = 2097152.0;
+
+/// A city near a position.
+#[derive(Clone, Copy)]
+pub struct Found {
+    /// Its number in the list.
+    pub city: usize,
+    pub km: F,
+    /// The direction to it, in degrees clockwise from the north.
+    pub bearing: i64,
+}
+
+#[derive(Drop)]
+struct Search {
+    /// The position in steps, and in radians.
+    y: u32,
+    x: u32,
+    lat: F,
+    lon: F,
+    cos_lat: F,
+    best: Option<usize>,
+    distance: F,
+    /// How many steps of latitude a city can be away and still be as near as the best one.
+    reach: F,
+}
+
+fn step(n: F) -> u32 {
+    (to_int(n + 0.5).cast_unsigned() & 0xf_ffff) as u32
+}
+fn radians(n: u32, half: F) -> F {
+    unsigned(n as u64) * PI / half
+}
+fn lat_of(y: u32) -> F {
+    radians(y, 1048576.0) - PI / 2.0
+}
+fn lon_of(x: u32) -> F {
+    radians(x, 524288.0) - PI
+}
+fn gap(n: u32, low: u32, high: u32) -> u32 {
+    if n < low { low - n } else if n > high { n - high } else { 0 }
+}
+
+impl Search {
+    fn new(lat: F, lon: F) -> Search {
+        let y = step((lat + 90.0) / 180.0 * 1048576.0);
+        let x = step((lon + 180.0) / 360.0 * 1048576.0);
+        // The poles are at both ends of the same numbers.
+        let y = if y != 0 { y } else if lat < 0.0 { 1 } else { 0xf_ffff };
+        Search { y, x, lat: lat_of(y), lon: lon_of(x), cos_lat: cos(lat_of(y)), best: None, distance: PI, reach: STEPS }
+    }
+    fn is_near(&self, steps: u32) -> bool {
+        unsigned(steps as u64) <= self.reach
+    }
+    /// Half the angle between the position and a city.
+    fn distance_to(&self, c: &City) -> F {
+        let (lat, lon) = (lat_of(c.lat), lon_of(c.lon));
+        let (sin_lat, sin_lon) = (sin((lat - self.lat) / 2.0), sin((lon - self.lon) / 2.0));
+        let a: F = sin_lat * sin_lat + self.cos_lat * cos(lat) * sin_lon * sin_lon;
+        // On the other side of the Earth, `a` can round to just above 1.
+        let one: F = 1.0;
+        let rest = one - a;
+        let rest: F = if rest < 0.0 { 0.0 } else { rest };
+        atan2(a.sqrt(), rest.sqrt())
+    }
+    fn bearing_to(&self, c: &City) -> i64 {
+        let (lat, lon) = (lat_of(c.lat), lon_of(c.lon));
+        let bearing = atan2(
+            sin(lon - self.lon) * cos(lat - self.lat),
+            self.cos_lat * sin(lat) - sin(self.lat) * cos(lat) * cos(lon - self.lon),
+        );
+        to_int(bearing * 180.0 / PI + 360.5) % 360
+    }
+}
+
+/// Entries of ExifTool's own list start with these bytes, by which it is sorted.
+fn key(lat: u32, lon: u32) -> u64 {
+    ((lat >> 4) as u64) << 32 | (((lat & 15) << 4 | (lon & 15)) as u64) << 16 | ((lon >> 4) & 0xffff) as u64
+}
+
+impl Cities {
+    /// The city nearest to a position in degrees.
+    pub fn nearest(&self, lat: F, lon: F) -> Option<Found>
+        ensures { (f : types.search-Found) → result ≡ Some f → f.city < length self.now.cities }
+    {
+        let mut s = Search::new(lat, lon);
+        // Any city will do to start with, but a near one leaves few others to look at. Two steps make up for rounding.
+        if let Some(near) = self.nearest_in(self.likely_area(&s), &s) {
+            let reach = near * STEPS / PI + 2.0;
+            if reach < s.reach {
+                s.reach = reach;
+            }
+        }
+        let mut n = 0;
+        // size: length .self.areas - .n
+        'areas: while n < self.areas.len() {
+            let a = self.areas[n];
+            if s.is_near(gap(s.y, a.south, a.north)) {
+                let first = n.wrapping_mul(AREA);
+                'cities: for i in 0..AREA {
+                    self.look_at(&mut s, first.wrapping_add(i));
+                }
+            }
+            n += 1;
+        }
+        self.found(&s)
+    }
+    /// The nearest city with over 300,000 people: its name, and its distance in km with two decimals.
+    pub fn major(&self, lat: F, lon: F) -> Option<(Vec<u8>, F)> {
+        let mut s = Search::new(lat, lon);
+        for &i in &self.large {
+            self.look_at(&mut s, i);
+        }
+        let found = self.found(&s)?;
+        let c = self.cities.get(found.city)?;
+        Some((base::utf8::lossy(self.text(c.name)), (found.km * 100.0).round() / 100.0))
+    }
+
+    /// The area that seems nearest. Of two that have the position in them, the smallest.
+    fn likely_area(&self, s: &Search) -> usize {
+        let mut best = 0;
+        let mut least = 0xffff_ffff;
+        let mut n = 0;
+        // size: length .self.areas - .n
+        'areas: while n < self.areas.len() {
+            let a = self.areas[n];
+            let away = gap(s.y, a.south, a.north).wrapping_add(gap(s.x, a.west, a.east));
+            let size = a.north.wrapping_sub(a.south).wrapping_add(a.east.wrapping_sub(a.west));
+            let far = away.wrapping_mul(4).wrapping_add(size);
+            if far < least {
+                least = far;
+                best = n;
+            }
+            n += 1;
+        }
+        best
+    }
+    /// How near the nearest city of an area is.
+    fn nearest_in(&self, area: usize, s: &Search) -> Option<F> {
+        let first = area.wrapping_mul(AREA);
+        let mut best = None;
+        for i in 0..AREA {
+            if let Some(c) = self.cities.get(first.wrapping_add(i)) {
+                let distance = s.distance_to(c);
+                best = match best {
+                    Some(b) if b <= distance => Some(b),
+                    _ => Some(distance),
+                };
+            }
+        }
+        best
+    }
+    /// Keeps a city if it is nearer than the best one so far.
+    fn look_at(&self, s: &mut Search, i: usize) {
+        let Some(c) = self.cities.get(i) else { return };
+        if !s.is_near(c.lat.abs_diff(s.y)) {
+            return;
+        }
+        let distance = s.distance_to(c);
+        if distance > s.distance {
+            return;
+        }
+        if distance == s.distance {
+            if let Some(b) = s.best {
+                if let Some(b) = self.cities.get(b) {
+                    if !self.goes_before(c, b, key(s.y, s.x)) {
+                        return;
+                    }
+                }
+            }
+        }
+        s.best = Some(i);
+        s.distance = distance;
+        let reach = distance * STEPS / PI;
+        if reach < s.reach {
+            s.reach = reach;
+        }
+    }
+    /// Which of two cities ExifTool takes when both are as near. It searches its list from the position up, and then
+    /// down.
+    fn goes_before(&self, c: &City, best: &City, here: u64) -> bool
+        requires { specs.FitsIn self.now c.now × specs.FitsIn self.now best.now }
+    {
+        let (c_key, best_key) = (key(c.lat, c.lon), key(best.lat, best.lon));
+        let up = c_key >= here;
+        if up != (best_key >= here) {
+            return up;
+        }
+        let is_later = c_key > best_key || (c_key == best_key && self.is_later(c, best));
+        is_later == up
+    }
+    /// Whether what follows the position in ExifTool's list puts one city after the other.
+    fn is_later(&self, c: &City, than: &City) -> bool
+        requires { specs.FitsIn self.now c.now × specs.FitsIn self.now than.now }
+    {
+        let (one, other) = (rest_of_key(c), rest_of_key(than));
+        if one != other {
+            return one > other;
+        }
+        let area = self.line(&self.subregions, c.subregion as usize);
+        let other_area = self.line(&self.subregions, than.subregion as usize);
+        match base::bytes::order(area, other_area) {
+            Ordering::Less => false,
+            Ordering::Greater => true,
+            Ordering::Equal => match base::bytes::order(self.text(c.name), self.text(than.name)) {
+                Ordering::Greater => true,
+                _ => false,
+            },
+        }
+    }
+    fn found(&self, s: &Search) -> Option<Found>
+        ensures { (f : types.search-Found) → result ≡ Some f → f.city < length self.now.cities }
+    {
+        let city = s.best?;
+        let c = self.cities.get(city)?;
+        Some(Found { city, km: DIAMETER * s.distance, bearing: s.bearing_to(c) })
+    }
+}
+
+fn rest_of_key(c: &City) -> u64 {
+    (c.country as u64) << 32 | (c.people as u64) << 24 | (c.more_people as u64) << 16 | c.region as u64
+}

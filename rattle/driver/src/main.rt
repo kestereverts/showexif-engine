@@ -1,0 +1,57 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Answers questions on the standard input. Each message is its length in four bytes, the lowest first, and its
+//! contents. The first two are the tables and the list of cities. Then come questions: `r` to read, `c` for a clean copy, `x` for the preview or `p` for the picture of a Photoshop file, a name
+//! that a zero byte ends, and a file. Answers go to the standard output in the same way.
+
+use cities::Cities;
+use engine::Engine;
+use std::io::{Read, Write, stdin, stdout};
+
+#[unconfined]
+fn message(input: &mut impl Read) -> Option<Vec<u8>> {
+    let mut size = [0; 4];
+    input.read_exact(&mut size).ok()?;
+    let mut all = vec![0; u32::from_le_bytes(size) as usize];
+    input.read_exact(&mut all).ok()?;
+    Some(all)
+}
+#[unconfined]
+fn main() {
+    let mut input = stdin().lock();
+    let mut output = stdout().lock();
+    let Some(tables) = message(&mut input) else { return };
+    let Some(cities) = message(&mut input) else { return };
+    let cities = Cities::new(cities);
+    let mut engine = Engine::new(tables.leak());
+    while let Some(asked) = message(&mut input) {
+        let [what, asked @ ..] = asked.as_slice() else { return };
+        let (name, Some(file)) = base::bytes::cut(asked, 0) else { return };
+        let answer = match *what {
+            b'r' => {
+                let (back, json, _) = engine::read(engine, file, name, cities.as_ref());
+                engine = back;
+                json
+            }
+            b'c' => {
+                let (back, copy) = engine::clean(engine, file, name);
+                engine = back;
+                match copy {
+                    Ok(d) => d,
+                    Err(e) => e,
+                }
+            }
+            b'x' => {
+                let (back, picture) = engine::extract(engine, file, name, b"PreviewImage");
+                engine = back;
+                picture
+            }
+            b'p' => pictures::picture(file).unwrap_or_default(),
+            _ => return,
+        };
+        let Ok(length) = u32::try_from(answer.len()) else { return };
+        if output.write_all(&length.to_le_bytes()).is_err() || output.write_all(&answer).is_err() || output.flush().is_err() {
+            return;
+        }
+    }
+}

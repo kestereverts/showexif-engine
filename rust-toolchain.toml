@@ -1,0 +1,6 @@
+[toolchain]
+# Exactly this one: rattle/PROVEN.json has the hash of the Rust as its rustfmt writes it. After a change here, `pnpm test:proven`
+# says whether that is still the same.
+channel = "1.92.0"
+targets = ["wasm32-unknown-unknown"]
+components = ["rustfmt", "clippy"]

@@ -1,0 +1,2202 @@
+# bad.nef
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Bad IFD0 directory"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"NEF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"NEF","val":"nef"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-nikon-nef"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+# big_bad_format.btf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Unknown format (77) for IFD0 tag 0x112"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+"EXIF:IFD0:ImageWidth":{"desc":"Image Width","id":"0x0100","val":64}
+"EXIF:IFD0:ImageDescription":{"desc":"Image Description","id":"0x010e","val":"Hello there"}
+# big_cut.btf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Truncated IFD0 count"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+# big_huge_count.btf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Huge directory counts not yet supported"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+# big_huge_value.btf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Can't handle IFD0 entry 1 (huge size)"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+"EXIF:IFD0:ImageWidth":{"desc":"Image Width","id":"0x0100","val":64}
+"EXIF:IFD0:Orientation":{"desc":"Orientation","id":"0x0112","num":1,"val":"Horizontal (normal)"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"Can't handle IFD0 entry 2 (huge size)"}
+# big_long_count.btf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Truncated IFD0 directory"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+# big_loop.btf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"IFD1 pointer references previous IFD0 directory"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+"EXIF:IFD0:ImageWidth":{"desc":"Image Width","id":"0x0100","val":64}
+"EXIF:IFD0:ImageDescription":{"desc":"Image Description","id":"0x010e","val":"Hello there"}
+"EXIF:IFD0:Orientation":{"desc":"Orientation","id":"0x0112","num":6,"val":"Rotate 90 CW"}
+"EXIF:IFD0:XResolution":{"desc":"X Resolution","id":"0x011a","val":72}
+"EXIF:IFD0:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":0,"val":"Full-resolution image"}
+# big_loop2.btf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"IFD2 pointer references previous IFD1 directory"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+"EXIF:IFD0:ImageWidth":{"desc":"Image Width","id":"0x0100","val":64}
+"EXIF:IFD1:Copy1:ImageWidth":{"desc":"Image Width","id":"0x0100","val":64}
+"EXIF:IFD1:ImageDescription":{"desc":"Image Description","id":"0x010e","val":"Hello there"}
+"EXIF:IFD1:Orientation":{"desc":"Orientation","id":"0x0112","num":6,"val":"Rotate 90 CW"}
+"EXIF:IFD1:XResolution":{"desc":"X Resolution","id":"0x011a","val":72}
+"EXIF:IFD1:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":0,"val":"Full-resolution image"}
+# big_no_next.btf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Bad IFD1 pointer"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+"EXIF:IFD0:ImageWidth":{"desc":"Image Width","id":"0x0100","val":64}
+# big_pages.btf
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+"EXIF:IFD0:Copy1:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":2,"val":"Single page of multi-page image"}
+"EXIF:IFD0:ImageWidth":{"desc":"Image Width","id":"0x0100","val":64}
+"EXIF:IFD1:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":2,"val":"Single page of multi-page image"}
+"EXIF:IFD1:Copy1:ImageWidth":{"desc":"Image Width","id":"0x0100","val":32}
+# big_pages.tif
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+"File:PageCount":{"desc":"Page Count","id":"PageCount","val":2}
+"EXIF:IFD0:Copy1:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":2,"val":"Single page of multi-page image"}
+"EXIF:IFD0:ImageWidth":{"desc":"Image Width","id":"0x0100","val":64}
+"EXIF:IFD1:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":2,"val":"Single page of multi-page image"}
+"EXIF:IFD1:Copy1:ImageWidth":{"desc":"Image Width","id":"0x0100","val":32}
+# big_plain.btf
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+"EXIF:IFD0:ImageWidth":{"desc":"Image Width","id":"0x0100","val":64}
+"EXIF:IFD0:ImageDescription":{"desc":"Image Description","id":"0x010e","val":"Hello there"}
+"EXIF:IFD0:Orientation":{"desc":"Orientation","id":"0x0112","num":6,"val":"Rotate 90 CW"}
+"EXIF:IFD0:XResolution":{"desc":"X Resolution","id":"0x011a","val":72}
+"EXIF:IFD0:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":0,"val":"Full-resolution image"}
+# big_plain.tif
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+"EXIF:IFD0:ImageWidth":{"desc":"Image Width","id":"0x0100","val":64}
+"EXIF:IFD0:ImageDescription":{"desc":"Image Description","id":"0x010e","val":"Hello there"}
+"EXIF:IFD0:Orientation":{"desc":"Orientation","id":"0x0112","num":6,"val":"Rotate 90 CW"}
+"EXIF:IFD0:XResolution":{"desc":"X Resolution","id":"0x011a","val":72}
+"EXIF:IFD0:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":0,"val":"Full-resolution image"}
+# big_subifd.btf
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+"EXIF:SubIFD:ImageWidth":{"desc":"Image Width","id":"0x0100","val":64}
+"EXIF:SubIFD1:Copy1:ImageWidth":{"desc":"Image Width","id":"0x0100","val":64}
+"EXIF:SubIFD1:ImageDescription":{"desc":"Image Description","id":"0x010e","val":"Hello there"}
+"EXIF:SubIFD1:Orientation":{"desc":"Orientation","id":"0x0112","num":6,"val":"Rotate 90 CW"}
+"EXIF:SubIFD1:XResolution":{"desc":"X Resolution","id":"0x011a","val":72}
+"EXIF:SubIFD1:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":0,"val":"Full-resolution image"}
+"EXIF:IFD0:Copy2:ImageWidth":{"desc":"Image Width","id":"0x0100","val":5}
+# big_unreadable.btf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Error reading IFD0 entry 1"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+"EXIF:IFD0:ImageWidth":{"desc":"Image Width","id":"0x0100","val":64}
+"EXIF:IFD0:Orientation":{"desc":"Orientation","id":"0x0112","num":1,"val":"Horizontal (normal)"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"Error reading IFD0 entry 2"}
+# by_compression.tif
+"File:FileType":{"desc":"File Type","id":"FileType","val":"NEF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"NEF","val":"nef"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-nikon-nef"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":0,"val":"Full-resolution image"}
+"EXIF:IFD0:Compression":{"desc":"Compression","id":"0x0103","num":34713,"val":"Nikon NEF Compressed"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"NIKON CORPORATION"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"NIKON D3"}
+# by_compression2.tif
+"File:FileType":{"desc":"File Type","id":"FileType","val":"PEF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"PEF","val":"pef"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-pentax-pef"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":0,"val":"Full-resolution image"}
+"EXIF:IFD0:Compression":{"desc":"Compression","id":"0x0103","num":65535,"val":"Pentax PEF Compressed"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"PENTAX"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"K-7"}
+# camera.dcp
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DCP"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DCP","val":"dcp"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"application/octet-stream"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:UniqueCameraModel":{"desc":"Unique Camera Model","id":"0xc614","val":"Test"}
+# cr3_ctmd_cut.cr3
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CR3"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CR3","val":"cr3"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-cr3"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"QuickTime:MajorBrand":{"desc":"Major Brand","id":"0x0000","num":"crx ","val":"Canon Raw (.CRX)"}
+"QuickTime:MinorVersion":{"desc":"Minor Version","id":"0x0001","val":"0.0.1"}
+"QuickTime:CompatibleBrands":{"desc":"Compatible Brands","id":"0x0002","val":["crx ","isom"]}
+"QuickTime:MediaDataSize":{"desc":"Media Data Size","id":"mdat-size","val":39}
+"QuickTime:MediaDataOffset":{"desc":"Media Data Offset","id":"mdat-offset","val":553}
+"QuickTime:MediaData":{"desc":"Media Data","id":"mdat","val":"(Binary data 39 bytes, use -b option to extract)"}
+"MakerNotes:Canon:CompressorVersion":{"desc":"Compressor Version","id":"CNCV","val":"CanonCR3_001/01.09.00/00.00.00"}
+"MakerNotes:Canon:CanonImageType":{"desc":"Canon Image Type","id":"0x0006","val":"Canon EOS Test"}
+"MakerNotes:Canon:CanonFirmwareVersion":{"desc":"Canon Firmware Version","id":"0x0007","val":"Firmware 1"}
+"MakerNotes:Canon:CanonModelID":{"desc":"Canon Model ID","id":"0x0010","num":2147486105,"val":"Unknown (0x80000999)"}
+"File:Copy1:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Canon EOS Test"}
+"File:Copy2:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:ExifIFD:ISO":{"desc":"ISO","id":"0x8827","val":100}
+"EXIF:GPS:GPSVersionID":{"desc":"GPS Version ID","id":"0x0000","num":"2 3 0 0","val":"2.3.0.0"}
+"QuickTime:Track1:MediaHeaderVersion":{"desc":"Media Header Version","id":"0x0000","val":0}
+"QuickTime:Track1:MediaCreateDate":{"desc":"Media Create Date","id":"0x0001","val":"0000:00:00 00:00:00"}
+"QuickTime:Track1:MediaModifyDate":{"desc":"Media Modify Date","id":"0x0002","val":"0000:00:00 00:00:00"}
+"QuickTime:Track1:MediaTimeScale":{"desc":"Media Time Scale","id":"0x0003","val":1}
+"QuickTime:Track1:MediaDuration":{"desc":"Media Duration","id":"0x0004","num":1,"val":"1.00 s"}
+"QuickTime:Track1:HandlerType":{"desc":"Handler Type","id":"0x0008","num":"meta","val":"NRT Metadata"}
+"QuickTime:Track1:MetaFormat":{"desc":"Meta Format","id":"0x0004","val":"CTMD"}
+"QuickTime:Track1:TimeToSampleTable":{"desc":"Time To Sample Table","id":"stts","val":"(Binary data 16 bytes, use -b option to extract)"}
+"QuickTime:Track1:SampleToChunk":{"desc":"Sample To Chunk","id":"stsc","val":"(Binary data 20 bytes, use -b option to extract)"}
+"QuickTime:Track1:SampleSizes":{"desc":"Sample Sizes","id":"stsz","val":"(Binary data 16 bytes, use -b option to extract)"}
+"QuickTime:Track1:ChunkOffset64":{"desc":"Chunk Offset 64","id":"co64","val":"(Binary data 16 bytes, use -b option to extract)"}
+"QuickTime:Track1:SampleTime":{"desc":"Sample Time","id":"SampleTime","num":0,"val":"0 s"}
+"QuickTime:Track1:SampleDuration":{"desc":"Sample Duration","id":"SampleDuration","num":1,"val":"1.00 s"}
+"MakerNotes:Track1:TimeStamp":{"desc":"Time Stamp","id":"0x0001","val":"0000:00:00 00:00:00.00"}
+"ExifTool:Track1:Warning":{"desc":"Warning","id":"Warning","val":"Truncated CTMD record"}
+"ExifTool:Track1:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Error parsing Canon CTMD data"}
+# cr3_ctmd_plain.cr3
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CR3"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CR3","val":"cr3"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-cr3"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"QuickTime:MajorBrand":{"desc":"Major Brand","id":"0x0000","num":"crx ","val":"Canon Raw (.CRX)"}
+"QuickTime:MinorVersion":{"desc":"Minor Version","id":"0x0001","val":"0.0.1"}
+"QuickTime:CompatibleBrands":{"desc":"Compatible Brands","id":"0x0002","val":["crx ","isom"]}
+"QuickTime:MediaDataSize":{"desc":"Media Data Size","id":"mdat-size","val":208}
+"QuickTime:MediaDataOffset":{"desc":"Media Data Offset","id":"mdat-offset","val":553}
+"QuickTime:MediaData":{"desc":"Media Data","id":"mdat","val":"(Binary data 208 bytes, use -b option to extract)"}
+"MakerNotes:Canon:CompressorVersion":{"desc":"Compressor Version","id":"CNCV","val":"CanonCR3_001/01.09.00/00.00.00"}
+"MakerNotes:Canon:CanonImageType":{"desc":"Canon Image Type","id":"0x0006","val":"Canon EOS Test"}
+"MakerNotes:Canon:CanonFirmwareVersion":{"desc":"Canon Firmware Version","id":"0x0007","val":"Firmware 1"}
+"MakerNotes:Canon:CanonModelID":{"desc":"Canon Model ID","id":"0x0010","num":2147486105,"val":"Unknown (0x80000999)"}
+"File:Copy1:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Canon EOS Test"}
+"File:Copy2:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:ExifIFD:ISO":{"desc":"ISO","id":"0x8827","val":100}
+"EXIF:ExifIFD:ExposureTime":{"desc":"Exposure Time","id":"0x829a","num":0.01666666667,"val":"1/60"}
+"EXIF:GPS:GPSVersionID":{"desc":"GPS Version ID","id":"0x0000","num":"2 3 0 0","val":"2.3.0.0"}
+"QuickTime:Track1:MediaHeaderVersion":{"desc":"Media Header Version","id":"0x0000","val":0}
+"QuickTime:Track1:MediaCreateDate":{"desc":"Media Create Date","id":"0x0001","val":"0000:00:00 00:00:00"}
+"QuickTime:Track1:MediaModifyDate":{"desc":"Media Modify Date","id":"0x0002","val":"0000:00:00 00:00:00"}
+"QuickTime:Track1:MediaTimeScale":{"desc":"Media Time Scale","id":"0x0003","val":1}
+"QuickTime:Track1:MediaDuration":{"desc":"Media Duration","id":"0x0004","num":1,"val":"1.00 s"}
+"QuickTime:Track1:HandlerType":{"desc":"Handler Type","id":"0x0008","num":"meta","val":"NRT Metadata"}
+"QuickTime:Track1:MetaFormat":{"desc":"Meta Format","id":"0x0004","val":"CTMD"}
+"QuickTime:Track1:TimeToSampleTable":{"desc":"Time To Sample Table","id":"stts","val":"(Binary data 16 bytes, use -b option to extract)"}
+"QuickTime:Track1:SampleToChunk":{"desc":"Sample To Chunk","id":"stsc","val":"(Binary data 20 bytes, use -b option to extract)"}
+"QuickTime:Track1:SampleSizes":{"desc":"Sample Sizes","id":"stsz","val":"(Binary data 16 bytes, use -b option to extract)"}
+"QuickTime:Track1:ChunkOffset64":{"desc":"Chunk Offset 64","id":"co64","val":"(Binary data 16 bytes, use -b option to extract)"}
+"QuickTime:Track1:SampleTime":{"desc":"Sample Time","id":"SampleTime","num":0,"val":"0 s"}
+"QuickTime:Track1:SampleDuration":{"desc":"Sample Duration","id":"SampleDuration","num":1,"val":"1.00 s"}
+"MakerNotes:Track1:TimeStamp":{"desc":"Time Stamp","id":"0x0001","val":"0000:00:00 00:00:00.00"}
+"MakerNotes:Track1:FocalLength":{"desc":"Focal Length","id":"0x0000","num":"inf","val":"Inf mm"}
+"MakerNotes:Track1:FNumber":{"desc":"F Number","id":"0x0000","val":2.8}
+"MakerNotes:Track1:Copy1:ExposureTime":{"desc":"Exposure Time","id":"0x0001","num":0.01666667,"val":"1/60"}
+"MakerNotes:Track1:Copy1:ISO":{"desc":"ISO","id":"0x0002","val":400}
+"MakerNotes:Track1:Copy1:CanonImageType":{"desc":"Canon Image Type","id":"0x0006","val":"Canon Two"}
+"File:Track1:Copy3:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:ExifIFD:Copy2:ISO":{"desc":"ISO","id":"0x8827","val":400}
+"Composite:Aperture":{"desc":"Aperture","id":"Exif-Aperture","val":2.8}
+"Composite:ShutterSpeed":{"desc":"Shutter Speed","id":"Exif-ShutterSpeed","num":0.01666666667,"val":"1/60"}
+"Composite:LightValue":{"desc":"Light Value","id":"Exif-LightValue","num":8.87774424966046,"val":8.9}
+"Composite:FocalLength35efl":{"desc":"Focal Length 35mm Equiv","id":"Exif-FocalLength35efl","num":0,"val":"0.0 mm"}
+# cr3_ctmd_rest.cr3
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CR3"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CR3","val":"cr3"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-cr3"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"QuickTime:MajorBrand":{"desc":"Major Brand","id":"0x0000","num":"crx ","val":"Canon Raw (.CRX)"}
+"QuickTime:MinorVersion":{"desc":"Minor Version","id":"0x0001","val":"0.0.1"}
+"QuickTime:CompatibleBrands":{"desc":"Compatible Brands","id":"0x0002","val":["crx ","isom"]}
+"QuickTime:MediaDataSize":{"desc":"Media Data Size","id":"mdat-size","val":27}
+"QuickTime:MediaDataOffset":{"desc":"Media Data Offset","id":"mdat-offset","val":553}
+"QuickTime:MediaData":{"desc":"Media Data","id":"mdat","val":"(Binary data 27 bytes, use -b option to extract)"}
+"MakerNotes:Canon:CompressorVersion":{"desc":"Compressor Version","id":"CNCV","val":"CanonCR3_001/01.09.00/00.00.00"}
+"MakerNotes:Canon:CanonImageType":{"desc":"Canon Image Type","id":"0x0006","val":"Canon EOS Test"}
+"MakerNotes:Canon:CanonFirmwareVersion":{"desc":"Canon Firmware Version","id":"0x0007","val":"Firmware 1"}
+"MakerNotes:Canon:CanonModelID":{"desc":"Canon Model ID","id":"0x0010","num":2147486105,"val":"Unknown (0x80000999)"}
+"File:Copy1:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Canon EOS Test"}
+"File:Copy2:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:ExifIFD:ISO":{"desc":"ISO","id":"0x8827","val":100}
+"EXIF:GPS:GPSVersionID":{"desc":"GPS Version ID","id":"0x0000","num":"2 3 0 0","val":"2.3.0.0"}
+"QuickTime:Track1:MediaHeaderVersion":{"desc":"Media Header Version","id":"0x0000","val":0}
+"QuickTime:Track1:MediaCreateDate":{"desc":"Media Create Date","id":"0x0001","val":"0000:00:00 00:00:00"}
+"QuickTime:Track1:MediaModifyDate":{"desc":"Media Modify Date","id":"0x0002","val":"0000:00:00 00:00:00"}
+"QuickTime:Track1:MediaTimeScale":{"desc":"Media Time Scale","id":"0x0003","val":1}
+"QuickTime:Track1:MediaDuration":{"desc":"Media Duration","id":"0x0004","num":1,"val":"1.00 s"}
+"QuickTime:Track1:HandlerType":{"desc":"Handler Type","id":"0x0008","num":"meta","val":"NRT Metadata"}
+"QuickTime:Track1:MetaFormat":{"desc":"Meta Format","id":"0x0004","val":"CTMD"}
+"QuickTime:Track1:TimeToSampleTable":{"desc":"Time To Sample Table","id":"stts","val":"(Binary data 16 bytes, use -b option to extract)"}
+"QuickTime:Track1:SampleToChunk":{"desc":"Sample To Chunk","id":"stsc","val":"(Binary data 20 bytes, use -b option to extract)"}
+"QuickTime:Track1:SampleSizes":{"desc":"Sample Sizes","id":"stsz","val":"(Binary data 16 bytes, use -b option to extract)"}
+"QuickTime:Track1:ChunkOffset64":{"desc":"Chunk Offset 64","id":"co64","val":"(Binary data 16 bytes, use -b option to extract)"}
+"QuickTime:Track1:SampleTime":{"desc":"Sample Time","id":"SampleTime","num":0,"val":"0 s"}
+"QuickTime:Track1:SampleDuration":{"desc":"Sample Duration","id":"SampleDuration","num":1,"val":"1.00 s"}
+"MakerNotes:Track1:TimeStamp":{"desc":"Time Stamp","id":"0x0001","val":"0000:00:00 00:00:00.00"}
+"ExifTool:Track1:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Error parsing Canon CTMD data"}
+# cr3_ctmd_short.cr3
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CR3"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CR3","val":"cr3"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-cr3"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"QuickTime:MajorBrand":{"desc":"Major Brand","id":"0x0000","num":"crx ","val":"Canon Raw (.CRX)"}
+"QuickTime:MinorVersion":{"desc":"Minor Version","id":"0x0001","val":"0.0.1"}
+"QuickTime:CompatibleBrands":{"desc":"Compatible Brands","id":"0x0002","val":["crx ","isom"]}
+"QuickTime:MediaDataSize":{"desc":"Media Data Size","id":"mdat-size","val":39}
+"QuickTime:MediaDataOffset":{"desc":"Media Data Offset","id":"mdat-offset","val":553}
+"QuickTime:MediaData":{"desc":"Media Data","id":"mdat","val":"(Binary data 39 bytes, use -b option to extract)"}
+"MakerNotes:Canon:CompressorVersion":{"desc":"Compressor Version","id":"CNCV","val":"CanonCR3_001/01.09.00/00.00.00"}
+"MakerNotes:Canon:CanonImageType":{"desc":"Canon Image Type","id":"0x0006","val":"Canon EOS Test"}
+"MakerNotes:Canon:CanonFirmwareVersion":{"desc":"Canon Firmware Version","id":"0x0007","val":"Firmware 1"}
+"MakerNotes:Canon:CanonModelID":{"desc":"Canon Model ID","id":"0x0010","num":2147486105,"val":"Unknown (0x80000999)"}
+"File:Copy1:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Canon EOS Test"}
+"File:Copy2:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:ExifIFD:ISO":{"desc":"ISO","id":"0x8827","val":100}
+"EXIF:GPS:GPSVersionID":{"desc":"GPS Version ID","id":"0x0000","num":"2 3 0 0","val":"2.3.0.0"}
+"QuickTime:Track1:MediaHeaderVersion":{"desc":"Media Header Version","id":"0x0000","val":0}
+"QuickTime:Track1:MediaCreateDate":{"desc":"Media Create Date","id":"0x0001","val":"0000:00:00 00:00:00"}
+"QuickTime:Track1:MediaModifyDate":{"desc":"Media Modify Date","id":"0x0002","val":"0000:00:00 00:00:00"}
+"QuickTime:Track1:MediaTimeScale":{"desc":"Media Time Scale","id":"0x0003","val":1}
+"QuickTime:Track1:MediaDuration":{"desc":"Media Duration","id":"0x0004","num":1,"val":"1.00 s"}
+"QuickTime:Track1:HandlerType":{"desc":"Handler Type","id":"0x0008","num":"meta","val":"NRT Metadata"}
+"QuickTime:Track1:MetaFormat":{"desc":"Meta Format","id":"0x0004","val":"CTMD"}
+"QuickTime:Track1:TimeToSampleTable":{"desc":"Time To Sample Table","id":"stts","val":"(Binary data 16 bytes, use -b option to extract)"}
+"QuickTime:Track1:SampleToChunk":{"desc":"Sample To Chunk","id":"stsc","val":"(Binary data 20 bytes, use -b option to extract)"}
+"QuickTime:Track1:SampleSizes":{"desc":"Sample Sizes","id":"stsz","val":"(Binary data 16 bytes, use -b option to extract)"}
+"QuickTime:Track1:ChunkOffset64":{"desc":"Chunk Offset 64","id":"co64","val":"(Binary data 16 bytes, use -b option to extract)"}
+"QuickTime:Track1:SampleTime":{"desc":"Sample Time","id":"SampleTime","num":0,"val":"0 s"}
+"QuickTime:Track1:SampleDuration":{"desc":"Sample Duration","id":"SampleDuration","num":1,"val":"1.00 s"}
+"MakerNotes:Track1:TimeStamp":{"desc":"Time Stamp","id":"0x0001","val":"0000:00:00 00:00:00.00"}
+"ExifTool:Track1:Warning":{"desc":"Warning","id":"Warning","val":"Short CTMD record"}
+"ExifTool:Track1:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Error parsing Canon CTMD data"}
+# cr3_notes.cr3
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] MakerNotes shouldn't exist ExifIFD of CR3 image"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CR3"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CR3","val":"cr3"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-cr3"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"QuickTime:MajorBrand":{"desc":"Major Brand","id":"0x0000","num":"crx ","val":"Canon Raw (.CRX)"}
+"QuickTime:MinorVersion":{"desc":"Minor Version","id":"0x0001","val":"0.0.1"}
+"QuickTime:CompatibleBrands":{"desc":"Compatible Brands","id":"0x0002","val":["crx ","isom"]}
+"QuickTime:MediaDataSize":{"desc":"Media Data Size","id":"mdat-size","val":4}
+"QuickTime:MediaDataOffset":{"desc":"Media Data Offset","id":"mdat-offset","val":354}
+"QuickTime:MediaData":{"desc":"Media Data","id":"mdat","val":"(Binary data 4 bytes, use -b option to extract)"}
+"MakerNotes:Canon:CompressorVersion":{"desc":"Compressor Version","id":"CNCV","val":"CanonCR3_001/01.09.00/00.00.00"}
+"MakerNotes:Canon:CanonImageType":{"desc":"Canon Image Type","id":"0x0006","val":"Canon EOS Test"}
+"MakerNotes:Canon:CanonFirmwareVersion":{"desc":"Canon Firmware Version","id":"0x0007","val":"Firmware 1"}
+"MakerNotes:Canon:CanonModelID":{"desc":"Canon Model ID","id":"0x0010","num":2147486105,"val":"Unknown (0x80000999)"}
+"File:Copy1:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Canon EOS Test"}
+"File:Copy2:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:ExifIFD:ISO":{"desc":"ISO","id":"0x8827","val":100}
+"MakerNotes:Canon:Copy1:CanonImageType":{"desc":"Canon Image Type","id":"0x0006","val":"ABC"}
+"EXIF:GPS:GPSVersionID":{"desc":"GPS Version ID","id":"0x0000","num":"2 3 0 0","val":"2.3.0.0"}
+# cr3_odd.cr3
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CR3"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CR3","val":"cr3"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-cr3"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"QuickTime:MajorBrand":{"desc":"Major Brand","id":"0x0000","num":"crx ","val":"Canon Raw (.CRX)"}
+"QuickTime:MinorVersion":{"desc":"Minor Version","id":"0x0001","val":"0.0.1"}
+"QuickTime:CompatibleBrands":{"desc":"Compatible Brands","id":"0x0002","val":["crx ","isom"]}
+"QuickTime:MediaDataSize":{"desc":"Media Data Size","id":"mdat-size","val":4}
+"QuickTime:MediaDataOffset":{"desc":"Media Data Offset","id":"mdat-offset","val":366}
+"QuickTime:MediaData":{"desc":"Media Data","id":"mdat","val":"(Binary data 4 bytes, use -b option to extract)"}
+"MakerNotes:Canon:CompressorVersion":{"desc":"Compressor Version","id":"CNCV","val":"CanonCR3_001/01.09.00/00.00.00"}
+"MakerNotes:Canon:CanonImageType":{"desc":"Canon Image Type","id":"0x0006","val":"Canon EOS Test"}
+"MakerNotes:Canon:CanonFirmwareVersion":{"desc":"Canon Firmware Version","id":"0x0007","val":"Firmware 1"}
+"MakerNotes:Canon:CanonModelID":{"desc":"Canon Model ID","id":"0x0010","num":2147486105,"val":"Unknown (0x80000999)"}
+"MakerNotes:Canon:Unknown_CTBO":{"desc":"Unknown CTBO","id":"CTBO","val":""}
+"File:Copy1:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Canon EOS Test"}
+"File:Copy2:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:ExifIFD:ISO":{"desc":"ISO","id":"0x8827","val":100}
+"EXIF:GPS:GPSVersionID":{"desc":"GPS Version ID","id":"0x0000","num":"2 3 0 0","val":"2.3.0.0"}
+# cr3_plain.cr3
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CR3"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CR3","val":"cr3"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-cr3"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"QuickTime:MajorBrand":{"desc":"Major Brand","id":"0x0000","num":"crx ","val":"Canon Raw (.CRX)"}
+"QuickTime:MinorVersion":{"desc":"Minor Version","id":"0x0001","val":"0.0.1"}
+"QuickTime:CompatibleBrands":{"desc":"Compatible Brands","id":"0x0002","val":["crx ","isom"]}
+"QuickTime:MediaDataSize":{"desc":"Media Data Size","id":"mdat-size","val":4}
+"QuickTime:MediaDataOffset":{"desc":"Media Data Offset","id":"mdat-offset","val":336}
+"QuickTime:MediaData":{"desc":"Media Data","id":"mdat","val":"(Binary data 4 bytes, use -b option to extract)"}
+"MakerNotes:Canon:CompressorVersion":{"desc":"Compressor Version","id":"CNCV","val":"CanonCR3_001/01.09.00/00.00.00"}
+"MakerNotes:Canon:CanonImageType":{"desc":"Canon Image Type","id":"0x0006","val":"Canon EOS Test"}
+"MakerNotes:Canon:CanonFirmwareVersion":{"desc":"Canon Firmware Version","id":"0x0007","val":"Firmware 1"}
+"MakerNotes:Canon:CanonModelID":{"desc":"Canon Model ID","id":"0x0010","num":2147486105,"val":"Unknown (0x80000999)"}
+"File:Copy1:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Canon EOS Test"}
+"File:Copy2:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:ExifIFD:ISO":{"desc":"ISO","id":"0x8827","val":100}
+"EXIF:ExifIFD:ExifVersion":{"desc":"Exif Version","id":"0x9000","val":"0232"}
+"EXIF:GPS:GPSVersionID":{"desc":"GPS Version ID","id":"0x0000","num":"2 3 0 0","val":"2.3.0.0"}
+# crw_bad_directory.crw
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CRW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CRW","val":"crw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-crw"}
+"MakerNotes:CanonRaw:CanonImageType":{"desc":"Canon Image Type","id":"0x0815","val":"IMG_1.CRW"}
+# crw_bad_entry.crw
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Bad CRW directory entry"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CRW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CRW","val":"crw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-crw"}
+"MakerNotes:CanonRaw:CanonImageType":{"desc":"Canon Image Type","id":"0x0815","val":"First"}
+# crw_cut.crw
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"CRW file format error"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CRW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CRW","val":"crw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-crw"}
+# crw_double.crw
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Not processing double-referenced ExifInformation directory"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CRW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CRW","val":"crw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-crw"}
+"MakerNotes:CanonRaw:UserComment":{"desc":"User Comment","id":"0x0805","val":"Made up"}
+"MakerNotes:CanonRaw:Make":{"desc":"Make","id":"0x0000","val":"Canon"}
+"MakerNotes:CanonRaw:Model":{"desc":"Camera Model Name","id":"0x0006","val":"Canon Test"}
+"MakerNotes:CanonRaw:TargetDistanceSetting":{"desc":"Target Distance Setting","id":"0x1807","num":4.20389539297445e-45,"val":"4.20389539297445e-45 mm"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"Not processing double-referenced ShootingRecord directory"}
+# crw_plain.crw
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Invalid WhiteSample data"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CRW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CRW","val":"crw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-crw"}
+"MakerNotes:CanonRaw:UserComment":{"desc":"User Comment","id":"0x0805","val":"Made up"}
+"MakerNotes:CanonRaw:Make":{"desc":"Make","id":"0x0000","val":"Canon"}
+"MakerNotes:CanonRaw:Model":{"desc":"Camera Model Name","id":"0x0006","val":"Canon Test"}
+"MakerNotes:CanonRaw:TargetDistanceSetting":{"desc":"Target Distance Setting","id":"0x1807","num":4.20389539297445e-45,"val":"4.20389539297445e-45 mm"}
+"MakerNotes:CanonRaw:JpgFromRaw":{"desc":"Jpg From Raw","id":"0x2007","val":"(Binary data 600 bytes, use -b option to extract)"}
+"MakerNotes:CanonRaw:CanonImageType":{"desc":"Canon Image Type","id":"0x0815","val":"IMG_2.CRW"}
+"MakerNotes:CanonRaw:ShutterReleaseMethod":{"desc":"Shutter Release Method","id":"0x1010","num":2,"val":"Continuous Shooting"}
+"MakerNotes:Canon:SensorWidth":{"desc":"Sensor Width","id":"0x0001","val":100}
+"MakerNotes:Canon:SensorHeight":{"desc":"Sensor Height","id":"0x0002","val":80}
+"MakerNotes:Canon:SensorLeftBorder":{"desc":"Sensor Left Border","id":"0x0005","val":2}
+"MakerNotes:Canon:SensorTopBorder":{"desc":"Sensor Top Border","id":"0x0006","val":3}
+"MakerNotes:Canon:SensorRightBorder":{"desc":"Sensor Right Border","id":"0x0007","val":90}
+"MakerNotes:Canon:SensorBottomBorder":{"desc":"Sensor Bottom Border","id":"0x0008","val":70}
+"MakerNotes:Canon:BlackMaskLeftBorder":{"desc":"Black Mask Left Border","id":"0x0009","val":0}
+"MakerNotes:Canon:BlackMaskTopBorder":{"desc":"Black Mask Top Border","id":"0x000a","val":0}
+"MakerNotes:Canon:BlackMaskRightBorder":{"desc":"Black Mask Right Border","id":"0x000b","val":0}
+"MakerNotes:Canon:BlackMaskBottomBorder":{"desc":"Black Mask Bottom Border","id":"0x000c","val":0}
+# crw_too_long.crw
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CRW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CRW","val":"crw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-crw"}
+"MakerNotes:CanonRaw:OriginalFileName":{"desc":"Original File Name","id":"0x0816","val":"(Binary data 5000 bytes, use -b option to extract)"}
+"MakerNotes:CanonRaw:CanonImageType":{"desc":"Canon Image Type","id":"0x0815","val":"IMG_1.CRW"}
+"MakerNotes:CanonRaw:ThumbnailImage":{"desc":"Thumbnail Image","id":"0x2008","val":"(Binary data 9000 bytes, use -b option to extract)"}
+# dng_corrupt.dng
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"118 120 Adobe private data is corrupt"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-Test"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:FujiFilm:Version":{"desc":"Version","id":"0x0000","val":"0130"}
+"MakerNotes:FujiFilm:InternalSerialNumber":{"desc":"Internal Serial Number","id":"0x0010","val":"Serial number 1"}
+"MakerNotes:FujiFilm:Quality":{"desc":"Quality","id":"0x1000","val":"NORMAL "}
+"MakerNotes:FujiFilm:Sharpness":{"desc":"Sharpness","id":"0x1001","num":3,"val":"0 (normal)"}
+# dng_crw.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"EOS D30"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:CanonRaw:UserComment":{"desc":"User Comment","id":"0x0805","val":"One"}
+"MakerNotes:CanonRaw:CanonFileDescription":{"desc":"Canon File Description","id":"0x0805","val":"Two"}
+"MakerNotes:CanonRaw:ShutterReleaseMethod":{"desc":"Shutter Release Method","id":"0x1010","num":2,"val":"Continuous Shooting"}
+"MakerNotes:CanonRaw:WhiteSampleWidth":{"desc":"White Sample Width","id":"0x0001","val":1}
+"MakerNotes:CanonRaw:WhiteSampleHeight":{"desc":"White Sample Height","id":"0x0002","val":2}
+"MakerNotes:CanonRaw:WhiteSampleLeftBorder":{"desc":"White Sample Left Border","id":"0x0003","val":3}
+"MakerNotes:CanonRaw:WhiteSampleTopBorder":{"desc":"White Sample Top Border","id":"0x0004","val":4}
+"MakerNotes:CanonRaw:WhiteSampleBits":{"desc":"White Sample Bits","id":"0x0005","val":5}
+"MakerNotes:Canon:SensorWidth":{"desc":"Sensor Width","id":"0x0001","val":100}
+"MakerNotes:Canon:SensorHeight":{"desc":"Sensor Height","id":"0x0002","val":80}
+"MakerNotes:Canon:SensorLeftBorder":{"desc":"Sensor Left Border","id":"0x0005","val":2}
+"MakerNotes:Canon:SensorTopBorder":{"desc":"Sensor Top Border","id":"0x0006","val":3}
+"MakerNotes:Canon:SensorRightBorder":{"desc":"Sensor Right Border","id":"0x0007","val":90}
+"MakerNotes:Canon:SensorBottomBorder":{"desc":"Sensor Bottom Border","id":"0x0008","val":70}
+"MakerNotes:Canon:BlackMaskLeftBorder":{"desc":"Black Mask Left Border","id":"0x0009","val":0}
+# dng_crw_cut.dng
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Truncated CRW notes"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"EOS D30"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:CanonRaw:UserComment":{"desc":"User Comment","id":"0x0805","val":"One"}
+# dng_crw_extra.dng
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"5 extra bytes at end of CRW notes"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"EOS D30"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:CanonRaw:UserComment":{"desc":"User Comment","id":"0x0805","val":"One"}
+# dng_fuji.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-Test"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:FujiFilm:Version":{"desc":"Version","id":"0x0000","val":"0130"}
+"MakerNotes:FujiFilm:InternalSerialNumber":{"desc":"Internal Serial Number","id":"0x0010","val":"Serial number 1"}
+"MakerNotes:FujiFilm:Quality":{"desc":"Quality","id":"0x1000","val":"NORMAL "}
+"MakerNotes:FujiFilm:Sharpness":{"desc":"Sharpness","id":"0x1001","num":3,"val":"0 (normal)"}
+# dng_fuji_bad.dng
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Maker notes could not be parsed"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-Test"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+# dng_koda.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Kodak"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DCS"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:KodakIFD:FlashCompensation":{"desc":"Flash Compensation","id":"0x03f3","val":"5 6"}
+"MakerNotes:KodakIFD:SensorLeftBorder":{"desc":"Sensor Left Border","id":"0x03eb","val":"text"}
+"MakerNotes:KodakIFD:Kodak_IFD_0x9999":{"desc":"Kodak IFD 0x9999","id":"0x9999","val":4}
+# dng_koda_bad.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Kodak"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DCS"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:KodakIFD:SensorLeftBorder":{"desc":"Sensor Left Border","id":"0x03eb","val":""}
+# dng_koda_cut.dng
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Truncated AdobeKoda directory"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Kodak"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DCS"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:KodakIFD:SensorLeftBorder":{"desc":"Sensor Left Border","id":"0x03eb","val":"text"}
+# dng_mrw.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Minolta"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DiMAGE 7"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:MinoltaRaw:FirmwareID":{"desc":"Firmware ID","id":"0x0000","val":27730001}
+"MakerNotes:MinoltaRaw:SensorHeight":{"desc":"Sensor Height","id":"0x0008","val":1000}
+"MakerNotes:MinoltaRaw:SensorWidth":{"desc":"Sensor Width","id":"0x000a","val":2000}
+"MakerNotes:MinoltaRaw:ImageHeight":{"desc":"Image Height","id":"0x000c","val":900}
+"MakerNotes:MinoltaRaw:ImageWidth":{"desc":"Image Width","id":"0x000e","val":1800}
+"MakerNotes:MinoltaRaw:RawDepth":{"desc":"Raw Depth","id":"0x0010","val":16}
+"MakerNotes:MinoltaRaw:BitDepth":{"desc":"Bit Depth","id":"0x0011","val":12}
+"MakerNotes:MinoltaRaw:StorageMethod":{"desc":"Storage Method","id":"0x0012","num":89,"val":"Linear"}
+"MakerNotes:MinoltaRaw:BayerPattern":{"desc":"Bayer Pattern","id":"0x0017","num":1,"val":"RGGB"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"1800 900","val":"1800x900"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":1.62,"val":1.6}
+# dng_original.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-Test"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"DNG:OriginalRawImage":{"desc":"Original Raw Image","id":"0x0000","val":"(Binary data 16 bytes, use -b option to extract)"}
+"DNG:OriginalRawFileType":{"desc":"Original Raw File Type","id":"0x0002","val":"CRWf"}
+"DNG:OriginalRawCreator":{"desc":"Original Raw Creator","id":"0x0003","val":"CAMR"}
+# dng_original_bad.dng
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Bad OriginalRawFileData"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-Test"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+# dng_original_type.dng
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Bad OriginalRawFileData"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-Test"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"DNG:OriginalRawFileType":{"desc":"Original Raw File Type","id":"0x0002","val":"RAW "}
+# dng_other.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-Test"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:LeafSubIFD:Leaf_SubIFD_0x9999":{"desc":"Leaf Sub IFD 0x9999","id":"0x9999","val":4}
+# dng_pano.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"EXIF:IFD0:ISO":{"desc":"ISO","id":"0x0017","val":100}
+"EXIF:IFD0:Software":{"desc":"Software","id":"0x0131","val":"Ver 1"}
+"EXIF:IFD0:JpgFromRaw":{"desc":"Jpg From Raw","id":"0x002e","val":"(Binary data 115 bytes, use -b option to extract)"}
+"EXIF:IFD0:SensorWidth":{"desc":"Sensor Width","id":"0x0002","val":4}
+"File:Copy1:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Copy1:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Copy1:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# dng_profiles.dng
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Invalid ProfileIFD2 header"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-Test"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"EXIF:ProfileIFD:Copy1:UniqueCameraModel":{"desc":"Unique Camera Model","id":"0xc614","val":"Test"}
+"EXIF:ProfileIFD:Copy1:ProfileName":{"desc":"Profile Name","id":"0xc6f8","val":"Some profile"}
+"EXIF:ProfileIFD:Copy1:CalibrationIlluminant1":{"desc":"Calibration Illuminant 1","id":"0xc65a","num":17,"val":"Standard Light A"}
+"EXIF:ProfileIFD1:UniqueCameraModel":{"desc":"Unique Camera Model","id":"0xc614","val":"Test"}
+"EXIF:ProfileIFD1:ProfileName":{"desc":"Profile Name","id":"0xc6f8","val":"Some profile"}
+"EXIF:ProfileIFD1:CalibrationIlluminant1":{"desc":"Calibration Illuminant 1","id":"0xc65a","num":17,"val":"Standard Light A"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"Invalid ProfileIFD3 header"}
+# dng_raf.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-Test"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"RAF:RawImageFullSize":{"desc":"Raw Image Full Size","id":"0x0100","num":"200 100","val":"200x100"}
+"RAF:RawImageCropTopLeft":{"desc":"Raw Image Crop Top Left","id":"0x0110","val":"1 2"}
+"RAF:FujiFilm_RAF_0x9999":{"desc":"Fuji Film RAF 0x9999","id":"0x9999","val":7}
+"RAF:FujiFilm_RAF_0x9998":{"desc":"Fuji Film RAF 0x9998","id":"0x9998","val":"(Binary data 7 bytes, use -b option to extract)"}
+"RAF:RAF2:Copy1:RawImageFullSize":{"desc":"Raw Image Full Size","id":"0x0100","num":"200 100","val":"200x100"}
+"RAF:RAF2:Copy1:RawImageCropTopLeft":{"desc":"Raw Image Crop Top Left","id":"0x0110","val":"1 2"}
+"RAF:RAF2:Copy1:FujiFilm_RAF_0x9999":{"desc":"Fuji Film RAF 0x9999","id":"0x9999","val":7}
+"RAF:RAF2:Copy1:FujiFilm_RAF_0x9998":{"desc":"Fuji Film RAF 0x9998","id":"0x9998","val":"(Binary data 7 bytes, use -b option to extract)"}
+# dng_raf_bad.dng
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Possibly corrupt RAF information"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-Test"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"Invalid DNG RAF data"}
+# dng_raf_long.dng
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"76 81 Adobe private data is corrupt"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-Test"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"RAF:RawImageFullSize":{"desc":"Raw Image Full Size","id":"0x0100","num":"200 100","val":"200x100"}
+"RAF:RawImageCropTopLeft":{"desc":"Raw Image Crop Top Left","id":"0x0110","val":"1 2"}
+"RAF:FujiFilm_RAF_0x9999":{"desc":"Fuji Film RAF 0x9999","id":"0x9999","val":7}
+"RAF:FujiFilm_RAF_0x9998":{"desc":"Fuji Film RAF 0x9998","id":"0x9998","val":"(Binary data 7 bytes, use -b option to extract)"}
+# ifd_same.tif
+"File:FileType":{"desc":"File Type","id":"FileType","val":"TIFF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"TIF","val":"tif"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/tiff"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Loop"}
+"EXIF:SubIFD:Copy1:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":1,"val":"Reduced-resolution image"}
+"EXIF:SubIFD:ImageWidth":{"desc":"Image Width","id":"0x0100","val":9}
+"EXIF:SubIFD1:Copy2:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":1,"val":"Reduced-resolution image"}
+"EXIF:SubIFD1:Copy1:ImageWidth":{"desc":"Image Width","id":"0x0100","val":9}
+"EXIF:SubIFD2:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":1,"val":"Reduced-resolution image"}
+"EXIF:SubIFD2:Copy2:ImageWidth":{"desc":"Image Width","id":"0x0100","val":9}
+# ifd_twice.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Loop"}
+"EXIF:ExifIFD:Copy1:ExifVersion":{"desc":"Exif Version","id":"0x9000","val":"0220"}
+"EXIF:ExifIFD:Copy1:ISO":{"desc":"ISO","id":"0x8827","val":100}
+"EXIF:IFD1:ExifVersion":{"desc":"Exif Version","id":"0x9000","val":"0220"}
+"EXIF:IFD1:ISO":{"desc":"ISO","id":"0x8827","val":100}
+# ifd_twice.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"IFD1 pointer references previous ExifIFD directory"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Loop"}
+"EXIF:ExifIFD:ExifVersion":{"desc":"Exif Version","id":"0x9000","val":"0220"}
+"EXIF:ExifIFD:ISO":{"desc":"ISO","id":"0x8827","val":100}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# ifd_twice.tif
+"File:FileType":{"desc":"File Type","id":"FileType","val":"TIFF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"TIF","val":"tif"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/tiff"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Loop"}
+"EXIF:ExifIFD:Copy1:ExifVersion":{"desc":"Exif Version","id":"0x9000","val":"0220"}
+"EXIF:ExifIFD:Copy1:ISO":{"desc":"ISO","id":"0x8827","val":100}
+"EXIF:IFD1:ExifVersion":{"desc":"Exif Version","id":"0x9000","val":"0220"}
+"EXIF:IFD1:ISO":{"desc":"ISO","id":"0x8827","val":100}
+# jpeg_adobe.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-Test"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# leaf_bad.mos
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Bad format Leaf data"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"MOS"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"MOS","val":"mos"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"MM","val":"Big-endian (Motorola, MM)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leaf"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Aptus"}
+# leaf_cut.mos
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Truncated Leaf data"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"MOS"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"MOS","val":"mos"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"MM","val":"Big-endian (Motorola, MM)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leaf"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Aptus"}
+"Leaf:BackSerial":{"desc":"Back Serial Number","id":"back_serial_number","val":"AB123"}
+# leaf_cut_first.mos
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Truncated Leaf data"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"MOS"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"MOS","val":"mos"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"MM","val":"Big-endian (Motorola, MM)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leaf"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Aptus"}
+# leaf_no_name.mos
+"File:FileType":{"desc":"File Type","id":"FileType","val":"MOS"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"MOS","val":"mos"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"MM","val":"Big-endian (Motorola, MM)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leaf"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Aptus"}
+"Leaf:ImageOffset":{"desc":"Image Offset","id":"image_offset","val":"1 2"}
+# leaf_plain.mos
+"File:FileType":{"desc":"File Type","id":"FileType","val":"MOS"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"MOS","val":"mos"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"MM","val":"Big-endian (Motorola, MM)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leaf"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Aptus"}
+"Leaf:BackSerial":{"desc":"Back Serial Number","id":"back_serial_number","num":"AB123 x  ","val":"AB123"}
+"Leaf:Odd_nameOfX":{"desc":"Odd name Of X","id":"_odd__name_of_x","val":"line 1 line 2  "}
+"Leaf:CameraName":{"desc":"Camera Name","id":"CamProf_name","val":"Name "}
+"Leaf:CamProfOwn":{"desc":"Cam Prof Own","id":"CamProf_own","val":"5 "}
+"Leaf:Thing":{"desc":"Thing","id":"thing","val":7}
+"Leaf:PDAHistogram":{"desc":"PDA Histogram","id":"PDA_histogram_data","val":"(Binary data 4 bytes, use -b option to extract)"}
+"Leaf:PatternAngle":{"desc":"Pattern Rotation Angle","id":"pattern_ratation_angle","val":90}
+# leaf_short.mos
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Bad format Leaf data"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"MOS"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"MOS","val":"mos"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"MM","val":"Big-endian (Motorola, MM)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leaf"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Aptus"}
+# leaf_zero.mos
+"File:FileType":{"desc":"File Type","id":"FileType","val":"MOS"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"MOS","val":"mos"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"MM","val":"Big-endian (Motorola, MM)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leaf"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Aptus"}
+"Leaf:ImageOffset":{"desc":"Image Offset","id":"image_offset","val":"3 4"}
+# leica_dng.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"M8 Digital Camera"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:Leica:Quality":{"desc":"Quality","id":"0x0300","num":1,"val":"Fine"}
+"MakerNotes:Leica:SerialNumber":{"desc":"Serial Number","id":"0x0303","num":"Serial number 1","val":"0000000"}
+"MakerNotes:Leica:WhiteBalance":{"desc":"White Balance","id":"0x0304","num":0,"val":"Auto or Manual"}
+"MakerNotes:Leica:Panasonic_Leica2_0x0305":{"desc":"Panasonic Leica 2 0x0305","id":"0x0305","val":7}
+"MakerNotes:Leica:ExternalSensorBrightnessValue":{"desc":"External Sensor Brightness Value","id":"0x0311","num":3.588491357,"val":3.59}
+# leica_jpg.dng
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Suspicious MakerNotes offset for SerialNumber"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"M8 Digital Camera"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:Leica:Quality":{"desc":"Quality","id":"0x0300","num":1,"val":"Fine"}
+"MakerNotes:Leica:WhiteBalance":{"desc":"White Balance","id":"0x0304","num":0,"val":"Auto or Manual"}
+"MakerNotes:Leica:Panasonic_Leica2_0x0305":{"desc":"Panasonic Leica 2 0x0305","id":"0x0305","val":7}
+"MakerNotes:Leica:ExternalSensorBrightnessValue":{"desc":"External Sensor Brightness Value","id":"0x0311","num":528.3156959,"val":528.32}
+# lens.orf
+"File:FileType":{"desc":"File Type","id":"FileType","val":"ORF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"ORF","val":"orf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-olympus-orf"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"OM Digital Solutions"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"OM-5"}
+"MakerNotes:Olympus:LensType":{"desc":"Lens Type","id":"0x0201","num":"1 08 00","val":"Sigma APO Macro 150mm F2.8 EX DG HSM"}
+"MakerNotes:Olympus:LensModel":{"desc":"Lens Model","id":"0x0203","val":"SIGMA 56mm F1.4 DC DN"}
+"MakerNotes:Olympus:MinFocalLength":{"desc":"Min Focal Length","id":"0x0207","val":56}
+"MakerNotes:Olympus:MaxFocalLength":{"desc":"Max Focal Length","id":"0x0208","val":56}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","num":"1 08 00","val":"Sigma APO Macro 150mm F2.8 EX DG HSM"}
+# mrw_cut_middle.mrw
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"MRW format error"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"MRW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"MRW","val":"mrw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-minolta-mrw"}
+"MakerNotes:MinoltaRaw:FirmwareID":{"desc":"Firmware ID","id":"0x0000","val":27730001}
+"MakerNotes:MinoltaRaw:SensorHeight":{"desc":"Sensor Height","id":"0x0008","val":1000}
+"MakerNotes:MinoltaRaw:SensorWidth":{"desc":"Sensor Width","id":"0x000a","val":2000}
+"MakerNotes:MinoltaRaw:ImageHeight":{"desc":"Image Height","id":"0x000c","val":900}
+"MakerNotes:MinoltaRaw:ImageWidth":{"desc":"Image Width","id":"0x000e","val":1800}
+"MakerNotes:MinoltaRaw:RawDepth":{"desc":"Raw Depth","id":"0x0010","val":16}
+"MakerNotes:MinoltaRaw:BitDepth":{"desc":"Bit Depth","id":"0x0011","val":12}
+"MakerNotes:MinoltaRaw:StorageMethod":{"desc":"Storage Method","id":"0x0012","num":89,"val":"Linear"}
+"MakerNotes:MinoltaRaw:BayerPattern":{"desc":"Bayer Pattern","id":"0x0017","num":1,"val":"RGGB"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"1800 900","val":"1800x900"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":1.62,"val":1.6}
+# mrw_cut_value.mrw
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"MRW format error"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"MRW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"MRW","val":"mrw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-minolta-mrw"}
+# mrw_little.mrw
+"File:FileType":{"desc":"File Type","id":"FileType","val":"MRW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"MRW","val":"mrw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-minolta-mrw"}
+"MakerNotes:MinoltaRaw:FirmwareID":{"desc":"Firmware ID","id":"0x0000","val":27730001}
+"MakerNotes:MinoltaRaw:SensorHeight":{"desc":"Sensor Height","id":"0x0008","val":59395}
+"MakerNotes:MinoltaRaw:SensorWidth":{"desc":"Sensor Width","id":"0x000a","val":53255}
+"MakerNotes:MinoltaRaw:ImageHeight":{"desc":"Image Height","id":"0x000c","val":33795}
+"MakerNotes:MinoltaRaw:ImageWidth":{"desc":"Image Width","id":"0x000e","val":2055}
+"MakerNotes:MinoltaRaw:RawDepth":{"desc":"Raw Depth","id":"0x0010","val":16}
+"MakerNotes:MinoltaRaw:BitDepth":{"desc":"Bit Depth","id":"0x0011","val":12}
+"MakerNotes:MinoltaRaw:StorageMethod":{"desc":"Storage Method","id":"0x0012","num":89,"val":"Linear"}
+"MakerNotes:MinoltaRaw:BayerPattern":{"desc":"Bayer Pattern","id":"0x0017","num":1,"val":"RGGB"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"2055 33795","val":"2055x33795"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":69.448725,"val":69.4}
+# mrw_long.mrw
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"MRW format error"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"MRW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"MRW","val":"mrw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-minolta-mrw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"MM","val":"Big-endian (Motorola, MM)"}
+"MakerNotes:MinoltaRaw:FirmwareID":{"desc":"Firmware ID","id":"0x0000","val":27730001}
+"MakerNotes:MinoltaRaw:SensorHeight":{"desc":"Sensor Height","id":"0x0008","val":1000}
+"MakerNotes:MinoltaRaw:SensorWidth":{"desc":"Sensor Width","id":"0x000a","val":2000}
+"MakerNotes:MinoltaRaw:ImageHeight":{"desc":"Image Height","id":"0x000c","val":900}
+"MakerNotes:MinoltaRaw:ImageWidth":{"desc":"Image Width","id":"0x000e","val":1800}
+"MakerNotes:MinoltaRaw:RawDepth":{"desc":"Raw Depth","id":"0x0010","val":16}
+"MakerNotes:MinoltaRaw:BitDepth":{"desc":"Bit Depth","id":"0x0011","val":12}
+"MakerNotes:MinoltaRaw:StorageMethod":{"desc":"Storage Method","id":"0x0012","num":89,"val":"Linear"}
+"MakerNotes:MinoltaRaw:BayerPattern":{"desc":"Bayer Pattern","id":"0x0017","num":1,"val":"RGGB"}
+"MakerNotes:MinoltaRaw:WBScale":{"desc":"WB Scale","id":"0x0000","val":"2 2 2 2"}
+"MakerNotes:MinoltaRaw:WB_GBRGLevels":{"desc":"WB GBRG Levels","id":"0x0004","val":"400 256 256 500"}
+"MakerNotes:MinoltaRaw:Saturation":{"desc":"Saturation","id":"0x0001","val":0}
+"MakerNotes:MinoltaRaw:Contrast":{"desc":"Contrast","id":"0x0002","val":0}
+"MakerNotes:MinoltaRaw:Sharpness":{"desc":"Sharpness","id":"0x0003","val":0}
+"MakerNotes:MinoltaRaw:WBMode":{"desc":"WB Mode","id":"0x0004","num":0,"val":"Auto"}
+"MakerNotes:MinoltaRaw:ProgramMode":{"desc":"Program Mode","id":"0x0005","num":0,"val":"None"}
+"MakerNotes:MinoltaRaw:ISOSetting":{"desc":"ISO Setting","id":"0x0006","num":0,"val":"Auto"}
+"MakerNotes:MinoltaRaw:ColorMode":{"desc":"Color Mode","id":"0x0007","num":0,"val":"Natural color"}
+"MakerNotes:MinoltaRaw:WB_RBLevelsTungsten":{"desc":"WB RB Levels Tungsten","id":"0x0008","val":"0 0"}
+"MakerNotes:MinoltaRaw:WB_RBLevelsDaylight":{"desc":"WB RB Levels Daylight","id":"0x000c","val":"0 0"}
+"MakerNotes:MinoltaRaw:WB_RBLevelsCloudy":{"desc":"WB RB Levels Cloudy","id":"0x0010","val":"0 0"}
+"MakerNotes:MinoltaRaw:WB_RBLevelsCoolWhiteF":{"desc":"WB RB Levels Cool White F","id":"0x0014","val":"0 0"}
+"MakerNotes:MinoltaRaw:WB_RBLevelsFlash":{"desc":"WB RB Levels Flash","id":"0x0018","val":"0 0"}
+"MakerNotes:MinoltaRaw:WB_RBLevelsCustom":{"desc":"WB RB Levels Custom","id":"0x001c","val":"0 0"}
+"MakerNotes:MinoltaRaw:ColorFilter":{"desc":"Color Filter","id":"0x0038","val":0}
+"MakerNotes:MinoltaRaw:BWFilter":{"desc":"BW Filter","id":"0x0039","val":0}
+"MakerNotes:MinoltaRaw:ZoneMatching":{"desc":"Zone Matching","id":"0x003a","num":0,"val":"ISO Setting Used"}
+"MakerNotes:MinoltaRaw:Hue":{"desc":"Hue","id":"0x003b","val":0}
+"MakerNotes:MinoltaRaw:ColorTemperature":{"desc":"Color Temperature","id":"0x003c","val":0}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Konica Minolta"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DiMAGE A200"}
+"EXIF:IFD0:StripOffsets":{"desc":"Strip Offsets","id":"0x0111","val":"(Binary data 1 bytes, use -b option to extract)"}
+"EXIF:IFD0:StripByteCounts":{"desc":"Strip Byte Counts","id":"0x0117","val":"(Binary data 1 bytes, use -b option to extract)"}
+"Composite:BlueBalance":{"desc":"Blue Balance","id":"Exif-BlueBalance","num":0.568888888888889,"val":0.568889}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"1800 900","val":"1800x900"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":1.62,"val":1.6}
+"Composite:RedBalance":{"desc":"Red Balance","id":"Exif-RedBalance","num":0.568888888888889,"val":0.568889}
+# mrw_plain.mrw
+"File:FileType":{"desc":"File Type","id":"FileType","val":"MRW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"MRW","val":"mrw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-minolta-mrw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"MM","val":"Big-endian (Motorola, MM)"}
+"MakerNotes:MinoltaRaw:FirmwareID":{"desc":"Firmware ID","id":"0x0000","val":27730001}
+"MakerNotes:MinoltaRaw:SensorHeight":{"desc":"Sensor Height","id":"0x0008","val":1000}
+"MakerNotes:MinoltaRaw:SensorWidth":{"desc":"Sensor Width","id":"0x000a","val":2000}
+"MakerNotes:MinoltaRaw:ImageHeight":{"desc":"Image Height","id":"0x000c","val":900}
+"MakerNotes:MinoltaRaw:ImageWidth":{"desc":"Image Width","id":"0x000e","val":1800}
+"MakerNotes:MinoltaRaw:RawDepth":{"desc":"Raw Depth","id":"0x0010","val":16}
+"MakerNotes:MinoltaRaw:BitDepth":{"desc":"Bit Depth","id":"0x0011","val":12}
+"MakerNotes:MinoltaRaw:StorageMethod":{"desc":"Storage Method","id":"0x0012","num":89,"val":"Linear"}
+"MakerNotes:MinoltaRaw:BayerPattern":{"desc":"Bayer Pattern","id":"0x0017","num":1,"val":"RGGB"}
+"MakerNotes:MinoltaRaw:WBScale":{"desc":"WB Scale","id":"0x0000","val":"2 2 2 2"}
+"MakerNotes:MinoltaRaw:WB_GBRGLevels":{"desc":"WB GBRG Levels","id":"0x0004","val":"400 256 256 500"}
+"MakerNotes:MinoltaRaw:Saturation":{"desc":"Saturation","id":"0x0001","val":0}
+"MakerNotes:MinoltaRaw:Contrast":{"desc":"Contrast","id":"0x0002","val":0}
+"MakerNotes:MinoltaRaw:Sharpness":{"desc":"Sharpness","id":"0x0003","val":0}
+"MakerNotes:MinoltaRaw:WBMode":{"desc":"WB Mode","id":"0x0004","num":0,"val":"Auto"}
+"MakerNotes:MinoltaRaw:ProgramMode":{"desc":"Program Mode","id":"0x0005","num":0,"val":"None"}
+"MakerNotes:MinoltaRaw:ISOSetting":{"desc":"ISO Setting","id":"0x0006","num":0,"val":"Auto"}
+"MakerNotes:MinoltaRaw:ColorMode":{"desc":"Color Mode","id":"0x0007","num":0,"val":"Natural color"}
+"MakerNotes:MinoltaRaw:WB_RBLevelsTungsten":{"desc":"WB RB Levels Tungsten","id":"0x0008","val":"0 0"}
+"MakerNotes:MinoltaRaw:WB_RBLevelsDaylight":{"desc":"WB RB Levels Daylight","id":"0x000c","val":"0 0"}
+"MakerNotes:MinoltaRaw:WB_RBLevelsCloudy":{"desc":"WB RB Levels Cloudy","id":"0x0010","val":"0 0"}
+"MakerNotes:MinoltaRaw:WB_RBLevelsCoolWhiteF":{"desc":"WB RB Levels Cool White F","id":"0x0014","val":"0 0"}
+"MakerNotes:MinoltaRaw:WB_RBLevelsFlash":{"desc":"WB RB Levels Flash","id":"0x0018","val":"0 0"}
+"MakerNotes:MinoltaRaw:WB_RBLevelsCustom":{"desc":"WB RB Levels Custom","id":"0x001c","val":"0 0"}
+"MakerNotes:MinoltaRaw:ColorFilter":{"desc":"Color Filter","id":"0x0038","val":0}
+"MakerNotes:MinoltaRaw:BWFilter":{"desc":"BW Filter","id":"0x0039","val":0}
+"MakerNotes:MinoltaRaw:ZoneMatching":{"desc":"Zone Matching","id":"0x003a","num":0,"val":"ISO Setting Used"}
+"MakerNotes:MinoltaRaw:Hue":{"desc":"Hue","id":"0x003b","val":0}
+"MakerNotes:MinoltaRaw:ColorTemperature":{"desc":"Color Temperature","id":"0x003c","val":0}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Konica Minolta"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DiMAGE A200"}
+"EXIF:IFD0:StripOffsets":{"desc":"Strip Offsets","id":"0x0111","val":"(Binary data 1 bytes, use -b option to extract)"}
+"EXIF:IFD0:StripByteCounts":{"desc":"Strip Byte Counts","id":"0x0117","val":"(Binary data 1 bytes, use -b option to extract)"}
+"Composite:BlueBalance":{"desc":"Blue Balance","id":"Exif-BlueBalance","num":0.568888888888889,"val":0.568889}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"1800 900","val":"1800x900"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":1.62,"val":1.6}
+"Composite:RedBalance":{"desc":"Red Balance","id":"Exif-RedBalance","num":0.568888888888889,"val":0.568889}
+# nef_named.nrw
+"File:FileType":{"desc":"File Type","id":"FileType","val":"NEF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"NEF","val":"nef"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-nikon-nef"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"NIKON CORPORATION"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"NIKON D3"}
+"MakerNotes:Nikon:MakerNoteVersion":{"desc":"Maker Note Version","id":"0x0001","num":"0210","val":2.10}
+"MakerNotes:Nikon:Quality":{"desc":"Quality","id":"0x0004","val":"RAW"}
+"MakerNotes:Nikon:NEFLinearizationTable":{"desc":"NEF Linearization Table","id":"0x0096","val":"(Binary data 32 bytes, use -b option to extract)"}
+# new.hdp
+"File:FileType":{"desc":"File Type","id":"FileType","val":"HDP"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"HDP","val":"hdp"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/vnd.ms-photo"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"A"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"B"}
+# new.tif
+"ExifTool:Error":{"desc":"Error","id":"Error","val":"Windows HD Photo version 2 files not yet supported"}
+# new.wdp
+"File:FileType":{"desc":"File Type","id":"FileType","val":"WDP"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"WDP","val":"wdp"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/vnd.ms-photo"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"A"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"B"}
+# old.wdp
+"File:FileType":{"desc":"File Type","id":"FileType","val":"WDP"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"WDP","val":"wdp"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/vnd.ms-photo"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"A"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"B"}
+# p1_calibration.iiq
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Unrecognized SensorCalibration directory version"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"IIQ"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"IIQ","val":"iiq"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Phase One"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"P 20"}
+"MakerNotes:PhaseOne:CameraOrientation":{"desc":"Camera Orientation","id":"0x0100","num":1,"val":"Rotate 90 CW"}
+"MakerNotes:PhaseOne:SerialNumber":{"desc":"Serial Number","id":"0x0102","val":"ABC1234"}
+"MakerNotes:PhaseOne:ISO":{"desc":"ISO","id":"0x0105","val":100}
+# p1_empty_calibration.iiq
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Unrecognized SensorCalibration directory version"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"IIQ"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"IIQ","val":"iiq"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Phase One"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"P 20"}
+"MakerNotes:PhaseOne:CameraOrientation":{"desc":"Camera Orientation","id":"0x0100","num":1,"val":"Rotate 90 CW"}
+"MakerNotes:PhaseOne:SerialNumber":{"desc":"Serial Number","id":"0x0102","val":"ABC1234"}
+"MakerNotes:PhaseOne:ISO":{"desc":"ISO","id":"0x0105","val":100}
+# p1_invalid_offset.iiq
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Invalid offset 0x4000 for PhaseOne IFD entry 3"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"IIQ"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"IIQ","val":"iiq"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Phase One"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"P 20"}
+"MakerNotes:PhaseOne:CameraOrientation":{"desc":"Camera Orientation","id":"0x0100","num":1,"val":"Rotate 90 CW"}
+"MakerNotes:PhaseOne:SerialNumber":{"desc":"Serial Number","id":"0x0102","val":"ABC1234"}
+"MakerNotes:PhaseOne:ISO":{"desc":"ISO","id":"0x0105","val":100}
+# p1_invalid_size.iiq
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Invalid size for PhaseOne IFD entry 3"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"IIQ"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"IIQ","val":"iiq"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Phase One"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"P 20"}
+"MakerNotes:PhaseOne:CameraOrientation":{"desc":"Camera Orientation","id":"0x0100","num":1,"val":"Rotate 90 CW"}
+"MakerNotes:PhaseOne:SerialNumber":{"desc":"Serial Number","id":"0x0102","val":"ABC1234"}
+"MakerNotes:PhaseOne:ISO":{"desc":"ISO","id":"0x0105","val":100}
+# p1_odd_format.iiq
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Unrecognized PhaseOne format size 3"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"IIQ"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"IIQ","val":"iiq"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Phase One"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"P 20"}
+"MakerNotes:PhaseOne:CameraOrientation":{"desc":"Camera Orientation","id":"0x0100","num":1,"val":"Rotate 90 CW"}
+"MakerNotes:PhaseOne:SerialNumber":{"desc":"Serial Number","id":"0x0102","val":"ABC1234"}
+"MakerNotes:PhaseOne:ISO":{"desc":"ISO","id":"0x0105","val":100}
+"MakerNotes:PhaseOne:PhaseOne_0x020f":{"desc":"Phase One 0x020f","id":"0x020f","val":"\u0004"}
+"MakerNotes:PhaseOne:PhaseOne_0x020e":{"desc":"Phase One 0x020e","id":"0x020e","val":"\u0005\u0006"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Unrecognized PhaseOne format size 0"}
+# p1_plain.iiq
+"File:FileType":{"desc":"File Type","id":"FileType","val":"IIQ"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"IIQ","val":"iiq"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Phase One"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"P 20"}
+"MakerNotes:PhaseOne:CameraOrientation":{"desc":"Camera Orientation","id":"0x0100","num":1,"val":"Rotate 90 CW"}
+"MakerNotes:PhaseOne:ISO":{"desc":"ISO","id":"0x0105","val":100}
+"MakerNotes:PhaseOne:ColorMatrix1":{"desc":"Color Matrix 1","id":"0x0106","num":"0 1 2 3 4 5 6 7 8","val":"0.000 1.000 2.000 3.000 4.000 5.000 6.000 7.000 8.000"}
+"MakerNotes:PhaseOne:SerialNumber":{"desc":"Serial Number","id":"0x0407","val":"ABC1234"}
+"MakerNotes:PhaseOne:SensorCalibration_0x0408":{"desc":"Sensor Calibration 0x0408","id":"0x0408","val":1.5}
+"MakerNotes:PhaseOne:SensorCalibration_0x040f":{"desc":"Sensor Calibration 0x040f","id":"0x040f","val":"xyzab"}
+"MakerNotes:PhaseOne:SensorCalibration_0x0414":{"desc":"Sensor Calibration 0x0414","id":"0x0414","val":"3 1 2"}
+"MakerNotes:PhaseOne:SensorCalibration_0x0999":{"desc":"Sensor Calibration 0x0999","id":"0x0999","val":7}
+"MakerNotes:PhaseOne:DateTimeOriginal":{"desc":"Date/Time Original","id":"0x0112","val":"2008:01:10 21:20:00"}
+"MakerNotes:PhaseOne:SensorTemperature":{"desc":"Sensor Temperature","id":"0x0210","num":21.5,"val":"21.50 C"}
+"MakerNotes:PhaseOne:ShutterSpeedValue":{"desc":"Shutter Speed Value","id":"0x0400","num":0.0078125,"val":"1/128"}
+"MakerNotes:PhaseOne:PhaseOne_0x0999":{"desc":"Phase One 0x0999","id":"0x0999","val":1.25}
+"MakerNotes:PhaseOne:PhaseOne_0x0998":{"desc":"Phase One 0x0998","id":"0x0998","val":"5 6"}
+"MakerNotes:PhaseOne:PhaseOne_0x0997":{"desc":"Phase One 0x0997","id":"0x0997","val":"1 2 3"}
+"MakerNotes:PhaseOne:Copy1:SerialNumber":{"desc":"Serial Number","id":"0x0102","val":"ABC1234"}
+"Composite:ShutterSpeed":{"desc":"Shutter Speed","id":"Exif-ShutterSpeed","num":0.0078125,"val":"1/128"}
+# pages.tif
+"File:FileType":{"desc":"File Type","id":"FileType","val":"TIFF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"TIF","val":"tif"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/tiff"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:PageCount":{"desc":"Page Count","id":"PageCount","val":2}
+"EXIF:IFD0:Copy1:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":2,"val":"Single page of multi-page image"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"NIKON CORPORATION"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"COOLPIX P1"}
+"EXIF:IFD1:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":2,"val":"Single page of multi-page image"}
+# pana.raw
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RW2"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RW2","val":"rw2"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-panasonic-rw2"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:PanasonicRawVersion":{"desc":"Panasonic Raw Version","id":"0x0001","val":"0310"}
+"EXIF:IFD0:SensorWidth":{"desc":"Sensor Width","id":"0x0002","val":100}
+"EXIF:IFD0:SensorHeight":{"desc":"Sensor Height","id":"0x0003","val":80}
+"EXIF:IFD0:ISO":{"desc":"ISO","id":"0x0017","val":200}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+# pana.rw2
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RW2"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RW2","val":"rw2"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-panasonic-rw2"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:PanasonicRawVersion":{"desc":"Panasonic Raw Version","id":"0x0001","val":"0310"}
+"EXIF:IFD0:SensorWidth":{"desc":"Sensor Width","id":"0x0002","val":100}
+"EXIF:IFD0:SensorHeight":{"desc":"Sensor Height","id":"0x0003","val":80}
+"EXIF:IFD0:ISO":{"desc":"ISO","id":"0x0017","val":200}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+# pana.rwl
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RWL"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RWL","val":"rwl"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-leica-rwl"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:PanasonicRawVersion":{"desc":"Panasonic Raw Version","id":"0x0001","val":"0310"}
+"EXIF:IFD0:SensorWidth":{"desc":"Sensor Width","id":"0x0002","val":100}
+"EXIF:IFD0:SensorHeight":{"desc":"Sensor Height","id":"0x0003","val":80}
+"EXIF:IFD0:ISO":{"desc":"ISO","id":"0x0017","val":200}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+# pana.tif
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RW2"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RW2","val":"rw2"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-panasonic-rw2"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:PanasonicRawVersion":{"desc":"Panasonic Raw Version","id":"0x0001","val":"0310"}
+"EXIF:IFD0:SensorWidth":{"desc":"Sensor Width","id":"0x0002","val":100}
+"EXIF:IFD0:SensorHeight":{"desc":"Sensor Height","id":"0x0003","val":80}
+"EXIF:IFD0:ISO":{"desc":"ISO","id":"0x0017","val":200}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+# pana_far.rw2
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RW2"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RW2","val":"rw2"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-panasonic-rw2"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:PanasonicRawVersion":{"desc":"Panasonic Raw Version","id":"0x0001","val":"0310"}
+"EXIF:IFD0:SensorWidth":{"desc":"Sensor Width","id":"0x0002","val":100}
+"EXIF:IFD0:SensorHeight":{"desc":"Sensor Height","id":"0x0003","val":80}
+"EXIF:IFD0:ISO":{"desc":"ISO","id":"0x0017","val":200}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"PanasonicRaw:CameraIFD:FocusStepNear":{"desc":"Focus Step Near","id":"0x1100","val":5}
+"PanasonicRaw:CameraIFD:LensTypeMake":{"desc":"Lens Type Make","id":"0x1201","val":"9 8 7 6"}
+# pana_farther.rw2
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Error reading value for CameraIFD entry 1, ID 0x1201"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RW2"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RW2","val":"rw2"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-panasonic-rw2"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:PanasonicRawVersion":{"desc":"Panasonic Raw Version","id":"0x0001","val":"0310"}
+"EXIF:IFD0:SensorWidth":{"desc":"Sensor Width","id":"0x0002","val":100}
+"EXIF:IFD0:SensorHeight":{"desc":"Sensor Height","id":"0x0003","val":80}
+"EXIF:IFD0:ISO":{"desc":"ISO","id":"0x0017","val":200}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"PanasonicRaw:CameraIFD:FocusStepNear":{"desc":"Focus Step Near","id":"0x1100","val":5}
+# pana_jpeg.rw2
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RW2"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RW2","val":"rw2"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-panasonic-rw2"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:PanasonicRawVersion":{"desc":"Panasonic Raw Version","id":"0x0001","val":"0310"}
+"EXIF:IFD0:SensorWidth":{"desc":"Sensor Width","id":"0x0002","val":100}
+"EXIF:IFD0:SensorHeight":{"desc":"Sensor Height","id":"0x0003","val":80}
+"EXIF:IFD0:ISO":{"desc":"ISO","id":"0x0017","val":200}
+"EXIF:IFD0:Software":{"desc":"Software","id":"0x0131","val":"Ver 1"}
+"EXIF:IFD0:JpgFromRaw":{"desc":"Jpg From Raw","id":"0x002e","val":"(Binary data 115 bytes, use -b option to extract)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"File:Copy1:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Copy1:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Copy1:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# pana_old.raw
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAW","val":"raw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:PanasonicRawVersion":{"desc":"Panasonic Raw Version","id":"0x0001","val":"0310"}
+"EXIF:IFD0:SensorWidth":{"desc":"Sensor Width","id":"0x0002","val":100}
+"EXIF:IFD0:SensorHeight":{"desc":"Sensor Height","id":"0x0003","val":80}
+"EXIF:IFD0:ISO":{"desc":"ISO","id":"0x0017","val":200}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+# pana_old.rw2
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAW","val":"raw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:PanasonicRawVersion":{"desc":"Panasonic Raw Version","id":"0x0001","val":"0310"}
+"EXIF:IFD0:SensorWidth":{"desc":"Sensor Width","id":"0x0002","val":100}
+"EXIF:IFD0:SensorHeight":{"desc":"Sensor Height","id":"0x0003","val":80}
+"EXIF:IFD0:ISO":{"desc":"ISO","id":"0x0017","val":200}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+# pana_old.rwl
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAW","val":"raw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:PanasonicRawVersion":{"desc":"Panasonic Raw Version","id":"0x0001","val":"0310"}
+"EXIF:IFD0:SensorWidth":{"desc":"Sensor Width","id":"0x0002","val":100}
+"EXIF:IFD0:SensorHeight":{"desc":"Sensor Height","id":"0x0003","val":80}
+"EXIF:IFD0:ISO":{"desc":"ISO","id":"0x0017","val":200}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+# pana_old.tif
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAW","val":"raw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:PanasonicRawVersion":{"desc":"Panasonic Raw Version","id":"0x0001","val":"0310"}
+"EXIF:IFD0:SensorWidth":{"desc":"Sensor Width","id":"0x0002","val":100}
+"EXIF:IFD0:SensorHeight":{"desc":"Sensor Height","id":"0x0003","val":80}
+"EXIF:IFD0:ISO":{"desc":"ISO","id":"0x0017","val":200}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+# raf_bad.raf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Possibly corrupt RAF information"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAF","val":"raf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-fujifilm-raf"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"File:PreviewImage":{"desc":"Preview Image","id":"PreviewImage","val":"(Binary data 115 bytes, use -b option to extract)"}
+"RAF:FirmwareVersion":{"desc":"Firmware Version","id":"0x003c","val":"0100"}
+"RAF:RAFCompression":{"desc":"RAF Compression","id":"0x006c","num":0,"val":"Uncompressed"}
+"RAF:RawImageFullSize":{"desc":"Raw Image Full Size","id":"0x0100","num":"200 100","val":"200x100"}
+"RAF:RawImageCropTopLeft":{"desc":"Raw Image Crop Top Left","id":"0x0110","val":"1 2"}
+"RAF:FujiFilm_RAF_0x9999":{"desc":"Fuji Film RAF 0x9999","id":"0x9999","val":7}
+"RAF:FujiFilm_RAF_0x9998":{"desc":"Fuji Film RAF 0x9998","id":"0x9998","val":"(Binary data 3 bytes, use -b option to extract)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"EXIF:IFD0:Software":{"desc":"Software","id":"0x0131","val":"Ver 1"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# raf_empty_tag.raf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Possibly corrupt RAF information"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAF","val":"raf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-fujifilm-raf"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"File:PreviewImage":{"desc":"Preview Image","id":"PreviewImage","val":"(Binary data 115 bytes, use -b option to extract)"}
+"RAF:FirmwareVersion":{"desc":"Firmware Version","id":"0x003c","val":"0100"}
+"RAF:RAFCompression":{"desc":"RAF Compression","id":"0x006c","num":0,"val":"Uncompressed"}
+"RAF:RawImageFullSize":{"desc":"Raw Image Full Size","id":"0x0100","num":"2 1","val":"2x1"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"EXIF:IFD0:Software":{"desc":"Software","id":"0x0131","val":"Ver 1"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# raf_mraw.raf
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAF (M-RAW)"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAF","val":"raf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-fujifilm-raf"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"File:PreviewImage":{"desc":"Preview Image","id":"PreviewImage","val":"(Binary data 115 bytes, use -b option to extract)"}
+"RAF:FirmwareVersion":{"desc":"Firmware Version","id":"0x003c","val":"0100"}
+"RAF:RAFCompression":{"desc":"RAF Compression","id":"0x006c","num":0,"val":"Uncompressed"}
+"RAF:RawImageFullSize":{"desc":"Raw Image Full Size","id":"0x0100","num":"200 100","val":"200x100"}
+"RAF:RawImageCropTopLeft":{"desc":"Raw Image Crop Top Left","id":"0x0110","val":"1 2"}
+"RAF:FujiFilm_RAF_0x9999":{"desc":"Fuji Film RAF 0x9999","id":"0x9999","val":7}
+"RAF:FujiFilm_RAF_0x9998":{"desc":"Fuji Film RAF 0x9998","id":"0x9998","val":"(Binary data 7 bytes, use -b option to extract)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"EXIF:IFD0:Software":{"desc":"Software","id":"0x0131","val":"Ver 1"}
+"RAF:M-RAW:MRAW_0x2000":{"desc":"MRAW 0x2000","id":"0x2000","val":100}
+"RAF:M-RAW:RawImageNumber":{"desc":"Raw Image Number","id":"0x2001","val":5}
+"RAF:M-RAW:MRAW_0x9000":{"desc":"MRAW 0x9000","id":"0x9000","val":458760}
+"RAF:M-RAW:Copy1:MRAW_0x2000":{"desc":"MRAW 0x2000","id":"0x2000","val":101}
+"RAF:M-RAW:Copy1:RawImageNumber":{"desc":"Raw Image Number","id":"0x2001","val":5}
+"RAF:M-RAW:Copy1:MRAW_0x9000":{"desc":"MRAW 0x9000","id":"0x9000","val":458760}
+"RAF:M-RAW:Copy2:MRAW_0x2000":{"desc":"MRAW 0x2000","id":"0x2000","val":102}
+"RAF:M-RAW:Copy2:RawImageNumber":{"desc":"Raw Image Number","id":"0x2001","val":5}
+"RAF:M-RAW:Copy2:MRAW_0x9000":{"desc":"MRAW 0x9000","id":"0x9000","val":458760}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# raf_mraw_bad.raf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Bad M-RAW header"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAF (M-RAW)"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAF","val":"raf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-fujifilm-raf"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"File:PreviewImage":{"desc":"Preview Image","id":"PreviewImage","val":"(Binary data 115 bytes, use -b option to extract)"}
+"RAF:FirmwareVersion":{"desc":"Firmware Version","id":"0x003c","val":"0100"}
+"RAF:RAFCompression":{"desc":"RAF Compression","id":"0x006c","num":0,"val":"Uncompressed"}
+"RAF:RawImageFullSize":{"desc":"Raw Image Full Size","id":"0x0100","num":"200 100","val":"200x100"}
+"RAF:RawImageCropTopLeft":{"desc":"Raw Image Crop Top Left","id":"0x0110","val":"1 2"}
+"RAF:FujiFilm_RAF_0x9999":{"desc":"Fuji Film RAF 0x9999","id":"0x9999","val":7}
+"RAF:FujiFilm_RAF_0x9998":{"desc":"Fuji Film RAF 0x9998","id":"0x9998","val":"(Binary data 7 bytes, use -b option to extract)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"EXIF:IFD0:Software":{"desc":"Software","id":"0x0131","val":"Ver 1"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# raf_mraw_cut.raf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Error reading M-RAW header"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAF (M-RAW)"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAF","val":"raf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-fujifilm-raf"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"File:PreviewImage":{"desc":"Preview Image","id":"PreviewImage","val":"(Binary data 115 bytes, use -b option to extract)"}
+"RAF:FirmwareVersion":{"desc":"Firmware Version","id":"0x003c","val":"0100"}
+"RAF:RAFCompression":{"desc":"RAF Compression","id":"0x006c","num":0,"val":"Uncompressed"}
+"RAF:RawImageFullSize":{"desc":"Raw Image Full Size","id":"0x0100","num":"200 100","val":"200x100"}
+"RAF:RawImageCropTopLeft":{"desc":"Raw Image Crop Top Left","id":"0x0110","val":"1 2"}
+"RAF:FujiFilm_RAF_0x9999":{"desc":"Fuji Film RAF 0x9999","id":"0x9999","val":7}
+"RAF:FujiFilm_RAF_0x9998":{"desc":"Fuji Film RAF 0x9998","id":"0x9998","val":"(Binary data 7 bytes, use -b option to extract)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"EXIF:IFD0:Software":{"desc":"Software","id":"0x0131","val":"Ver 1"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# raf_mraw_short.raf
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Short M-RAW header"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAF (M-RAW)"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAF","val":"raf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-fujifilm-raf"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"File:PreviewImage":{"desc":"Preview Image","id":"PreviewImage","val":"(Binary data 115 bytes, use -b option to extract)"}
+"RAF:FirmwareVersion":{"desc":"Firmware Version","id":"0x003c","val":"0100"}
+"RAF:RAFCompression":{"desc":"RAF Compression","id":"0x006c","num":0,"val":"Uncompressed"}
+"RAF:RawImageFullSize":{"desc":"Raw Image Full Size","id":"0x0100","num":"200 100","val":"200x100"}
+"RAF:RawImageCropTopLeft":{"desc":"Raw Image Crop Top Left","id":"0x0110","val":"1 2"}
+"RAF:FujiFilm_RAF_0x9999":{"desc":"Fuji Film RAF 0x9999","id":"0x9999","val":7}
+"RAF:FujiFilm_RAF_0x9998":{"desc":"Fuji Film RAF 0x9998","id":"0x9998","val":"(Binary data 7 bytes, use -b option to extract)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"EXIF:IFD0:Software":{"desc":"Software","id":"0x0131","val":"Ver 1"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# raf_no_jpeg.raf
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAF","val":"raf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-fujifilm-raf"}
+"RAF:FirmwareVersion":{"desc":"Firmware Version","id":"0x003c","val":"0100"}
+"RAF:RAFCompression":{"desc":"RAF Compression","id":"0x006c","num":0,"val":"Uncompressed"}
+"RAF:RawImageFullSize":{"desc":"Raw Image Full Size","id":"0x0100","num":"200 100","val":"200x100"}
+"RAF:RawImageCropTopLeft":{"desc":"Raw Image Crop Top Left","id":"0x0110","val":"1 2"}
+"RAF:FujiFilm_RAF_0x9999":{"desc":"Fuji Film RAF 0x9999","id":"0x9999","val":7}
+"RAF:FujiFilm_RAF_0x9998":{"desc":"Fuji Film RAF 0x9998","id":"0x9998","val":"(Binary data 7 bytes, use -b option to extract)"}
+# raf_outside.raf
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAF","val":"raf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-fujifilm-raf"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"File:PreviewImage":{"desc":"Preview Image","id":"PreviewImage","val":"(Binary data 115 bytes, use -b option to extract)"}
+"RAF:FirmwareVersion":{"desc":"Firmware Version","id":"0x003c","val":"0100"}
+"RAF:RAFCompression":{"desc":"RAF Compression","id":"0x006c","num":0,"val":"Uncompressed"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"EXIF:IFD0:Software":{"desc":"Software","id":"0x0131","val":"Ver 1"}
+"RAF:FujiIFD:RawImageFullWidth":{"desc":"Raw Image Full Width","id":"0xf001","val":1000}
+"ExifTool:FujiIFD:Warning":{"desc":"Warning","id":"Warning","val":"Error reading value for FujiIFD entry 1, ID 0xf00b GeometricDistortionParams"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# raf_plain.raf
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAF","val":"raf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-fujifilm-raf"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"File:PreviewImage":{"desc":"Preview Image","id":"PreviewImage","val":"(Binary data 115 bytes, use -b option to extract)"}
+"RAF:FirmwareVersion":{"desc":"Firmware Version","id":"0x003c","val":"0100"}
+"RAF:RAFCompression":{"desc":"RAF Compression","id":"0x006c","num":0,"val":"Uncompressed"}
+"RAF:RawImageFullSize":{"desc":"Raw Image Full Size","id":"0x0100","num":"200 100","val":"200x100"}
+"RAF:RawImageCropTopLeft":{"desc":"Raw Image Crop Top Left","id":"0x0110","val":"1 2"}
+"RAF:FujiFilm_RAF_0x9999":{"desc":"Fuji Film RAF 0x9999","id":"0x9999","val":7}
+"RAF:FujiFilm_RAF_0x9998":{"desc":"Fuji Film RAF 0x9998","id":"0x9998","val":"(Binary data 7 bytes, use -b option to extract)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"EXIF:IFD0:Software":{"desc":"Software","id":"0x0131","val":"Ver 1"}
+"RAF:FujiIFD:RawImageFullWidth":{"desc":"Raw Image Full Width","id":"0xf001","val":1000}
+"RAF:FujiIFD:RawImageFullHeight":{"desc":"Raw Image Full Height","id":"0xf002","val":800}
+"RAF:FujiIFD:StripOffsets":{"desc":"Strip Offsets","id":"0xf007","val":2338}
+"RAF:FujiIFD:GeometricDistortionParams":{"desc":"Geometric Distortion Params","id":"0xf00b","val":"long text"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# raf_two.raf
+"File:FileType":{"desc":"File Type","id":"FileType","val":"RAF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"RAF","val":"raf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-fujifilm-raf"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"File:PreviewImage":{"desc":"Preview Image","id":"PreviewImage","val":"(Binary data 115 bytes, use -b option to extract)"}
+"RAF:FirmwareVersion":{"desc":"Firmware Version","id":"0x003c","val":"0100"}
+"RAF:RAFCompression":{"desc":"RAF Compression","id":"0x006c","num":0,"val":"Uncompressed"}
+"RAF:RawImageFullSize":{"desc":"Raw Image Full Size","id":"0x0100","num":"200 100","val":"200x100"}
+"RAF:RawImageCropTopLeft":{"desc":"Raw Image Crop Top Left","id":"0x0110","val":"1 2"}
+"RAF:FujiFilm_RAF_0x9999":{"desc":"Fuji Film RAF 0x9999","id":"0x9999","val":7}
+"RAF:FujiFilm_RAF_0x9998":{"desc":"Fuji Film RAF 0x9998","id":"0x9998","val":"(Binary data 7 bytes, use -b option to extract)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Panasonic"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DMC-Test"}
+"EXIF:IFD0:Software":{"desc":"Software","id":"0x0131","val":"Ver 1"}
+"RAF:FujiIFD:Copy1:RawImageFullWidth":{"desc":"Raw Image Full Width","id":"0xf001","val":1000}
+"RAF:FujiIFD:Copy1:RawImageFullHeight":{"desc":"Raw Image Full Height","id":"0xf002","val":800}
+"RAF:FujiIFD:Copy1:StripOffsets":{"desc":"Strip Offsets","id":"0xf007","val":2338}
+"RAF:FujiIFD:Copy1:GeometricDistortionParams":{"desc":"Geometric Distortion Params","id":"0xf00b","val":"long text"}
+"RAF:RAF2:Copy1:RawImageFullSize":{"desc":"Raw Image Full Size","id":"0x0100","num":"200 100","val":"200x100"}
+"RAF:RAF2:Copy1:RawImageCropTopLeft":{"desc":"Raw Image Crop Top Left","id":"0x0110","val":"1 2"}
+"RAF:RAF2:Copy1:FujiFilm_RAF_0x9999":{"desc":"Fuji Film RAF 0x9999","id":"0x9999","val":7}
+"RAF:RAF2:Copy1:FujiFilm_RAF_0x9998":{"desc":"Fuji Film RAF 0x9998","id":"0x9998","val":"(Binary data 7 bytes, use -b option to extract)"}
+"RAF:FujiIFD2:RawImageFullWidth":{"desc":"Raw Image Full Width","id":"0xf001","val":1000}
+"RAF:FujiIFD2:RawImageFullHeight":{"desc":"Raw Image Full Height","id":"0xf002","val":800}
+"RAF:FujiIFD2:StripOffsets":{"desc":"Strip Offsets","id":"0xf007","val":2467}
+"RAF:FujiIFD2:GeometricDistortionParams":{"desc":"Geometric Distortion Params","id":"0xf00b","val":"long text"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# samsung_dofs_cut.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Unexpected end of SingleShotMeta version 3 4 9 data"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"samsung"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SM-Test"}
+"MakerNotes:Samsung:SamsungTrailer_0x0b40Name":{"desc":"Samsung Trailer 0x0b40 Name","id":"0x0b40-name","val":"SingleShot_Meta_Info"}
+"MakerNotes:Samsung:InputWidth":{"desc":"Input Width","id":"inputWidth","val":4000}
+"MakerNotes:Samsung:LensFacing":{"desc":"Lens Facing","id":"lensFacing","val":"(Binary data 3 bytes, use -b option to extract)"}
+"MakerNotes:Samsung:PerfMode":{"desc":"Perf Mode","id":"perfMode","val":"(Binary data 3 bytes, use -b option to extract)"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# samsung_dofs_old.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"samsung"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SM-Test"}
+"MakerNotes:Samsung:SamsungTrailer_0x0b40Name":{"desc":"Samsung Trailer 0x0b40 Name","id":"0x0b40-name","val":"SingleShot_Meta_Info"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# samsung_dofs_plain.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"samsung"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SM-Test"}
+"MakerNotes:Samsung:SamsungTrailer_0x0b40Name":{"desc":"Samsung Trailer 0x0b40 Name","id":"0x0b40-name","val":"SingleShot_Meta_Info"}
+"MakerNotes:Samsung:InputWidth":{"desc":"Input Width","id":"inputWidth","val":4000}
+"MakerNotes:Samsung:LensFacing":{"desc":"Lens Facing","id":"lensFacing","val":"(Binary data 3 bytes, use -b option to extract)"}
+"MakerNotes:Samsung:PerfMode":{"desc":"Perf Mode","id":"perfMode","val":"(Binary data 3 bytes, use -b option to extract)"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# samsung_dofs_size.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Unrecognized SingleShotMeta version 3 data"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"samsung"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SM-Test"}
+"MakerNotes:Samsung:SamsungTrailer_0x0b40Name":{"desc":"Samsung Trailer 0x0b40 Name","id":"0x0b40-name","val":"SingleShot_Meta_Info"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# samsung_dofs_wrong.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Unrecognized SingleShotMeta data"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"samsung"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SM-Test"}
+"MakerNotes:Samsung:SamsungTrailer_0x0b40Name":{"desc":"Samsung Trailer 0x0b40 Name","id":"0x0b40-name","val":"SingleShot_Meta_Info"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# sign.cr2
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CR2"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CR2","val":"cr2"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-cr2"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"EOS Test"}
+# sign_1d.tif
+"File:FileType":{"desc":"File Type","id":"FileType","val":"Canon 1D RAW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"TIF","val":"tif"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-raw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"EOS-1D"}
+# sign_none.tif
+"File:FileType":{"desc":"File Type","id":"FileType","val":"TIFF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"TIF","val":"tif"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/tiff"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"EOS-1D"}
+# sony_a100.arw
+"File:FileType":{"desc":"File Type","id":"FileType","val":"ARW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"ARW","val":"arw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sony-arw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":1,"val":"Reduced-resolution image"}
+"EXIF:IFD0:Compression":{"desc":"Compression","id":"0x0103","num":6,"val":"JPEG (old-style)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SONY"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DSLR-A100"}
+"EXIF:IFD0:A100DataOffset":{"desc":"A100 Data Offset","id":"0x014a","val":450}
+"MakerNotes:MinoltaRaw:FirmwareID":{"desc":"Firmware ID","id":"0x0000","val":27730001}
+"MakerNotes:MinoltaRaw:SensorHeight":{"desc":"Sensor Height","id":"0x0008","val":59395}
+"MakerNotes:MinoltaRaw:SensorWidth":{"desc":"Sensor Width","id":"0x000a","val":53255}
+"MakerNotes:MinoltaRaw:ImageHeight":{"desc":"Image Height","id":"0x000c","val":33795}
+"MakerNotes:MinoltaRaw:ImageWidth":{"desc":"Image Width","id":"0x000e","val":2055}
+"MakerNotes:MinoltaRaw:RawDepth":{"desc":"Raw Depth","id":"0x0010","val":16}
+"MakerNotes:MinoltaRaw:BitDepth":{"desc":"Bit Depth","id":"0x0011","val":12}
+"MakerNotes:MinoltaRaw:StorageMethod":{"desc":"Storage Method","id":"0x0012","num":89,"val":"Linear"}
+"MakerNotes:MinoltaRaw:BayerPattern":{"desc":"Bayer Pattern","id":"0x0017","num":1,"val":"RGGB"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"2055 33795","val":"2055x33795"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":69.448725,"val":69.4}
+# sony_a100_far.arw
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Error reading MRW directory"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"ARW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"ARW","val":"arw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sony-arw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":1,"val":"Reduced-resolution image"}
+"EXIF:IFD0:Compression":{"desc":"Compression","id":"0x0103","num":6,"val":"JPEG (old-style)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SONY"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DSLR-A100"}
+"EXIF:IFD0:A100DataOffset":{"desc":"A100 Data Offset","id":"0x014a","val":90000}
+# sony_a100_missing.arw
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"A100DataOffset tag is missing from A100 ARW image"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"ARW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"ARW","val":"arw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sony-arw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SONY"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DSLR-A100"}
+# sony_a100_other.arw
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Unexpected A100DataOffset tag"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"ARW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"ARW","val":"arw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sony-arw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":1,"val":"Reduced-resolution image"}
+"EXIF:IFD0:Compression":{"desc":"Compression","id":"0x0103","num":6,"val":"JPEG (old-style)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SONY"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DSLR-A100"}
+"EXIF:IFD0:A100DataOffset":{"desc":"A100 Data Offset","id":"0x014a","val":440}
+# sony_more_cut.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Truncated MoreInfo data"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SONY"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DSLR-A900"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# sony_more_long.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] MoreInfo data length too large"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SONY"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DSLR-A900"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"MoreSettings pointer references previous MoreInfo directory"}
+"MakerNotes:Sony:FacesDetected":{"desc":"Faces Detected","id":"0x0000","val":12592}
+"MakerNotes:Sony:Face1Position":{"desc":"Face 1 Position","id":"0x0001","val":"204300 196590 219720 212010"}
+"MakerNotes:Sony:Face2Position":{"desc":"Face 2 Position","id":"0x0006","val":"242850 235140 258270 250560"}
+"MakerNotes:Sony:Face3Position":{"desc":"Face 3 Position","id":"0x000b","val":"281400 273690 296820 289110"}
+"MakerNotes:Sony:Face4Position":{"desc":"Face 4 Position","id":"0x0010","val":"319950 312240 335370 327660"}
+"MakerNotes:Sony:Face5Position":{"desc":"Face 5 Position","id":"0x0015","val":"358500 350790 373920 366210"}
+"MakerNotes:Sony:Face6Position":{"desc":"Face 6 Position","id":"0x001a","val":"397050 389340 412470 404760"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# sony_more_many.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Possibly corrupted MoreInfo data"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SONY"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DSLR-A900"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# sony_more_plain.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"MoreSettings pointer references previous MoreInfo directory"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SONY"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DSLR-A900"}
+"MakerNotes:Sony:FacesDetected":{"desc":"Faces Detected","id":"0x0000","val":12592}
+"MakerNotes:Sony:Face1Position":{"desc":"Face 1 Position","id":"0x0001","val":"204300 196590 219720 212010"}
+"MakerNotes:Sony:Face2Position":{"desc":"Face 2 Position","id":"0x0006","val":"242850 235140 258270 250560"}
+"MakerNotes:Sony:Face3Position":{"desc":"Face 3 Position","id":"0x000b","val":"281400 273690 296820 289110"}
+"MakerNotes:Sony:Face4Position":{"desc":"Face 4 Position","id":"0x0010","val":"319950 312240 335370 327660"}
+"MakerNotes:Sony:Face5Position":{"desc":"Face 5 Position","id":"0x0015","val":"358500 350790 373920 366210"}
+"MakerNotes:Sony:Face6Position":{"desc":"Face 6 Position","id":"0x001a","val":"397050 389340 412470 404760"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# sony_more_same.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SONY"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DSLR-A900"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# sony_more_small.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] MoreInfo data length too small"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SONY"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"DSLR-A900"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"MoreSettings pointer references previous MoreInfo directory"}
+"MakerNotes:Sony:FacesDetected":{"desc":"Faces Detected","id":"0x0000","val":12592}
+"MakerNotes:Sony:Face1Position":{"desc":"Face 1 Position","id":"0x0001","val":"204300 196590 219720 212010"}
+"MakerNotes:Sony:Face2Position":{"desc":"Face 2 Position","id":"0x0006","val":"242850 235140 258270 250560"}
+"MakerNotes:Sony:Face3Position":{"desc":"Face 3 Position","id":"0x000b","val":"281400 273690 296820 289110"}
+"MakerNotes:Sony:Face4Position":{"desc":"Face 4 Position","id":"0x0010","val":"319950 312240 335370 327660"}
+"MakerNotes:Sony:Face5Position":{"desc":"Face 5 Position","id":"0x0015","val":"358500 350790 373920 366210"}
+"MakerNotes:Sony:Face6Position":{"desc":"Face 6 Position","id":"0x001a","val":"397050 389340 412470 404760"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# sony_sr2.arw
+"File:FileType":{"desc":"File Type","id":"FileType","val":"ARW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"ARW","val":"arw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sony-arw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SONY"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SLT-A99"}
+"MakerNotes:SR2:SR2SubIFDOffset":{"desc":"SR2 Sub IFD Offset","id":"0x7200","val":600}
+"MakerNotes:SR2:SR2SubIFDLength":{"desc":"SR2 Sub IFD Length","id":"0x7201","val":100}
+"MakerNotes:SR2:SR2SubIFDKey":{"desc":"SR2 Sub IFD Key","id":"0x7221","num":305419896,"val":"0x12345678"}
+"MakerNotes:SR2SubIFD:BlackLevel":{"desc":"Black Level","id":"0x7300","val":"1 2 3 4"}
+"MakerNotes:SR2SubIFD:WB_GRBGLevels":{"desc":"WB GRBG Levels","id":"0x7303","val":"5 6 7 8"}
+"Composite:BlueBalance":{"desc":"Blue Balance","id":"Exif-BlueBalance","num":1.07692307692308,"val":1.076923}
+"Composite:RedBalance":{"desc":"Red Balance","id":"Exif-RedBalance","num":0.923076923076923,"val":0.923077}
+# sony_sr2_cut.arw
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Error reading SR2 data"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"ARW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"ARW","val":"arw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sony-arw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SONY"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SLT-A99"}
+"MakerNotes:SR2:SR2SubIFDOffset":{"desc":"SR2 Sub IFD Offset","id":"0x7200","val":600}
+"MakerNotes:SR2:SR2SubIFDLength":{"desc":"SR2 Sub IFD Length","id":"0x7201","val":900}
+"MakerNotes:SR2:SR2SubIFDKey":{"desc":"SR2 Sub IFD Key","id":"0x7221","num":305419896,"val":"0x12345678"}
+# sony_sr2_two.arw
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"SR2SubIFD2 pointer references previous SR2SubIFD directory"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"ARW"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"ARW","val":"arw"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sony-arw"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SONY"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SLT-A99"}
+"MakerNotes:SR2:SR2SubIFDOffset":{"desc":"SR2 Sub IFD Offset","id":"0x7200","val":"600 600"}
+"MakerNotes:SR2:SR2SubIFDLength":{"desc":"SR2 Sub IFD Length","id":"0x7201","val":100}
+"MakerNotes:SR2:SR2SubIFDKey":{"desc":"SR2 Sub IFD Key","id":"0x7221","num":305419896,"val":"0x12345678"}
+"MakerNotes:SR2SubIFD:BlackLevel":{"desc":"Black Level","id":"0x7300","val":"1 2 3 4"}
+"MakerNotes:SR2SubIFD:WB_GRBGLevels":{"desc":"WB GRBG Levels","id":"0x7303","val":"5 6 7 8"}
+"Composite:BlueBalance":{"desc":"Blue Balance","id":"Exif-BlueBalance","num":1.07692307692308,"val":1.076923}
+"Composite:RedBalance":{"desc":"Red Balance","id":"Exif-RedBalance","num":0.923076923076923,"val":0.923077}
+# x3f_2_0.x3f
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":2.0}
+"SigmaRaw:ImageUniqueID":{"desc":"Image Unique ID","id":"0x0002","val":"000102030405060708090a0b0c0d0e0f"}
+"SigmaRaw:MarkBits":{"desc":"Mark Bits","id":"0x0006","num":0,"val":"(none)"}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x0009","val":90}
+"SigmaRaw:MeteringMode":{"desc":"Metering Mode","id":"AEMODE","num":8,"val":"8-segment"}
+"SigmaRaw:FNumber":{"desc":"F Number","id":"APERTURE","val":5.6}
+"SigmaRaw:DateTimeOriginal":{"desc":"Date/Time Original","id":"TIME","val":"2004:11:09 11:33:20"}
+"SigmaRaw:SigmaRaw_ODD_ONE":{"desc":"Sigma Raw ODD_ONE","id":"ODD_ONE","val":"café 😀"}
+"SigmaRaw:LensType":{"desc":"Lens Type","id":"LENSMODEL","num":138,"val":"Unknown (0x8a)"}
+"SigmaRaw:IntegrationTime":{"desc":"Integration Time","id":"EXPTIME","num":0.01,"val":"1/100"}
+"SigmaRaw:ExposureTime":{"desc":"Exposure Time","id":"SHUTTER","num":0.01,"val":"1/100"}
+"SigmaRaw:PreviewImage":{"desc":"Preview Image","id":"IMA2","val":"(Binary data 29 bytes, use -b option to extract)"}
+"SigmaRaw:JpgFromRaw":{"desc":"Jpg From Raw","id":"IMA2","val":"(Binary data 91 bytes, use -b option to extract)"}
+"SigmaRaw:Copy1:ImageWidth":{"desc":"Image Width","id":"0x0007","val":2268}
+"SigmaRaw:Copy1:ImageHeight":{"desc":"Image Height","id":"0x0008","val":1512}
+"SigmaRaw:Copy1:Make":{"desc":"Make","id":"CAMMANUF","val":"SIGMA"}
+"SigmaRaw:Copy1:Model":{"desc":"Model","id":"CAMMODEL","val":"SD Test"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SIGMA"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SD Test"}
+"Composite:Aperture":{"desc":"Aperture","id":"Exif-Aperture","val":5.6}
+"Composite:ShutterSpeed":{"desc":"Shutter Speed","id":"Exif-ShutterSpeed","num":0.01,"val":"1/100"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","num":138,"val":"Unknown (0x8a)"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# x3f_2_1.x3f
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":2.1}
+"SigmaRaw:ImageUniqueID":{"desc":"Image Unique ID","id":"0x0002","val":"000102030405060708090a0b0c0d0e0f"}
+"SigmaRaw:MarkBits":{"desc":"Mark Bits","id":"0x0006","num":0,"val":"(none)"}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x0009","val":90}
+"SigmaRaw:WhiteBalance":{"desc":"White Balance","id":"0x000a","val":"Sunlight"}
+"SigmaRaw:ExposureAdjust":{"desc":"Exposure Adjust","id":"0x0001","val":0.5}
+"SigmaRaw:Contrast":{"desc":"Contrast","id":"0x0002","num":-1,"val":-1.0}
+"SigmaRaw:X3FillLight":{"desc":"X3 Fill Light","id":"0x000a","val":1.5}
+"SigmaRaw:SigmaRaw_HeaderExt_0x0063":{"desc":"Sigma Raw Header Ext 0x0063","id":"0x0063","val":5}
+"SigmaRaw:MeteringMode":{"desc":"Metering Mode","id":"AEMODE","num":8,"val":"8-segment"}
+"SigmaRaw:FNumber":{"desc":"F Number","id":"APERTURE","val":5.6}
+"SigmaRaw:DateTimeOriginal":{"desc":"Date/Time Original","id":"TIME","val":"2004:11:09 11:33:20"}
+"SigmaRaw:SigmaRaw_ODD_ONE":{"desc":"Sigma Raw ODD_ONE","id":"ODD_ONE","val":"café 😀"}
+"SigmaRaw:LensType":{"desc":"Lens Type","id":"LENSMODEL","num":138,"val":"Unknown (0x8a)"}
+"SigmaRaw:IntegrationTime":{"desc":"Integration Time","id":"EXPTIME","num":0.01,"val":"1/100"}
+"SigmaRaw:ExposureTime":{"desc":"Exposure Time","id":"SHUTTER","num":0.01,"val":"1/100"}
+"SigmaRaw:PreviewImage":{"desc":"Preview Image","id":"IMA2","val":"(Binary data 29 bytes, use -b option to extract)"}
+"SigmaRaw:JpgFromRaw":{"desc":"Jpg From Raw","id":"IMA2","val":"(Binary data 91 bytes, use -b option to extract)"}
+"SigmaRaw:Copy1:ImageWidth":{"desc":"Image Width","id":"0x0007","val":2268}
+"SigmaRaw:Copy1:ImageHeight":{"desc":"Image Height","id":"0x0008","val":1512}
+"SigmaRaw:Copy1:Make":{"desc":"Make","id":"CAMMANUF","val":"SIGMA"}
+"SigmaRaw:Copy1:Model":{"desc":"Model","id":"CAMMODEL","val":"SD Test"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SIGMA"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SD Test"}
+"Composite:Aperture":{"desc":"Aperture","id":"Exif-Aperture","val":5.6}
+"Composite:ShutterSpeed":{"desc":"Shutter Speed","id":"Exif-ShutterSpeed","num":0.01,"val":"1/100"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","num":138,"val":"Unknown (0x8a)"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# x3f_2_2.x3f
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":2.2}
+"SigmaRaw:ImageUniqueID":{"desc":"Image Unique ID","id":"0x0002","val":"000102030405060708090a0b0c0d0e0f"}
+"SigmaRaw:MarkBits":{"desc":"Mark Bits","id":"0x0006","num":0,"val":"(none)"}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x0009","val":90}
+"SigmaRaw:WhiteBalance":{"desc":"White Balance","id":"0x000a","val":"Sunlight"}
+"SigmaRaw:ExposureAdjust":{"desc":"Exposure Adjust","id":"0x0001","val":0.5}
+"SigmaRaw:Contrast":{"desc":"Contrast","id":"0x0002","num":-1,"val":-1.0}
+"SigmaRaw:X3FillLight":{"desc":"X3 Fill Light","id":"0x000a","val":1.5}
+"SigmaRaw:SigmaRaw_HeaderExt_0x0063":{"desc":"Sigma Raw Header Ext 0x0063","id":"0x0063","val":5}
+"SigmaRaw:MeteringMode":{"desc":"Metering Mode","id":"AEMODE","num":8,"val":"8-segment"}
+"SigmaRaw:FNumber":{"desc":"F Number","id":"APERTURE","val":5.6}
+"SigmaRaw:DateTimeOriginal":{"desc":"Date/Time Original","id":"TIME","val":"2004:11:09 11:33:20"}
+"SigmaRaw:SigmaRaw_ODD_ONE":{"desc":"Sigma Raw ODD_ONE","id":"ODD_ONE","val":"café 😀"}
+"SigmaRaw:LensType":{"desc":"Lens Type","id":"LENSMODEL","num":138,"val":"Unknown (0x8a)"}
+"SigmaRaw:IntegrationTime":{"desc":"Integration Time","id":"EXPTIME","num":0.01,"val":"1/100"}
+"SigmaRaw:ExposureTime":{"desc":"Exposure Time","id":"SHUTTER","num":0.01,"val":"1/100"}
+"SigmaRaw:PreviewImage":{"desc":"Preview Image","id":"IMA2","val":"(Binary data 29 bytes, use -b option to extract)"}
+"SigmaRaw:JpgFromRaw":{"desc":"Jpg From Raw","id":"IMA2","val":"(Binary data 91 bytes, use -b option to extract)"}
+"SigmaRaw:Copy1:ImageWidth":{"desc":"Image Width","id":"0x0007","val":2268}
+"SigmaRaw:Copy1:ImageHeight":{"desc":"Image Height","id":"0x0008","val":1512}
+"SigmaRaw:Copy1:Make":{"desc":"Make","id":"CAMMANUF","val":"SIGMA"}
+"SigmaRaw:Copy1:Model":{"desc":"Model","id":"CAMMODEL","val":"SD Test"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SIGMA"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SD Test"}
+"Composite:Aperture":{"desc":"Aperture","id":"Exif-Aperture","val":5.6}
+"Composite:ShutterSpeed":{"desc":"Shutter Speed","id":"Exif-ShutterSpeed","num":0.01,"val":"1/100"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","num":138,"val":"Unknown (0x8a)"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# x3f_2_3.x3f
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":2.3}
+"SigmaRaw:ImageUniqueID":{"desc":"Image Unique ID","id":"0x0002","val":"000102030405060708090a0b0c0d0e0f"}
+"SigmaRaw:MarkBits":{"desc":"Mark Bits","id":"0x0006","num":0,"val":"(none)"}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x0009","val":90}
+"SigmaRaw:WhiteBalance":{"desc":"White Balance","id":"0x000a","val":"Sunlight"}
+"SigmaRaw:SceneCaptureType":{"desc":"Scene Capture Type","id":"0x0012","val":""}
+"SigmaRaw:ExposureAdjust":{"desc":"Exposure Adjust","id":"0x0001","val":0.5}
+"SigmaRaw:Contrast":{"desc":"Contrast","id":"0x0002","num":-1,"val":-1.0}
+"SigmaRaw:X3FillLight":{"desc":"X3 Fill Light","id":"0x000a","val":1.5}
+"SigmaRaw:SigmaRaw_HeaderExt_0x0063":{"desc":"Sigma Raw Header Ext 0x0063","id":"0x0063","val":5}
+"SigmaRaw:MeteringMode":{"desc":"Metering Mode","id":"AEMODE","num":8,"val":"8-segment"}
+"SigmaRaw:FNumber":{"desc":"F Number","id":"APERTURE","val":5.6}
+"SigmaRaw:DateTimeOriginal":{"desc":"Date/Time Original","id":"TIME","val":"2004:11:09 11:33:20"}
+"SigmaRaw:SigmaRaw_ODD_ONE":{"desc":"Sigma Raw ODD_ONE","id":"ODD_ONE","val":"café 😀"}
+"SigmaRaw:LensType":{"desc":"Lens Type","id":"LENSMODEL","num":138,"val":"Unknown (0x8a)"}
+"SigmaRaw:IntegrationTime":{"desc":"Integration Time","id":"EXPTIME","num":0.01,"val":"1/100"}
+"SigmaRaw:ExposureTime":{"desc":"Exposure Time","id":"SHUTTER","num":0.01,"val":"1/100"}
+"SigmaRaw:PreviewImage":{"desc":"Preview Image","id":"IMA2","val":"(Binary data 29 bytes, use -b option to extract)"}
+"SigmaRaw:JpgFromRaw":{"desc":"Jpg From Raw","id":"IMA2","val":"(Binary data 91 bytes, use -b option to extract)"}
+"SigmaRaw:Copy1:ImageWidth":{"desc":"Image Width","id":"0x0007","val":2268}
+"SigmaRaw:Copy1:ImageHeight":{"desc":"Image Height","id":"0x0008","val":1512}
+"SigmaRaw:Copy1:Make":{"desc":"Make","id":"CAMMANUF","val":"SIGMA"}
+"SigmaRaw:Copy1:Model":{"desc":"Model","id":"CAMMODEL","val":"SD Test"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SIGMA"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SD Test"}
+"Composite:Aperture":{"desc":"Aperture","id":"Exif-Aperture","val":5.6}
+"Composite:ShutterSpeed":{"desc":"Shutter Speed","id":"Exif-ShutterSpeed","num":0.01,"val":"1/100"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","num":138,"val":"Unknown (0x8a)"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# x3f_3_0.x3f
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":3.0}
+"SigmaRaw:ImageUniqueID":{"desc":"Image Unique ID","id":"0x0002","val":"000102030405060708090a0b0c0d0e0f"}
+"SigmaRaw:MarkBits":{"desc":"Mark Bits","id":"0x0006","num":0,"val":"(none)"}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x0009","val":90}
+"SigmaRaw:WhiteBalance":{"desc":"White Balance","id":"0x000a","val":"Sunlight"}
+"SigmaRaw:SceneCaptureType":{"desc":"Scene Capture Type","id":"0x0012","val":""}
+"SigmaRaw:ExposureAdjust":{"desc":"Exposure Adjust","id":"0x0001","val":0.5}
+"SigmaRaw:Contrast":{"desc":"Contrast","id":"0x0002","num":-1,"val":-1.0}
+"SigmaRaw:X3FillLight":{"desc":"X3 Fill Light","id":"0x000a","val":1.5}
+"SigmaRaw:SigmaRaw_HeaderExt_0x0063":{"desc":"Sigma Raw Header Ext 0x0063","id":"0x0063","val":5}
+"SigmaRaw:MeteringMode":{"desc":"Metering Mode","id":"AEMODE","num":8,"val":"8-segment"}
+"SigmaRaw:FNumber":{"desc":"F Number","id":"APERTURE","val":5.6}
+"SigmaRaw:DateTimeOriginal":{"desc":"Date/Time Original","id":"TIME","val":"2004:11:09 11:33:20"}
+"SigmaRaw:SigmaRaw_ODD_ONE":{"desc":"Sigma Raw ODD_ONE","id":"ODD_ONE","val":"café 😀"}
+"SigmaRaw:LensType":{"desc":"Lens Type","id":"LENSMODEL","num":138,"val":"Unknown (0x8a)"}
+"SigmaRaw:IntegrationTime":{"desc":"Integration Time","id":"EXPTIME","num":0.01,"val":"1/100"}
+"SigmaRaw:ExposureTime":{"desc":"Exposure Time","id":"SHUTTER","num":0.01,"val":"1/100"}
+"SigmaRaw:PreviewImage":{"desc":"Preview Image","id":"IMA2","val":"(Binary data 29 bytes, use -b option to extract)"}
+"SigmaRaw:JpgFromRaw":{"desc":"Jpg From Raw","id":"IMA2","val":"(Binary data 91 bytes, use -b option to extract)"}
+"SigmaRaw:Copy1:ImageWidth":{"desc":"Image Width","id":"0x0007","val":2268}
+"SigmaRaw:Copy1:ImageHeight":{"desc":"Image Height","id":"0x0008","val":1512}
+"SigmaRaw:Copy1:Make":{"desc":"Make","id":"CAMMANUF","val":"SIGMA"}
+"SigmaRaw:Copy1:Model":{"desc":"Model","id":"CAMMODEL","val":"SD Test"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SIGMA"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SD Test"}
+"Composite:Aperture":{"desc":"Aperture","id":"Exif-Aperture","val":5.6}
+"Composite:ShutterSpeed":{"desc":"Shutter Speed","id":"Exif-ShutterSpeed","num":0.01,"val":"1/100"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","num":138,"val":"Unknown (0x8a)"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# x3f_4_0.x3f
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":4.0}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x000c","val":180}
+"SigmaRaw:MeteringMode":{"desc":"Metering Mode","id":"AEMODE","num":8,"val":"8-segment"}
+"SigmaRaw:FNumber":{"desc":"F Number","id":"APERTURE","val":5.6}
+"SigmaRaw:DateTimeOriginal":{"desc":"Date/Time Original","id":"TIME","val":"2004:11:09 11:33:20"}
+"SigmaRaw:SigmaRaw_ODD_ONE":{"desc":"Sigma Raw ODD_ONE","id":"ODD_ONE","val":"café 😀"}
+"SigmaRaw:LensType":{"desc":"Lens Type","id":"LENSMODEL","num":138,"val":"Unknown (0x8a)"}
+"SigmaRaw:IntegrationTime":{"desc":"Integration Time","id":"EXPTIME","num":0.01,"val":"1/100"}
+"SigmaRaw:ExposureTime":{"desc":"Exposure Time","id":"SHUTTER","num":0.01,"val":"1/100"}
+"SigmaRaw:PreviewImage":{"desc":"Preview Image","id":"IMA2","val":"(Binary data 29 bytes, use -b option to extract)"}
+"SigmaRaw:JpgFromRaw":{"desc":"Jpg From Raw","id":"IMA2","val":"(Binary data 91 bytes, use -b option to extract)"}
+"SigmaRaw:Copy1:ImageWidth":{"desc":"Image Width","id":"0x000a","val":5000}
+"SigmaRaw:Copy1:ImageHeight":{"desc":"Image Height","id":"0x000b","val":3000}
+"SigmaRaw:Copy1:Make":{"desc":"Make","id":"CAMMANUF","val":"SIGMA"}
+"SigmaRaw:Copy1:Model":{"desc":"Model","id":"CAMMODEL","val":"SD Test"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SIGMA"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SD Test"}
+"Composite:Aperture":{"desc":"Aperture","id":"Exif-Aperture","val":5.6}
+"Composite:ShutterSpeed":{"desc":"Shutter Speed","id":"Exif-ShutterSpeed","num":0.01,"val":"1/100"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","num":138,"val":"Unknown (0x8a)"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# x3f_4_1.x3f
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":4.1}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x000c","val":180}
+"SigmaRaw:MeteringMode":{"desc":"Metering Mode","id":"AEMODE","num":8,"val":"8-segment"}
+"SigmaRaw:FNumber":{"desc":"F Number","id":"APERTURE","val":5.6}
+"SigmaRaw:DateTimeOriginal":{"desc":"Date/Time Original","id":"TIME","val":"2004:11:09 11:33:20"}
+"SigmaRaw:SigmaRaw_ODD_ONE":{"desc":"Sigma Raw ODD_ONE","id":"ODD_ONE","val":"café 😀"}
+"SigmaRaw:LensType":{"desc":"Lens Type","id":"LENSMODEL","num":138,"val":"Unknown (0x8a)"}
+"SigmaRaw:IntegrationTime":{"desc":"Integration Time","id":"EXPTIME","num":0.01,"val":"1/100"}
+"SigmaRaw:ExposureTime":{"desc":"Exposure Time","id":"SHUTTER","num":0.01,"val":"1/100"}
+"SigmaRaw:PreviewImage":{"desc":"Preview Image","id":"IMA2","val":"(Binary data 29 bytes, use -b option to extract)"}
+"SigmaRaw:JpgFromRaw":{"desc":"Jpg From Raw","id":"IMA2","val":"(Binary data 91 bytes, use -b option to extract)"}
+"SigmaRaw:Copy1:ImageWidth":{"desc":"Image Width","id":"0x000a","val":5000}
+"SigmaRaw:Copy1:ImageHeight":{"desc":"Image Height","id":"0x000b","val":3000}
+"SigmaRaw:Copy1:Make":{"desc":"Make","id":"CAMMANUF","val":"SIGMA"}
+"SigmaRaw:Copy1:Model":{"desc":"Model","id":"CAMMODEL","val":"SD Test"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SIGMA"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SD Test"}
+"Composite:Aperture":{"desc":"Aperture","id":"Exif-Aperture","val":5.6}
+"Composite:ShutterSpeed":{"desc":"Shutter Speed","id":"Exif-ShutterSpeed","num":0.01,"val":"1/100"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","num":138,"val":"Unknown (0x8a)"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# x3f_6_1.x3f
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Untested X3F version (6.1). Please submit sample for testing"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":16}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":16}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":6.1}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x000c","val":180}
+"SigmaRaw:MeteringMode":{"desc":"Metering Mode","id":"AEMODE","num":8,"val":"8-segment"}
+"SigmaRaw:FNumber":{"desc":"F Number","id":"APERTURE","val":5.6}
+"SigmaRaw:DateTimeOriginal":{"desc":"Date/Time Original","id":"TIME","val":"2004:11:09 11:33:20"}
+"SigmaRaw:SigmaRaw_ODD_ONE":{"desc":"Sigma Raw ODD_ONE","id":"ODD_ONE","val":"café 😀"}
+"SigmaRaw:LensType":{"desc":"Lens Type","id":"LENSMODEL","num":138,"val":"Unknown (0x8a)"}
+"SigmaRaw:IntegrationTime":{"desc":"Integration Time","id":"EXPTIME","num":0.01,"val":"1/100"}
+"SigmaRaw:ExposureTime":{"desc":"Exposure Time","id":"SHUTTER","num":0.01,"val":"1/100"}
+"SigmaRaw:PreviewImage":{"desc":"Preview Image","id":"IMA2","val":"(Binary data 29 bytes, use -b option to extract)"}
+"SigmaRaw:JpgFromRaw":{"desc":"Jpg From Raw","id":"IMA2","val":"(Binary data 91 bytes, use -b option to extract)"}
+"SigmaRaw:Copy1:ImageWidth":{"desc":"Image Width","id":"0x000a","val":5000}
+"SigmaRaw:Copy1:ImageHeight":{"desc":"Image Height","id":"0x000b","val":3000}
+"SigmaRaw:Copy1:Make":{"desc":"Make","id":"CAMMANUF","val":"SIGMA"}
+"SigmaRaw:Copy1:Model":{"desc":"Model","id":"CAMMODEL","val":"SD Test"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SIGMA"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"SD Test"}
+"Composite:Aperture":{"desc":"Aperture","id":"Exif-Aperture","val":5.6}
+"Composite:ShutterSpeed":{"desc":"Shutter Speed","id":"Exif-ShutterSpeed","num":0.01,"val":"1/100"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"16 16","val":"16x16"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","num":138,"val":"Unknown (0x8a)"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","val":0.000256}
+# x3f_cut.x3f
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Error reading X3F header"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+# x3f_cut_image.x3f
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Error reading PreviewImage data"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":2.2}
+"SigmaRaw:ImageUniqueID":{"desc":"Image Unique ID","id":"0x0002","val":"000102030405060708090a0b0c0d0e0f"}
+"SigmaRaw:MarkBits":{"desc":"Mark Bits","id":"0x0006","num":0,"val":"(none)"}
+"SigmaRaw:ImageWidth":{"desc":"Image Width","id":"0x0007","val":2268}
+"SigmaRaw:ImageHeight":{"desc":"Image Height","id":"0x0008","val":1512}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x0009","val":90}
+"SigmaRaw:WhiteBalance":{"desc":"White Balance","id":"0x000a","val":"Sunlight"}
+"SigmaRaw:ExposureAdjust":{"desc":"Exposure Adjust","id":"0x0001","val":0.5}
+"SigmaRaw:Contrast":{"desc":"Contrast","id":"0x0002","num":-1,"val":-1.0}
+"SigmaRaw:X3FillLight":{"desc":"X3 Fill Light","id":"0x000a","val":1.5}
+"SigmaRaw:SigmaRaw_HeaderExt_0x0063":{"desc":"Sigma Raw Header Ext 0x0063","id":"0x0063","val":5}
+"SigmaRaw:MeteringMode":{"desc":"Metering Mode","id":"AEMODE","num":8,"val":"8-segment"}
+"SigmaRaw:FNumber":{"desc":"F Number","id":"APERTURE","val":5.6}
+"SigmaRaw:Make":{"desc":"Make","id":"CAMMANUF","val":"SIGMA"}
+"SigmaRaw:Model":{"desc":"Model","id":"CAMMODEL","val":"SD Test"}
+"SigmaRaw:DateTimeOriginal":{"desc":"Date/Time Original","id":"TIME","val":"2004:11:09 11:33:20"}
+"SigmaRaw:SigmaRaw_ODD_ONE":{"desc":"Sigma Raw ODD_ONE","id":"ODD_ONE","val":"café 😀"}
+"SigmaRaw:LensType":{"desc":"Lens Type","id":"LENSMODEL","num":138,"val":"Unknown (0x8a)"}
+"SigmaRaw:IntegrationTime":{"desc":"Integration Time","id":"EXPTIME","num":0.01,"val":"1/100"}
+"SigmaRaw:ExposureTime":{"desc":"Exposure Time","id":"SHUTTER","num":0.01,"val":"1/100"}
+"Composite:Aperture":{"desc":"Aperture","id":"Exif-Aperture","val":5.6}
+"Composite:ShutterSpeed":{"desc":"Shutter Speed","id":"Exif-ShutterSpeed","num":0.01,"val":"1/100"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"2268 1512","val":"2268x1512"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","num":138,"val":"Unknown (0x8a)"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":3.429216,"val":3.4}
+# x3f_cut_prop.x3f
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Error reading Properties data"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":2.2}
+"SigmaRaw:ImageUniqueID":{"desc":"Image Unique ID","id":"0x0002","val":"000102030405060708090a0b0c0d0e0f"}
+"SigmaRaw:MarkBits":{"desc":"Mark Bits","id":"0x0006","num":0,"val":"(none)"}
+"SigmaRaw:ImageWidth":{"desc":"Image Width","id":"0x0007","val":2268}
+"SigmaRaw:ImageHeight":{"desc":"Image Height","id":"0x0008","val":1512}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x0009","val":90}
+"SigmaRaw:WhiteBalance":{"desc":"White Balance","id":"0x000a","val":"Sunlight"}
+"SigmaRaw:ExposureAdjust":{"desc":"Exposure Adjust","id":"0x0001","val":0.5}
+"SigmaRaw:Contrast":{"desc":"Contrast","id":"0x0002","num":-1,"val":-1.0}
+"SigmaRaw:X3FillLight":{"desc":"X3 Fill Light","id":"0x000a","val":1.5}
+"SigmaRaw:SigmaRaw_HeaderExt_0x0063":{"desc":"Sigma Raw Header Ext 0x0063","id":"0x0063","val":5}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"2268 1512","val":"2268x1512"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":3.429216,"val":3.4}
+# x3f_far.x3f
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Truncated X3F image"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":2.2}
+"SigmaRaw:ImageUniqueID":{"desc":"Image Unique ID","id":"0x0002","val":"000102030405060708090a0b0c0d0e0f"}
+"SigmaRaw:MarkBits":{"desc":"Mark Bits","id":"0x0006","num":0,"val":"(none)"}
+"SigmaRaw:ImageWidth":{"desc":"Image Width","id":"0x0007","val":2268}
+"SigmaRaw:ImageHeight":{"desc":"Image Height","id":"0x0008","val":1512}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x0009","val":90}
+"SigmaRaw:WhiteBalance":{"desc":"White Balance","id":"0x000a","val":"Sunlight"}
+"SigmaRaw:ExposureAdjust":{"desc":"Exposure Adjust","id":"0x0001","val":0.5}
+"SigmaRaw:Contrast":{"desc":"Contrast","id":"0x0002","num":-1,"val":-1.0}
+"SigmaRaw:X3FillLight":{"desc":"X3 Fill Light","id":"0x000a","val":1.5}
+"SigmaRaw:SigmaRaw_HeaderExt_0x0063":{"desc":"Sigma Raw Header Ext 0x0063","id":"0x0063","val":5}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"2268 1512","val":"2268x1512"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":3.429216,"val":3.4}
+# x3f_format.x3f
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Unsupported character format 3"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":2.2}
+"SigmaRaw:ImageUniqueID":{"desc":"Image Unique ID","id":"0x0002","val":"000102030405060708090a0b0c0d0e0f"}
+"SigmaRaw:MarkBits":{"desc":"Mark Bits","id":"0x0006","num":0,"val":"(none)"}
+"SigmaRaw:ImageWidth":{"desc":"Image Width","id":"0x0007","val":2268}
+"SigmaRaw:ImageHeight":{"desc":"Image Height","id":"0x0008","val":1512}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x0009","val":90}
+"SigmaRaw:WhiteBalance":{"desc":"White Balance","id":"0x000a","val":"Sunlight"}
+"SigmaRaw:ExposureAdjust":{"desc":"Exposure Adjust","id":"0x0001","val":0.5}
+"SigmaRaw:Contrast":{"desc":"Contrast","id":"0x0002","num":-1,"val":-1.0}
+"SigmaRaw:X3FillLight":{"desc":"X3 Fill Light","id":"0x000a","val":1.5}
+"SigmaRaw:SigmaRaw_HeaderExt_0x0063":{"desc":"Sigma Raw Header Ext 0x0063","id":"0x0063","val":5}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"2268 1512","val":"2268x1512"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":3.429216,"val":3.4}
+# x3f_header.x3f
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Bad properties header"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":2.2}
+"SigmaRaw:ImageUniqueID":{"desc":"Image Unique ID","id":"0x0002","val":"000102030405060708090a0b0c0d0e0f"}
+"SigmaRaw:MarkBits":{"desc":"Mark Bits","id":"0x0006","num":0,"val":"(none)"}
+"SigmaRaw:ImageWidth":{"desc":"Image Width","id":"0x0007","val":2268}
+"SigmaRaw:ImageHeight":{"desc":"Image Height","id":"0x0008","val":1512}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x0009","val":90}
+"SigmaRaw:WhiteBalance":{"desc":"White Balance","id":"0x000a","val":"Sunlight"}
+"SigmaRaw:ExposureAdjust":{"desc":"Exposure Adjust","id":"0x0001","val":0.5}
+"SigmaRaw:Contrast":{"desc":"Contrast","id":"0x0002","num":-1,"val":-1.0}
+"SigmaRaw:X3FillLight":{"desc":"X3 Fill Light","id":"0x000a","val":1.5}
+"SigmaRaw:SigmaRaw_HeaderExt_0x0063":{"desc":"Sigma Raw Header Ext 0x0063","id":"0x0063","val":5}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"2268 1512","val":"2268x1512"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":3.429216,"val":3.4}
+# x3f_long.x3f
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Truncated Property directory"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":2.2}
+"SigmaRaw:ImageUniqueID":{"desc":"Image Unique ID","id":"0x0002","val":"000102030405060708090a0b0c0d0e0f"}
+"SigmaRaw:MarkBits":{"desc":"Mark Bits","id":"0x0006","num":0,"val":"(none)"}
+"SigmaRaw:ImageWidth":{"desc":"Image Width","id":"0x0007","val":2268}
+"SigmaRaw:ImageHeight":{"desc":"Image Height","id":"0x0008","val":1512}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x0009","val":90}
+"SigmaRaw:WhiteBalance":{"desc":"White Balance","id":"0x000a","val":"Sunlight"}
+"SigmaRaw:ExposureAdjust":{"desc":"Exposure Adjust","id":"0x0001","val":0.5}
+"SigmaRaw:Contrast":{"desc":"Contrast","id":"0x0002","num":-1,"val":-1.0}
+"SigmaRaw:X3FillLight":{"desc":"X3 Fill Light","id":"0x000a","val":1.5}
+"SigmaRaw:SigmaRaw_HeaderExt_0x0063":{"desc":"Sigma Raw Header Ext 0x0063","id":"0x0063","val":5}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"2268 1512","val":"2268x1512"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":3.429216,"val":3.4}
+# x3f_no_dir.x3f
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Bad section header"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":2.2}
+"SigmaRaw:ImageUniqueID":{"desc":"Image Unique ID","id":"0x0002","val":"000102030405060708090a0b0c0d0e0f"}
+"SigmaRaw:MarkBits":{"desc":"Mark Bits","id":"0x0006","num":0,"val":"(none)"}
+"SigmaRaw:ImageWidth":{"desc":"Image Width","id":"0x0007","val":2268}
+"SigmaRaw:ImageHeight":{"desc":"Image Height","id":"0x0008","val":1512}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x0009","val":90}
+"SigmaRaw:WhiteBalance":{"desc":"White Balance","id":"0x000a","val":"Sunlight"}
+"SigmaRaw:ExposureAdjust":{"desc":"Exposure Adjust","id":"0x0001","val":0.5}
+"SigmaRaw:Contrast":{"desc":"Contrast","id":"0x0002","num":-1,"val":-1.0}
+"SigmaRaw:X3FillLight":{"desc":"X3 Fill Light","id":"0x000a","val":1.5}
+"SigmaRaw:SigmaRaw_HeaderExt_0x0063":{"desc":"Sigma Raw Header Ext 0x0063","id":"0x0063","val":5}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"2268 1512","val":"2268x1512"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":3.429216,"val":3.4}
+# x3f_pointer.x3f
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Bad Property pointer"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"X3F"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"X3F","val":"x3f"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-sigma-x3f"}
+"SigmaRaw:FileVersion":{"desc":"File Version","id":"0x0001","val":2.2}
+"SigmaRaw:ImageUniqueID":{"desc":"Image Unique ID","id":"0x0002","val":"000102030405060708090a0b0c0d0e0f"}
+"SigmaRaw:MarkBits":{"desc":"Mark Bits","id":"0x0006","num":0,"val":"(none)"}
+"SigmaRaw:ImageWidth":{"desc":"Image Width","id":"0x0007","val":2268}
+"SigmaRaw:ImageHeight":{"desc":"Image Height","id":"0x0008","val":1512}
+"SigmaRaw:Rotation":{"desc":"Rotation","id":"0x0009","val":90}
+"SigmaRaw:WhiteBalance":{"desc":"White Balance","id":"0x000a","val":"Sunlight"}
+"SigmaRaw:ExposureAdjust":{"desc":"Exposure Adjust","id":"0x0001","val":0.5}
+"SigmaRaw:Contrast":{"desc":"Contrast","id":"0x0002","num":-1,"val":-1.0}
+"SigmaRaw:X3FillLight":{"desc":"X3 Fill Light","id":"0x000a","val":1.5}
+"SigmaRaw:SigmaRaw_HeaderExt_0x0063":{"desc":"Sigma Raw Header Ext 0x0063","id":"0x0063","val":5}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"2268 1512","val":"2268x1512"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":3.429216,"val":3.4}

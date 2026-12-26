@@ -1,0 +1,407 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Reads blocks with values at fixed positions, which is how cameras store most of their settings.
+
+use crate::numbers::format;
+use crate::vm::length;
+use crate::{Dir, Et, Frame, Lookup, SELF};
+use base::bytes::{after, byte, copy, cut, find_byte, part, place, size, tail, without_end};
+use base::floats::to_int;
+use store::names::{env, field};
+use store::{Conv, Text, V};
+
+/// What is known of the block, and of the value that is being read.
+#[derive(Clone, Copy)]
+struct Block<'a> {
+    d: &'a [u8],
+    start: i64,
+    size: i64,
+    data_pos: i64,
+    base: i64,
+    /// Size of the unit that entries are counted in.
+    step: i64,
+    /// Values that other entries refer to, by index.
+    values: V,
+    /// Refers to the bytes for code, which are only copied for the first piece that runs.
+    bytes: V,
+}
+/// The place and form of one value.
+#[derive(Drop)]
+struct Entry {
+    at: i64,
+    more: i64,
+    count: Option<i64>,
+    format: Vec<u8>,
+    /// How far entries have moved because of values with a variable size.
+    shift: i64,
+    value: V,
+}
+/// What to do after an entry.
+#[derive(Clone, Copy)]
+enum Step {
+    Next,
+    Stop,
+    Use,
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_binary(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let meta = self.s.meta(t);
+        let start = if dir.start < 0 { 0 } else { dir.start };
+        let most = length(dir.data.len()).wrapping_sub(start);
+        let size = match dir.len {
+            Some(n) => if n < most { n } else { most },
+            None => most,
+        };
+        let default = if meta.format.len == 0 { copy(b"int8u") } else { self.s.copy(meta.format) };
+        let block = Block { d: dir.data, start, size, data_pos: dir.data_pos, base: dir.base, step: unit(&default), values: self.s.hash(), bytes: self.s.cell(V::Undef) };
+        self.no_unknown = true;
+        let mut shift = 0;
+        for &(index, id) in &self.s.numbered(t) {
+            if dir.mixed_tags && index != index.trunc() {
+                continue;
+            }
+            let at = to_int(index.trunc()).wrapping_mul(block.step).wrapping_add(shift);
+            let at = if at < 0 { at.wrapping_add(size) } else { at };
+            let Some(i) = self.binary_info(&block, t, id, at, depth) else { continue };
+            if self.s.unknown(i) > 1 || at < 0 {
+                continue;
+            }
+            if size.wrapping_sub(at) <= 0 {
+                break;
+            }
+            let mut e = Entry { at, more: size.wrapping_sub(at), count: Some(1), format: copy(&default), shift, value: V::Undef };
+            let step = self.measure(&block, &mut e, i, depth);
+            shift = e.shift;
+            match step {
+                Step::Next => continue,
+                Step::Stop => break,
+                Step::Use => {}
+            }
+            self.use_entry(&block, &e, i, id, t, depth);
+        }
+        self.no_unknown = false;
+        true
+    }
+    fn binary_info(&mut self, block: &Block<'_>, t: u32, id: Text, at: i64, depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let id = self.s.copy(id);
+        match self.tag_info(t, &id, None, b"", 0, depth) {
+            Lookup::Definition(i) => Some(i),
+            Lookup::Nothing => None,
+            Lookup::NeedsValue => {
+                if at < 0 || at >= block.size {
+                    return None;
+                }
+                let left = size(block.size.wrapping_sub(at));
+                let v = part(block.d, place(block.start.wrapping_add(at)), if left < 128 { left } else { 128 });
+                self.info_for(t, &id, v, depth)
+            }
+        }
+    }
+    /// The variables that expressions in these tables use.
+    fn block_frame(&mut self, b: &Block<'_>, e: &Entry) -> Frame {
+        let f = self.frame();
+        self.set_slot(f, env::s_self, V::Host(SELF));
+        self.set_raw(f, env::h_val, b.values);
+        self.set_slot(f, env::s_size, V::Int(b.size));
+        self.set_slot(f, env::s_entry, V::Int(e.at));
+        self.set_slot(f, env::s_dirStart, V::Int(b.start));
+        self.set_slot(f, env::s_varSize, V::Int(e.shift));
+        self.set_slot(f, env::s_increment, V::Int(b.step));
+        self.set_slot(f, env::s_pos, V::Int(e.at.wrapping_add(b.start)));
+        self.set_slot(f, env::s_more, V::Int(b.size.wrapping_sub(e.at)));
+        self.set_slot(f, env::s_count, match e.count {
+            Some(n) => V::Int(n),
+            None => V::Undef,
+        });
+        let format = self.s.text(&e.format);
+        self.set_slot(f, env::s_format, format);
+        self.set_slot(f, env::s_dataPos, V::Int(b.data_pos));
+        self.set_slot(f, env::s_base, V::Int(b.base));
+        if let V::Ref(c) = b.bytes {
+            if !self.s.load(c).is_def() {
+                let d = self.s.text(b.d);
+                self.s.set_cell(c, d);
+            }
+        }
+        self.set_slot(f, env::s_dataPt, b.bytes);
+        f
+    }
+    /// Works out how a value is stored: its format, its count, and what comes before it.
+    fn measure(&mut self, b: &Block<'_>, e: &mut Entry, i: u32, depth: usize) -> Step {
+        if depth == 0 {
+            return Step::Stop;
+        }
+        let depth = depth - 1;
+        if let Some(own) = self.s.field_text(i, field::Format) {
+            e.format = self.s.copy(own);
+            let step = self.measure_own(b, e, i, depth);
+            match step {
+                Step::Use => {}
+                _ => return step,
+            }
+        }
+        if let Some(Conv::Snippet(code)) = self.s.field_conv(i, field::Hook) {
+            let f = self.block_frame(b, e);
+            let _done = self.snippet(code, f, depth);
+            e.shift = self.s.int(self.slot(f, env::s_varSize));
+            e.format = self.s.text_of(self.slot(f, env::s_format));
+            let count = self.slot(f, env::s_count);
+            e.count = if count.is_def() { Some(self.s.int(count)) } else { None };
+            self.release(f);
+        }
+        if let Some(n) = self.s.field_int(i, field::ShiftTo) {
+            e.shift = n;
+        }
+        Step::Use
+    }
+    fn measure_own(&mut self, b: &Block<'_>, e: &mut Entry, i: u32, depth: usize) -> Step {
+        if depth == 0 {
+            return Step::Stop;
+        }
+        let depth = depth - 1;
+        let coded = self.s.field_conv(i, field::FormatCount);
+        if coded.is_some() || find_byte(&e.format, b'[').is_some() {
+            let n;
+            let mut known = true;
+            if let Some(Conv::Snippet(code)) = coded {
+                let f = self.block_frame(b, e);
+                let v = self.snippet(code, f, depth);
+                self.release(f);
+                // A count that isn't defined stands for all that is left. An error leaves the value out.
+                let Ok(v) = v else { return Step::Next };
+                known = v.is_def();
+                n = self.s.int(v);
+            } else {
+                let (f, count) = match cut(&e.format, b'[') {
+                    (f, Some(rest)) => (copy(f), base::numbers::read_int(without_end(rest, b"]")).unwrap_or(1)),
+                    (f, None) => (copy(f), 1),
+                };
+                e.format = f;
+                n = count;
+            }
+            if n < 0 {
+                return Step::Next;
+            }
+            e.count = if known { Some(n) } else { None };
+            let bare = match after(&e.format, b"var_") {
+                Some(f) => Some(copy(f)),
+                None => None,
+            };
+            if let Some(f) = bare {
+                e.format = f;
+                e.shift = e.shift.wrapping_add(n.wrapping_mul(unit(&e.format))).wrapping_sub(b.step);
+            }
+            return Step::Use;
+        }
+        if e.format.as_slice() == b"string" {
+            e.count = Some(e.more);
+            return Step::Use;
+        }
+        let at = place(e.at.wrapping_add(b.start));
+        if e.format.as_slice() == b"pstring" {
+            // The first byte says how long the text is.
+            e.format = copy(b"string");
+            e.count = Some(base::bytes::at(b.d, at) as i64);
+            e.at = e.at.wrapping_add(1);
+            e.more = e.more.wrapping_sub(1);
+            return Step::Use;
+        }
+        let bare = match after(&e.format, b"var_") {
+            Some(f) => Some(copy(f)),
+            None => None,
+        };
+        if let Some(f) = bare {
+            e.format = f;
+            return self.measure_variable(b, e, at, depth);
+        }
+        Step::Use
+    }
+    /// A value whose size is in the data. It moves all that follow.
+    fn measure_variable(&mut self, b: &Block<'_>, e: &mut Entry, at: usize, depth: usize) -> Step {
+        if depth == 0 {
+            return Step::Stop;
+        }
+        let mut ended = true;
+        let mut wide = false;
+        match e.format.as_slice() {
+            b"ustring" => {
+                e.count = zero_unit(tail(b.d, at));
+                e.shift = e.shift.wrapping_sub(2);
+                wide = true;
+            }
+            b"pstring" => {
+                e.count = Some(base::bytes::at(b.d, at) as i64);
+                e.at = e.at.wrapping_add(1);
+                e.more = e.more.wrapping_sub(1);
+            }
+            b"pstr32" | b"ustr32" => {
+                let Some(n) = self.u32(b.d, at) else { return Step::Stop };
+                if e.more < 4 {
+                    return Step::Stop;
+                }
+                wide = e.format.starts_with(b"u");
+                e.count = Some(if wide { 2 * n as i64 } else { n as i64 });
+                e.at = e.at.wrapping_add(4);
+                e.more = e.more.wrapping_sub(4);
+            }
+            b"int16u" => {
+                let Some(n) = self.u16(b.d, at) else { return Step::Stop };
+                if e.more < 2 {
+                    return Step::Stop;
+                }
+                e.count = Some(n as i64 + 2);
+                e.shift = e.shift.wrapping_sub(2);
+                e.format = copy(b"undef");
+                ended = false;
+            }
+            _ => match find_byte(tail(b.d, at), 0) {
+                Some(n) => {
+                    e.count = Some(length(n).wrapping_add(1));
+                    e.shift = e.shift.wrapping_sub(1);
+                }
+                None => e.count = None,
+            },
+        }
+        let n = match e.count {
+            Some(n) => if n <= e.more { n } else { e.more },
+            None => e.more,
+        };
+        e.count = Some(n);
+        e.shift = e.shift.wrapping_add(n);
+        let d = part(b.d, place(e.at.wrapping_add(b.start)), size(n));
+        let mut t = copy(d);
+        if wide {
+            t = self.decode(d, b"UTF16", b"", b"UTF8", depth - 1);
+        }
+        e.value = self.s.text(if ended { base::bytes::text(&t) } else { &t });
+        Step::Use
+    }
+    fn use_entry(&mut self, b: &Block<'_>, e: &Entry, i: u32, id: Text, t: u32, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let is_dir = self.s.has(i, field::SubDirectory);
+        let mut v = e.value;
+        if !v.is_def() || is_dir {
+            let count = match e.count {
+                Some(n) => Some(size(n)),
+                None => None,
+            };
+            v = self.read_as(b.d, place(e.at.wrapping_add(b.start)), format(&e.format), count, size(e.more));
+            if !v.is_def() {
+                return;
+            }
+            if let Some(mask) = self.s.field_int(i, field::Mask) {
+                if mask != 0 {
+                    let by = self.s.field_int(i, field::BitShift).unwrap_or(0);
+                    v = V::Int((self.s.int(v) & mask).wrapping_shr((by & 63) as u32));
+                }
+            }
+        }
+        if is_dir {
+            self.open_block(b, e, i, id, t, v, depth);
+            return;
+        }
+        if self.s.has(i, field::IsOffset) {
+            let f = self.block_frame(b, e);
+            self.set_slot(f, env::s_val, v);
+            let on = self.eval_field(i, field::IsOffset, f, depth).unwrap_or(V::Undef);
+            self.release(f);
+            if self.s.truthy(on) && !self.s.equals(on, b"3") {
+                v = V::Int(self.s.int(v).wrapping_add(b.base).wrapping_add(self.base));
+            }
+        }
+        if let V::Hash(h) = b.values {
+            self.s.insert(h, id, v);
+        }
+        let base = self.base;
+        if self.s.has(i, field::SetBase) {
+            self.base = base.wrapping_add(b.base);
+        }
+        self.found_tag(i, v, depth);
+        self.base = base;
+    }
+    /// Opens a directory that is in the block, or that the block points to.
+    fn open_block(&mut self, b: &Block<'_>, e: &Entry, i: u32, id: Text, t: u32, v: V, depth: usize) {
+        if depth == 0 || self.s.has(i, field::Pruned) {
+            return;
+        }
+        let depth = depth - 1;
+        let sub = self.s.sub_table(i).unwrap_or(t);
+        let unit = format(&e.format).size();
+        let mut len = e.more;
+        if self.s.has(i, field::Format) && unit > 0 {
+            let own = e.count.unwrap_or(1).wrapping_mul(unit as i64);
+            if own < len {
+                len = own;
+            }
+        }
+        let mut next = Dir::new(b.d);
+        next.data_pos = b.data_pos;
+        next.base = b.base;
+        next.start = b.start.wrapping_add(e.at);
+        next.len = Some(len);
+        next.not_dup = true;
+        if self.s.has(i, field::Base) {
+            let f = self.block_frame(b, e);
+            self.set_slot(f, env::s_start, V::Int(e.at.wrapping_add(b.start).wrapping_add(b.data_pos)));
+            let more = self.eval_field(i, field::Base, f, depth).unwrap_or(V::Undef);
+            self.release(f);
+            next.base = next.base.wrapping_add(self.s.int(more));
+        }
+        if let Some(n) = self.s.field_int(i, field::StartAt) {
+            next.start = next.start.wrapping_add(n);
+        } else if self.s.has(i, field::Start) {
+            if !self.s.truthy(v) {
+                return;
+            }
+            let f = self.block_frame(b, e);
+            self.set_slot(f, env::s_val, v);
+            let at = self.eval_field(i, field::Start, f, depth).unwrap_or(V::Undef);
+            self.release(f);
+            let at = self.s.int(at);
+            let end = length(b.d.len());
+            if at < b.start || at > end {
+                return;
+            }
+            next.start = at;
+            let known = self.s.member(self.get(b"NikonSizes"), self.s.bytes(id));
+            let left = end.wrapping_sub(at);
+            next.len = Some(if self.s.truthy(known) && self.s.int(known) < left { self.s.int(known) } else { left });
+            next.not_dup = false;
+        }
+        next.info = Some(i);
+        self.no_unknown = false;
+        let process = self.s.field_text(i, field::ProcessProc);
+        self.process(&mut next, sub, process, depth);
+        self.no_unknown = true;
+    }
+}
+/// The size of a format's values, or 1 if it isn't known.
+fn unit(name: &[u8]) -> i64
+    ensures low { pos 1 ≤ℤ result }
+    ensures high { result ≤ℤ pos 10 }
+{
+    let n = format(name).size();
+    if n == 0 { 1 } else { n as i64 }
+}
+/// The size of text in units of two bytes, with the zero that ends it.
+fn zero_unit(d: &[u8]) -> Option<i64> {
+    for i in 0..d.len() / 2 {
+        let k = i.saturating_mul(2);
+        if byte(d, k) == Some(0) && byte(d, k.saturating_add(1)) == Some(0) {
+            return Some(length(k).wrapping_add(2));
+        }
+    }
+    None
+}

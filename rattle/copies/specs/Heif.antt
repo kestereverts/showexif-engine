@@ -1,0 +1,693 @@
+-- What a clean copy of a HEIC or AVIF file is. Read `IsSound`, and then `write`.
+--
+-- A copy has a list of items, and tables with their numbers. None of these numbers are part of a picture as it is described
+-- here: `write` puts the items in a fixed order, and all numbers follow from that.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, length, ltb, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌||◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌,
+    ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.base.specs use big16, big32, text_of
+from Rattle.copies.types use
+    Layers, Photo, Slices, about-About as About, av1-Av1 as Av1, av1-Frame as Frame, gain_map-Fact as Fact, heif-BRANDS as BRANDS,
+    heif-Clip as Clip, heif-Coded as Coded, heif-Grid as Grid, heif-Heif as Heif, heif-Helper as Helper, heif-Picture as Picture,
+    heif-SCREENS as SCREENS, heif-Style as Style, heif-Toned as Toned, heif-USES as USES, heif-View as View, hevc-Film as Film,
+    hevc-Hevc as Hevc
+from Rattle.profile.types use Profile
+use Rattle.copies.specs.Av1 as av1
+use Rattle.copies.specs.Exif as exif
+use Rattle.copies.specs.GainMap as gain_map
+use Rattle.copies.specs.Hevc as hevc
+use Rattle.copies.specs.Jpeg as jpeg
+use Rattle.copies.specs.Xmp as xmp
+use Rattle.profile.specs as profile
+from text.TextBytes use bytes
+
+-- ---------------------------------------------------------------- what a sound picture is
+
+-- From minus 200,000 to 200,000. Those below zero count from 2^32 downwards.
+abbrev pub IsSigned : ℕ → Type 0
+IsSigned n = (n ≤ 200000) ⊎ (4294967295 ≤ n + 200000)
+
+-- Numbers of brands, each at most once, in the order of the list.
+abbrev pub AreBrands : (least : ℕ) → List ℕ → Type 0
+AreBrands least [] = ⊤
+AreBrands least (n ∷ ns) = ((least ≤ n) × (n ≤ 14)) × AreBrands (n + 1) ns
+
+abbrev pub IsPair : Option (ℕ × ℕ) → (most : ℕ) → Type 0
+IsPair None most = ⊤
+IsPair (Some it) most = (it.0 ≤ most) × (it.1 ≤ most)
+
+abbrev pub IsClip : Option Clip → Type 0
+IsClip None = ⊤
+IsClip (Some it) = (it.width.0 ≤ 200000) × (it.height.0 ≤ 200000) × IsSigned it.right.0 × IsSigned it.down.0
+
+abbrev pub IsUpTo : Option ℕ → (most : ℕ) → Type 0
+IsUpTo None most = ⊤
+IsUpTo (Some n) most = n ≤ most
+
+abbrev pub AreDepths : Option (ℕ × ℕ) → Type 0
+AreDepths None = ⊤
+AreDepths (Some it) = (it.0 ≤ 4) × (it.1 ≤ 16)
+
+abbrev pub AreRegistered : Option (ℕ × ℕ × ℕ × Bool) → Type 0
+AreRegistered None = ⊤
+AreRegistered (Some it) = (it.0 ≤ 22) × (it.1 ≤ 18) × (it.2 ≤ 17)
+
+abbrev pub IsPainted : Style → Type 0
+IsPainted it = AreDepths it.depths × AreRegistered it.coloured
+
+abbrev pub IsScreen : Option (ℕ × ℕ × ℕ) → Type 0
+IsScreen None = ⊤
+IsScreen (Some it) = (it.0 ≤ 2) × (it.1 ≤ 10000) × (it.2 ≤ 50000)
+
+abbrev pub IsLit : Style → Type 0
+IsLit it = IsPair it.shine 10000 × IsScreen it.screen
+
+abbrev pub IsBelow : Option ℕ → (count : ℕ) → Type 0
+IsBelow None count = ⊤
+IsBelow (Some n) count = n < count
+
+abbrev pub IsLayer : Option ℕ → Type 0
+IsLayer None = ⊤
+IsLayer (Some n) = (n ≤ 3) ⊎ (n ≡ 65535)
+
+-- `count` is how many profiles there are.
+abbrev pub IsStyle : (count : ℕ) → Style → Type 0
+IsStyle count it =
+    IsBelow it.profile count × IsLayer it.layer × IsPair it.extent 200000 × IsPair it.shape 10000 × IsPainted it × IsLit it
+    × IsUpTo it.choice 3 × IsClip it.clip × IsUpTo it.turn 3 × IsUpTo it.mirror 1
+
+-- Pieces of a picture in HEVC. The bit that says whether a piece is the first one is set in that one, and in no other.
+abbrev pub IsMarked : (first : Bool) → List ℕ → Type 0
+IsMarked first [] = ⊥
+IsMarked first (b ∷ _) = ltb 127 b ≡ first
+
+abbrev pub AreMarked : (first : Bool) → List (List ℕ) → Type 0
+AreMarked first [] = ⊤
+AreMarked first (v ∷ rest) = IsMarked first v × AreMarked false rest
+
+abbrev pub AreSlices : List (List ℕ) → Type 0
+AreSlices list = (1 ≤ length list) × (length list ≤ 600) × AreMarked true list
+
+abbrev pub AreAllSlices : List (List (List ℕ)) → Type 0
+AreAllSlices [] = ⊤
+AreAllSlices (it ∷ rest) = AreSlices it × AreAllSlices rest
+
+abbrev pub AreLayers : (layers : ℕ) → List (List Frame) → Type 0
+AreLayers layers [] = ⊤
+AreLayers layers (it ∷ rest) = av1.AreFrames layers it × AreLayers layers rest
+
+-- `count` parts with the same settings.
+abbrev pub IsCoded : (count : ℕ) → Coded → Type 0
+IsCoded count (Slices it parts) = hevc.IsSound it × (length parts ≡ count) × AreAllSlices parts × hevc.DoMatch it parts
+IsCoded count (Layers it parts) = av1.IsSound it × (length parts ≡ count) × AreLayers it.layers parts
+IsCoded count (Photo it) = (count ≡ 1) × jpeg.IsSound it
+
+-- How many parts a grid has.
+abbrev pub count : Grid → ℕ
+count it = (it.rows + 1) * (it.columns + 1)
+
+-- A picture has the size of what is coded, or up to `more` pixels less.
+abbrev pub HasSize : Coded → (size : ℕ × ℕ) (more : ℕ) → Type 0
+HasSize (Slices it _) size more = hevc.IsSize it size more
+HasSize (Layers it _) size more = av1.IsSize it size more
+HasSize (Photo it) size more = (it.frame.width ≡ size.0) × (it.frame.height ≡ size.1)
+
+abbrev pub IsWhole : Option (ℕ × ℕ) → Coded → Type 0
+IsWhole None coded = ⊤
+IsWhole (Some size) coded = HasSize coded size 63
+
+-- This many parts and one more are as wide as the whole, but this many aren't.
+abbrev pub DoesCover : (count part all : ℕ) → Type 0
+DoesCover count part all = (count * part < all) × (all ≤ count * part + part)
+
+-- The size of a part without what is cut off, in whole pixels.
+abbrev pub part_size : (size : ℕ × ℕ) → Option Clip → Option (ℕ × ℕ)
+part_size size None = Some size
+part_size size (Some it) = cond (it.width.1 || it.height.1) None (Some (it.width.0, it.height.0))
+
+abbrev pub AreCovering : Grid → (whole : ℕ × ℕ) → (part : Option (ℕ × ℕ)) → Type 0
+AreCovering it whole None = ⊥
+AreCovering it whole (Some part) = DoesCover it.columns part.0 whole.0 × DoesCover it.rows part.1 whole.1
+
+-- So how many rows and columns there are follows from the two sizes.
+abbrev pub IsCoveredBy : Grid → (whole part : Option (ℕ × ℕ)) → Coded → Type 0
+IsCoveredBy it None _ coded = ⊥
+IsCoveredBy it (Some whole) None coded = ⊥
+IsCoveredBy it (Some whole) (Some size) coded = AreCovering it whole (part_size size it.looks.clip) × HasSize coded size 0
+
+abbrev pub IsCovered : Grid → (whole : Option (ℕ × ℕ)) → Coded → Type 0
+IsCovered it whole coded = IsCoveredBy it whole it.looks.extent coded × (it.looks.turn ≡ None) × (it.looks.mirror ≡ None)
+
+abbrev pub IsParts : (profiles : ℕ) → Option Grid → (size : Option (ℕ × ℕ)) → Coded → Type 0
+IsParts profiles None size coded = IsCoded 1 coded × IsWhole size coded
+IsParts profiles (Some g) size coded = IsStyle profiles g.looks × IsCoded (count g) coded × IsCovered g size coded
+
+abbrev pub IsPicture : (profiles : ℕ) → Picture → Type 0
+IsPicture profiles it = IsStyle profiles it.looks × IsParts profiles it.grid it.looks.extent it.coded
+
+-- What a helper is for: transparency, depth and brightness.
+abbrev pub use_of : (name : ℕ) → ℕ
+use_of name = cond (ltb name 2) 0 (cond (ltb name 4) 1 2)
+
+abbrev pub IsHelper : (profiles : ℕ) → Helper → Type 0
+IsHelper profiles it =
+    (it.name ≤ 6) × ((it.darkens ≡ false) ⊎ (it.name ≤ 1)) × IsPicture profiles it.picture × gain_map.AreFacts 0 it.facts
+
+-- At most one of each kind.
+abbrev pub AreHelpers : (profiles least : ℕ) → List Helper → Type 0
+AreHelpers profiles least [] = ⊤
+AreHelpers profiles least (it ∷ rest) =
+    ((least ≤ use_of it.name) × IsHelper profiles it) × AreHelpers profiles (use_of it.name + 1) rest
+
+abbrev pub IsMap : (profiles : ℕ) → Option Picture → Type 0
+IsMap profiles None = ⊤
+IsMap profiles (Some it) = IsPicture profiles it
+
+abbrev pub IsToned : (profiles : ℕ) → Option Toned → Type 0
+IsToned profiles None = ⊤
+IsToned profiles (Some it) = IsMap profiles it.map × (it.choice ≤ 2) × IsStyle profiles it.looks × gain_map.IsTone it.tone
+
+-- The brighter picture is as large as the first one, if it says so.
+abbrev pub IsSame : (one two : Option (ℕ × ℕ)) → Type 0
+IsSame None two = ⊤
+IsSame (Some one) None = ⊥
+IsSame (Some one) (Some two) = (one.0 ≡ two.0) × (one.1 ≡ two.1)
+
+abbrev pub IsSameSize : Option Toned → (size : Option (ℕ × ℕ)) → Type 0
+IsSameSize None size = ⊤
+IsSameSize (Some it) size = IsSame it.looks.extent size
+
+abbrev pub IsView : (profiles : ℕ) → View → Type 0
+IsView profiles it =
+    IsPicture profiles it.picture × AreHelpers profiles 0 it.helpers × IsToned profiles it.toned
+    × IsSameSize it.toned it.picture.looks.extent
+
+-- Each profile is there for something, and their order says nothing: the first picture with one has the first, and each other
+-- one that comes up for the first time is the next. `seen` is how many came up so far.
+abbrev pub IsNext : (seen : ℕ) → Option ℕ → Type 0
+IsNext seen None = ⊤
+IsNext seen (Some n) = n ≤ seen
+
+abbrev pub after : (seen : ℕ) → Option ℕ → ℕ
+after seen None = seen
+after seen (Some n) = cond (eqb n seen) (seen + 1) seen
+
+abbrev pub of_parts : Option Grid → Option ℕ
+of_parts None = None
+of_parts (Some g) = g.looks.profile
+
+abbrev pub after_picture : (seen : ℕ) → Picture → ℕ
+after_picture seen it = after (after seen it.looks.profile) (of_parts it.grid)
+
+abbrev pub IsNextPicture : (seen : ℕ) → Picture → Type 0
+IsNextPicture seen it = IsNext seen it.looks.profile × IsNext (after seen it.looks.profile) (of_parts it.grid)
+
+abbrev pub after_helpers : (seen : ℕ) → List Helper → ℕ
+after_helpers seen [] = seen
+after_helpers seen (it ∷ rest) = after_helpers (after_picture seen it.picture) rest
+
+abbrev pub AreNext : (seen : ℕ) → List Helper → Type 0
+AreNext seen [] = ⊤
+AreNext seen (it ∷ rest) = IsNextPicture seen it.picture × AreNext (after_picture seen it.picture) rest
+
+abbrev pub after_map : (seen : ℕ) → Option Picture → ℕ
+after_map seen None = seen
+after_map seen (Some it) = after_picture seen it
+
+abbrev pub IsNextMap : (seen : ℕ) → Option Picture → Type 0
+IsNextMap seen None = ⊤
+IsNextMap seen (Some it) = IsNextPicture seen it
+
+abbrev pub after_toned : (seen : ℕ) → Option Toned → ℕ
+after_toned seen None = seen
+after_toned seen (Some it) = after_map (after seen it.looks.profile) it.map
+
+abbrev pub IsNextToned : (seen : ℕ) → Option Toned → Type 0
+IsNextToned seen None = ⊤
+IsNextToned seen (Some it) = IsNext seen it.looks.profile × IsNextMap (after seen it.looks.profile) it.map
+
+abbrev pub after_view : (seen : ℕ) → View → ℕ
+after_view seen it = after_toned (after_helpers (after_picture seen it.picture) it.helpers) it.toned
+
+abbrev pub IsNextView : (seen : ℕ) → View → Type 0
+IsNextView seen it =
+    IsNextPicture seen it.picture × AreNext (after_picture seen it.picture) it.helpers
+    × IsNextToned (after_helpers (after_picture seen it.picture) it.helpers) it.toned
+
+abbrev pub after_other : (seen : ℕ) → Option View → ℕ
+after_other seen None = seen
+after_other seen (Some it) = after_view seen it
+
+abbrev pub IsNextOther : (seen : ℕ) → Option View → Type 0
+IsNextOther seen None = ⊤
+IsNextOther seen (Some it) = IsNextView seen it
+
+abbrev pub after_all : Heif → ℕ
+after_all it = after_other (after_view 0 it.main) it.other
+
+abbrev pub IsNextAll : Heif → Type 0
+IsNextAll it = IsNextView 0 it.main × IsNextOther (after_view 0 it.main) it.other
+
+abbrev pub IsOther : (profiles : ℕ) → Option View → Type 0
+IsOther profiles None = ⊤
+IsOther profiles (Some it) = IsView profiles it
+
+abbrev pub IsProfile : Profile → Type 0
+IsProfile it = profile.IsSound it
+
+abbrev pub AreProfiles : List Profile → Type 0
+AreProfiles [] = ⊤
+AreProfiles (it ∷ rest) = IsProfile it × AreProfiles rest
+
+abbrev pub IsSound : Heif → Type 0
+IsSound it =
+    IsOther (length it.profiles) it.other × (it.brand ≤ 14) × AreBrands 0 it.brands × (length it.profiles ≤ 8)
+    × AreProfiles it.profiles × IsView (length it.profiles) it.main × IsNextAll it × (after_all it ≡ length it.profiles)
+
+-- ---------------------------------------------------------------- the boxes that say how a picture looks
+
+-- A box: its size, its kind and what is in it. Some also have a version and flags.
+abbrev pub boxed : (kind body : List ℕ) → List ℕ
+boxed kind body = big32 (length body + 8) ++ (kind ++ body)
+
+abbrev pub full : (kind : List ℕ) (flags : ℕ) (body : List ℕ) → List ℕ
+full kind flags body = boxed kind (big32 flags ++ body)
+
+abbrev pub extent : Option (ℕ × ℕ) → List ℕ
+extent None = []
+extent (Some it) = full (bytes "ispe") 0 (big32 it.0 ++ big32 it.1)
+
+abbrev pub same : (times n : ℕ) → List ℕ
+same zero n = []
+same (suc times) n = n ∷ same times n
+
+abbrev pub counted : (times n : ℕ) → List ℕ
+counted times n = times ∷ same times n
+
+abbrev pub depths : Option (ℕ × ℕ) → List ℕ
+depths None = []
+depths (Some it) = full (bytes "pixi") 0 (counted it.0 it.1)
+
+abbrev pub shape : Option (ℕ × ℕ) → List ℕ
+shape None = []
+shape (Some it) = boxed (bytes "pasp") (big32 it.0 ++ big32 it.1)
+
+abbrev pub coloured : Option (ℕ × ℕ × ℕ × Bool) → List ℕ
+coloured None = []
+coloured (Some it) = boxed (bytes "colr") (bytes "nclx" ++ (big16 it.0 ++ (big16 it.1 ++ (big16 it.2 ++ [ cond it.3 128 0 ]))))
+
+abbrev pub helper : (name : Option ℕ) → List ℕ
+helper None = []
+helper (Some n) = full (bytes "auxC") 0 (text_of USES n ++ [ 0 ])
+
+abbrev pub shine : Option (ℕ × ℕ) → List ℕ
+shine None = []
+shine (Some it) = boxed (bytes "clli") (big16 it.0 ++ big16 it.1)
+
+abbrev pub screen : Option (ℕ × ℕ × ℕ) → List ℕ
+screen None = []
+screen (Some it) = boxed (bytes "mdcv") (take 16 (drop (16 * it.0) SCREENS) ++ (big32 (it.1 * 10000) ++ big32 it.2))
+
+abbrev pub layer : Option ℕ → List ℕ
+layer None = []
+layer (Some n) = boxed (bytes "lsel") (big16 n)
+
+abbrev pub small : (kind : List ℕ) → Option ℕ → List ℕ
+small kind None = []
+small kind (Some n) = boxed kind [ n ]
+
+abbrev pub half : ℕ × Bool → List ℕ
+half it = big32 it.0 ++ big32 (cond it.1 2 1)
+
+abbrev pub clip : Option Clip → List ℕ
+clip None = []
+clip (Some it) = boxed (bytes "clap") (half it.width ++ (half it.height ++ (half it.right ++ half it.down)))
+
+-- All properties but the profile, each with whether a program has to know it. `setting` is that of a decoder.
+abbrev pub facts_of : Style → (name : Option ℕ) (setting : List ℕ) → List (Bool × List ℕ)
+facts_of it name setting =
+    [ (true, setting), (false, extent it.extent), (false, depths it.depths), (false, shape it.shape),
+      (false, coloured it.coloured), (false, helper name), (false, shine it.shine), (false, screen it.screen) ]
+
+abbrev pub turns_of : Style → List (Bool × List ℕ)
+turns_of it =
+    [ (true, layer it.layer), (true, small (bytes "a1op") it.choice), (true, clip it.clip), (true, small (bytes "irot") it.turn),
+      (true, small (bytes "imir") it.mirror) ]
+
+abbrev pub is_empty : List ℕ → Bool
+is_empty [] = true
+is_empty (_ ∷ _) = false
+
+-- Those that are there, and their numbers, if `before` others come before them.
+abbrev pub filled : List (Bool × List ℕ) → List (List ℕ)
+filled [] = []
+filled (it ∷ rest) = cond (is_empty it.1) (filled rest) (it.1 ∷ filled rest)
+
+abbrev pub numbers : List (Bool × List ℕ) → (before : ℕ) → List ℕ
+numbers [] before = []
+numbers (it ∷ rest) before =
+    cond (is_empty it.1) (numbers rest before) (big16 (before + 1 + cond it.0 32768 0) ++ numbers rest (before + 1))
+
+abbrev pub style : Style → (name : Option ℕ) (setting : List ℕ) → List (List ℕ)
+style it name setting = filled (facts_of it name setting) ++ filled (turns_of it)
+
+abbrev pub of_profile : Option ℕ → List ℕ
+of_profile None = []
+of_profile (Some n) = big16 (n + 1)
+
+abbrev pub all_numbers : Style → (name : Option ℕ) (setting : List ℕ) (before : ℕ) → List ℕ
+all_numbers it name setting before =
+    of_profile it.profile ++ (numbers (facts_of it name setting) before
+      ++ numbers (turns_of it) (before + length (filled (facts_of it name setting))))
+
+abbrev pub uses : Style → (name : Option ℕ) (setting : List ℕ) (before : ℕ) → List ℕ
+uses it name setting before =
+    [ length (all_numbers it name setting before) / 2 % 256 ] ++ all_numbers it name setting before
+
+-- ---------------------------------------------------------------- items
+
+-- An item as the tables have it: its kind, whether it is hidden, its links to others, its properties, and its contents.
+abbrev pub Row : Type 0
+Row = List ℕ × Bool × List ℕ × List ℕ × List ℕ
+
+abbrev pub pieces : List (List ℕ) → (kind : ℕ) → List ℕ
+pieces [] kind = []
+pieces (v ∷ rest) kind = hevc.slice kind v ++ pieces rest kind
+
+abbrev pub all_pieces : List (List (List ℕ)) → (kind : ℕ) → List (List ℕ)
+all_pieces [] kind = []
+all_pieces (it ∷ rest) kind = pieces it kind ∷ all_pieces rest kind
+
+abbrev pub all_layers : Av1 → List (List Frame) → List (List ℕ)
+all_layers settings [] = []
+all_layers settings (it ∷ rest) = av1.whole settings it ∷ all_layers settings rest
+
+-- The only two kinds of pieces: of a picture that stands alone, and of one that could start in the middle of a film.
+abbrev pub kind_of : Option Film → ℕ
+kind_of None = 20
+kind_of (Some _) = 21
+
+abbrev pub bodies : Coded → List (List ℕ)
+bodies (Slices it parts) = all_pieces parts (kind_of it.sequence.film)
+bodies (Layers it parts) = all_layers it parts
+bodies (Photo it) = [ jpeg.image it ]
+
+abbrev pub kind : Coded → List ℕ
+kind (Slices _ _) = bytes "hvc1"
+kind (Layers _ _) = bytes "av01"
+kind (Photo _) = bytes "jpeg"
+
+abbrev pub hevc_box : Hevc → List ℕ
+hevc_box it = boxed (bytes "hvcC") (hevc.settings it)
+
+abbrev pub av1_box : Av1 → List ℕ
+av1_box it = boxed (bytes "av1C") (av1.settings it)
+
+abbrev pub setting : Coded → List ℕ
+setting (Slices it _) = hevc_box it
+setting (Layers it _) = av1_box it
+setting (Photo _) = []
+
+abbrev pub grid : Grid → (size : Option (ℕ × ℕ)) → List ℕ
+grid it None = []
+grid it (Some size) =
+    cond (ltb size.0 65536 && ltb size.1 65536)
+      ([ 0, 0, it.rows, it.columns ] ++ (big16 size.0 ++ big16 size.1))
+      ([ 0, 1, it.rows, it.columns ] ++ (big32 size.0 ++ big32 size.1))
+
+abbrev pub parts : List (List ℕ) → (kind : List ℕ) (hidden : Bool) (links uses : List ℕ) → List Row
+parts [] kind hidden links uses = []
+parts (v ∷ rest) kind hidden links uses = (kind, hidden, links, uses, v) ∷ parts rest kind hidden links uses
+
+-- The number of an item in the file, where the first one has number 1.
+abbrev pub number : ℕ → List ℕ
+number n = big16 (n + 1)
+
+-- Links between items (iref).
+abbrev pub link : (kind : List ℕ) (from to : ℕ) → List ℕ
+link kind n to = boxed kind (number n ++ (big16 1 ++ number to))
+
+abbrev pub up_from : (n count : ℕ) → List ℕ
+up_from n zero = []
+up_from n (suc count) = number n ++ up_from (n + 1) count
+
+abbrev pub list_from : (n count : ℕ) → List ℕ
+list_from n count = number n ++ (big16 count ++ up_from (n + 1) count)
+
+-- A grid is made of the items right after it.
+abbrev pub made_of : (n count : ℕ) → List ℕ
+made_of n count = boxed (bytes "dimg") (list_from n count)
+
+-- The items of a picture, of which the first one gets number `n`, if `before` properties come before its own.
+abbrev pub picture_in :
+    Option Grid → Picture → (name : Option ℕ) (links : List ℕ) (hidden : Bool) (n before : ℕ) → List Row
+picture_in None it name links hidden n before =
+    parts (bodies it.coded) (kind it.coded) hidden links (uses it.looks name (setting it.coded) before)
+picture_in (Some g) it name links hidden n before =
+    (bytes "grid", hidden, links ++ made_of n (count g), uses it.looks name [] before, grid g it.looks.extent)
+      ∷ parts (bodies it.coded) (kind it.coded) true []
+        (uses g.looks name (setting it.coded) (before + length (style it.looks name [])))
+
+abbrev pub picture : Picture → (name : Option ℕ) (links : List ℕ) (hidden : Bool) (n before : ℕ) → List Row
+picture it name links hidden n before = picture_in it.grid it name links hidden n before
+
+abbrev pub looks_in : Option Grid → Picture → (name : Option ℕ) → List (List ℕ)
+looks_in None it name = style it.looks name (setting it.coded)
+looks_in (Some g) it name = style it.looks name [] ++ style g.looks name (setting it.coded)
+
+abbrev pub picture_looks : Picture → (name : Option ℕ) → List (List ℕ)
+picture_looks it name = looks_in it.grid it name
+
+abbrev pub facts : List Fact → (about n : ℕ) → List Row
+facts [] about n = []
+facts (it ∷ rest) about n =
+    [ (bytes "mime" ++ (0 ∷ bytes "application/rdf+xml"), true, link (bytes "cdsc") n about, [], gain_map.xmp (it ∷ rest)) ]
+
+abbrev pub helper_links : Helper → (n about : ℕ) → List ℕ
+helper_links it n about = link (bytes "auxl") n about ++ cond it.darkens (link (bytes "prem") about n) []
+
+abbrev pub helper_picture : Helper → (about n before : ℕ) → List Row
+helper_picture it about n before = picture it.picture (Some it.name) (helper_links it n about) true n before
+
+abbrev pub helper_rows : Helper → (about n before : ℕ) → List Row
+helper_rows it about n before =
+    helper_picture it about n before ++ facts it.facts n (n + length (helper_picture it about n before))
+
+abbrev pub helpers : List Helper → (about n before : ℕ) → List Row
+helpers [] about n before = []
+helpers (it ∷ rest) about n before =
+    helper_rows it about n before
+      ++ helpers rest about (n + length (helper_rows it about n before)) (before + length (picture_looks it.picture (Some it.name)))
+
+abbrev pub helpers_looks : List Helper → List (List ℕ)
+helpers_looks [] = []
+helpers_looks (it ∷ rest) = picture_looks it.picture (Some it.name) ++ helpers_looks rest
+
+-- The number of the last helper, or `about`.
+abbrev pub last : List Helper → (about owner n before : ℕ) → ℕ
+last [] about owner n before = about
+last (it ∷ rest) about owner n before =
+    last rest n owner (n + length (helper_rows it owner n before)) (before + length (picture_looks it.picture (Some it.name)))
+
+-- A picture made brighter by another one (tmap).
+abbrev pub toned_links : (n base map : ℕ) → List ℕ
+toned_links n base map = boxed (bytes "dimg") (number n ++ (big16 2 ++ (number base ++ number map)))
+
+abbrev pub toned_row : Toned → (links uses : List ℕ) → Row
+toned_row it links uses = (bytes "tmap", eqb it.choice 0, links, uses, gain_map.tone it.tone)
+
+abbrev pub toned_with : Option Picture → Toned → (base last n before : ℕ) → List Row
+toned_with None it base last n before = [ toned_row it (toned_links n base last) (uses it.looks None [] before) ]
+toned_with (Some map) it base last n before =
+    toned_row it (toned_links n base (n + 1)) (uses it.looks None [] before)
+      ∷ picture map None [] true (n + 1) (before + length (style it.looks None []))
+
+abbrev pub toned : Toned → (base last n before : ℕ) → List Row
+toned it base last n before = toned_with it.map it base last n before
+
+abbrev pub map_looks : Option Picture → List (List ℕ)
+map_looks None = []
+map_looks (Some it) = picture_looks it None
+
+abbrev pub toned_looks : Toned → List (List ℕ)
+toned_looks it = style it.looks None [] ++ map_looks it.map
+
+abbrev pub if_toned : Option Toned → (base last n before : ℕ) → List Row
+if_toned None base last n before = []
+if_toned (Some it) base last n before = toned it base last n before
+
+abbrev pub if_toned_looks : Option Toned → List (List ℕ)
+if_toned_looks None = []
+if_toned_looks (Some it) = toned_looks it
+
+-- Two items that are a choice or a pair (grpl).
+abbrev pub group : (kind : List ℕ) (id first second : ℕ) → List ℕ
+group kind id first second = full kind 0 
+    (big32 id ++ (big32 2 ++ ([ 0, 0 ] ++ (number first ++ ([ 0, 0 ] ++ number second)))))
+
+abbrev pub choice : Option Toned → (id base bright : ℕ) → List ℕ
+choice None id base bright = []
+choice (Some it) id base bright =
+    cond (eqb it.choice 1) (group (bytes "altr") id bright base) (cond (eqb it.choice 2) (group (bytes "altr") id base bright) [])
+
+-- A picture and all that belongs to it: first itself, then its helpers, and then the brighter one.
+abbrev pub own : View → (n before : ℕ) → List Row
+own it n before = picture it.picture None [] false n before
+
+abbrev pub with_helpers : View → (n before : ℕ) → List Row
+with_helpers it n before =
+    own it n before ++ helpers it.helpers n (n + length (own it n before)) (before + length (picture_looks it.picture None))
+
+abbrev pub view : View → (n before : ℕ) → List Row
+view it n before =
+    with_helpers it n before
+      ++ if_toned it.toned n (last it.helpers n n (n + length (own it n before)) (before + length (picture_looks it.picture None)))
+        (n + length (with_helpers it n before)) (before + length (picture_looks it.picture None ++ helpers_looks it.helpers))
+
+abbrev pub view_looks : View → List (List ℕ)
+view_looks it = picture_looks it.picture None ++ (helpers_looks it.helpers ++ if_toned_looks it.toned)
+
+abbrev pub view_groups : View → (id n before : ℕ) → List ℕ
+view_groups it id n before = choice it.toned id n (n + length (with_helpers it n before))
+
+abbrev pub other : Option View → (n before : ℕ) → List Row
+other None n before = []
+other (Some it) n before = view it n before
+
+abbrev pub other_looks : Option View → List (List ℕ)
+other_looks None = []
+other_looks (Some it) = view_looks it
+
+abbrev pub other_groups : Option View → (is_left : Bool) (n before : ℕ) → List ℕ
+other_groups None is_left n before = []
+other_groups (Some it) is_left n before =
+    cond is_left (group (bytes "ster") 100002 0 n) (group (bytes "ster") 100002 n 0) ++ view_groups it 100003 n before
+
+-- Metadata of the main picture.
+abbrev pub exif_with : List ℕ → (n : ℕ) → List Row
+exif_with [] n = []
+exif_with (b ∷ rest) n =
+    [ (bytes "Exif", true, link (bytes "cdsc") n 0, [], [ 0, 0, 0, 6 ] ++ (bytes "Exif" ++ ([ 0, 0 ] ++ (b ∷ rest)))) ]
+
+abbrev pub exif_row : About → (n : ℕ) → List Row
+exif_row about n = exif_with (exif.new about) n
+
+abbrev pub xmp_with : List ℕ → (n : ℕ) → List Row
+xmp_with [] n = []
+xmp_with (b ∷ rest) n =
+    [ (bytes "mime" ++ (0 ∷ bytes "application/rdf+xml"), true, link (bytes "cdsc") n 0, [], b ∷ rest) ]
+
+abbrev pub xmp_row : About → (n : ℕ) → List Row
+xmp_row about n = xmp_with (xmp.statement about) n
+
+-- ---------------------------------------------------------------- the tables
+
+abbrev pub letters : (list : List ℕ) (n : ℕ) → List ℕ
+letters list n = take 4 (drop (4 * n) list)
+
+abbrev pub brands : List ℕ → List ℕ
+brands [] = []
+brands (n ∷ ns) = letters BRANDS n ++ brands ns
+
+abbrev pub front : Heif → List ℕ
+front it = boxed (bytes "ftyp") (letters BRANDS it.brand ++ (big32 0 ++ brands it.brands))
+
+abbrev pub info : (n : ℕ) (kind : List ℕ) (hidden : Bool) → List ℕ
+info n kind hidden = full (bytes "infe") (cond hidden 33554433 33554432) (big16 n ++ ([ 0, 0 ] ++ (kind ++ [ 0 ])))
+
+abbrev pub infos : List Row → (n : ℕ) → List ℕ
+infos [] n = []
+infos (it ∷ rest) n = info n it.0 it.1 ++ infos rest (n + 1)
+
+abbrev pub links : List Row → List ℕ
+links [] = []
+links (it ∷ rest) = it.2 ++ links rest
+
+abbrev pub owners : List Row → (n : ℕ) → List ℕ
+owners [] n = []
+owners (it ∷ rest) n = cond (is_empty it.3) [] (big16 n ++ it.3) ++ owners rest (n + 1)
+
+abbrev pub owning : List Row → ℕ
+owning [] = 0
+owning (it ∷ rest) = cond (is_empty it.3) 0 1 + owning rest
+
+-- The same in each file: that this is a picture, and that the first item is the main one.
+abbrev pub handler : List ℕ
+handler =
+    full (bytes "hdlr") 0 ([ 0, 0, 0, 0 ] ++ (bytes "pict" ++ [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]))
+      ++ full (bytes "pitm") 0 [ 0, 1 ]
+
+abbrev pub all_infos : List Row → List ℕ
+all_infos rows = full (bytes "iinf") 0 (big16 (length rows) ++ infos rows 1)
+
+abbrev pub if_any : (wrap : List ℕ → List ℕ) → List ℕ → List ℕ
+if_any wrap [] = []
+if_any wrap (b ∷ rest) = wrap (b ∷ rest)
+
+abbrev pub all_links : List Row → List ℕ
+all_links rows = if_any (full (bytes "iref") 0) (links rows)
+
+abbrev pub joined : List (List ℕ) → List ℕ
+joined [] = []
+joined (v ∷ rest) = v ++ joined rest
+
+abbrev pub all_looks : (looks : List (List ℕ)) → List Row → List ℕ
+all_looks looks rows =
+    boxed (bytes "iprp") (boxed (bytes "ipco") (joined looks) ++ full (bytes "ipma") 1 (big32 (owning rows) ++ owners rows 1))
+
+abbrev pub all_groups : List ℕ → List ℕ
+all_groups groups = if_any (boxed (bytes "grpl")) groups
+
+abbrev pub tables : List Row → (looks : List (List ℕ)) (groups : List ℕ) → List ℕ
+tables rows looks groups = handler ++ (all_infos rows ++ (all_links rows ++ (all_looks looks rows ++ all_groups groups)))
+
+-- ---------------------------------------------------------------- the whole file
+
+abbrev pub contents : List Row → List ℕ
+contents [] = []
+contents (it ∷ rest) = it.4 ++ contents rest
+
+abbrev pub spots : List Row → (n at : ℕ) → List ℕ
+spots [] n at = []
+spots (it ∷ rest) n at =
+    big16 n ++ ([ 0, 0, 0, 1 ] ++ (big32 at ++ (big32 (length it.4) ++ spots rest (n + 1) (at + length it.4))))
+
+abbrev pub file : (front tables : List ℕ) → List Row → List ℕ
+file front tables rows =
+    let start = length front + length tables + 14 * length rows + 36 in
+    let places = [ 68, 0 ] ++ (big16 (length rows) ++ spots rows 1 start) in
+    front ++ (full (bytes "meta") 0 (tables ++ full (bytes "iloc") 0 places)
+      ++ (big32 (length (contents rows) + 8) ++ (bytes "mdat" ++ contents rows)))
+
+abbrev pub profile_box : Profile → List ℕ
+profile_box it = boxed (bytes "colr") (bytes "prof" ++ profile.write it)
+
+abbrev pub profiles : List Profile → List (List ℕ)
+profiles [] = []
+profiles (it ∷ rest) = profile_box it ∷ profiles rest
+
+-- All items: the main picture, the one for the other eye, and metadata.
+abbrev pub before_second : Heif → ℕ
+before_second it = length (profiles it.profiles) + length (view_looks it.main)
+
+abbrev pub pictures : Heif → List Row
+pictures it =
+    view it.main 0 (length (profiles it.profiles)) ++ other it.other (length (view it.main 0 (length (profiles it.profiles)))) (before_second it)
+
+abbrev pub rows : Heif → About → List Row
+rows it about =
+    let one = pictures it in
+    let two = exif_row about (length one) in
+    one ++ (two ++ xmp_row about (length one + length two))
+
+abbrev pub groups : Heif → List ℕ
+groups it =
+    view_groups it.main 100001 0 (length (profiles it.profiles))
+      ++ other_groups it.other it.is_left (length (view it.main 0 (length (profiles it.profiles)))) (before_second it)
+
+abbrev pub write : Heif → About → List ℕ
+write it about =
+    file (front it)
+      (tables (rows it about) (profiles it.profiles ++ (view_looks it.main ++ other_looks it.other)) (groups it))
+      (rows it about)

@@ -1,0 +1,1659 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Evaluates the translated conversion code in ExifTool's tag tables.
+
+use crate::{Et, Flow, Frame};
+use base::bytes::{cat, order, place, size};
+use base::floats::{F, Number, whole};
+use regex::Regex;
+use std::cmp::Ordering;
+use store::code::{Code, Node};
+use store::names::{builtin as b, env, field, op, table};
+use store::{Conv, Function, Text, V};
+
+/// The most steps for one file. A photo needs about a hundred thousand.
+pub(crate) const FUEL: u32 = 50_000_000;
+/// How deeply functions may call each other.
+const CALLS: usize = 60;
+
+fn die<T>(message: &'static [u8]) -> Result<T, Flow> {
+    Err(Flow::Die(message))
+}
+
+impl<'f> Et<'f> {
+    // ---- Frames: the variables of one piece of code
+
+    /// Room for the variables that conversions find in place.
+    pub(crate) fn frame(&mut self) -> Frame {
+        self.new_frame(store::names::ENV_SLOTS)
+    }
+    pub(crate) fn new_frame(&mut self, slots: usize) -> Frame {
+        let from = self.stack.len();
+        let slots = if slots < 10_000 { slots } else { 10_000 };
+        self.stack.resize(from.saturating_add(slots), V::Undef);
+        Frame { from, list: false }
+    }
+    pub(crate) fn release(&mut self, f: Frame) {
+        self.stack.truncate(f.from);
+    }
+    /// Sets a scalar.
+    pub(crate) fn set_slot(&mut self, f: Frame, slot: usize, v: V) {
+        let c = self.s.cell(v);
+        self.set_raw(f, slot, c);
+    }
+    /// Sets a list or a hash.
+    pub(crate) fn set_raw(&mut self, f: Frame, slot: usize, v: V) {
+        if let Some(x) = self.stack.get_mut(f.from.saturating_add(slot)) {
+            *x = v;
+        }
+    }
+    pub(crate) fn raw_slot(&self, f: Frame, slot: usize) -> V {
+        match self.stack.get(f.from.saturating_add(slot)) {
+            Some(&v) => v,
+            None => V::Undef,
+        }
+    }
+    pub(crate) fn slot(&self, f: Frame, slot: usize) -> V {
+        self.s.deref(self.raw_slot(f, slot))
+    }
+    pub(crate) fn slot_cell(&mut self, f: Frame, slot: usize) -> V {
+        let v = self.raw_slot(f, slot);
+        if let V::Ref(_) = v {
+            return v;
+        }
+        let c = self.s.cell(V::Undef);
+        self.set_raw(f, slot, c);
+        c
+    }
+    pub(crate) fn slot_list(&mut self, f: Frame, slot: usize) -> u32 {
+        if let V::Arr(l) = self.raw_slot(f, slot) {
+            return l;
+        }
+        let l = self.s.add_list(Vec::new());
+        self.set_raw(f, slot, V::Arr(l));
+        l
+    }
+    pub(crate) fn slot_hash(&mut self, f: Frame, slot: usize) -> V {
+        let v = self.raw_slot(f, slot);
+        if let V::Hash(_) = v {
+            return v;
+        }
+        let h = self.s.hash();
+        self.set_raw(f, slot, h);
+        h
+    }
+
+    // ---- Running code
+
+    /// Runs a piece of code from a tag table. An error is a text, which becomes a warning, as in ExifTool.
+    pub(crate) fn snippet(&mut self, code: u32, f: Frame, depth: usize) -> Result<V, &'static [u8]> {
+        if depth == 0 {
+            return Err(b"Too deep");
+        }
+        let depth = depth - 1;
+        let code = self.s.code(code);
+        let slots = code.slots as usize;
+        let slots = if slots < 10_000 { slots } else { 10_000 };
+        if slots > env::s_type {
+            self.stack.resize(f.from.saturating_add(slots), V::Undef);
+        }
+        let topic = self.topic;
+        self.topic = V::Undef;
+        let mut out = Vec::new();
+        let r = self.finish(code.body, f, false, &mut out, depth);
+        self.topic = topic;
+        self.stack.resize(f.from.saturating_add(store::names::ENV_SLOTS), V::Undef);
+        match r {
+            Ok(()) => Ok(last(&out)),
+            Err(Flow::Die(e)) => Err(e),
+            Err(_) => Ok(V::Undef),
+        }
+    }
+    /// Runs a body, and puts what it returns in `out`: the last value only, unless a list is wanted.
+    pub(crate) fn finish(&mut self, body: u32, f: Frame, list: bool, out: &mut Vec<V>, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let f = Frame { from: f.from, list };
+        let n = self.s.node(body);
+        let start = out.len();
+        match self.body(n, f, list, out, depth) {
+            Ok(()) => {}
+            Err(Flow::Return) => {
+                out.truncate(start);
+                out.append(&mut self.returned);
+            }
+            Err(e) => return Err(e),
+        }
+        if !list && out.len() > start.saturating_add(1) {
+            let v = last(out);
+            out.truncate(start);
+            out.push(v);
+        }
+        Ok(())
+    }
+    /// Calls a function with these arguments, and adds what it returns to `out`.
+    pub(crate) fn call_code(&mut self, function: u32, args: Vec<V>, list: bool, out: &mut Vec<V>, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let f = match self.s.functions.get(function as usize) {
+            Some(&f) => f,
+            None => return Ok(()),
+        };
+        let args = self.s.add_list(args);
+        self.call_list(f, args, list, out, depth)
+    }
+    pub(crate) fn call_list(&mut self, function: Function, args: u32, list: bool, out: &mut Vec<V>, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let (slots, body, first, count) = match function {
+            Function::Native(id) => {
+                let args = self.s.copy_list(args);
+                return self.run_native(id, args, list, out, depth);
+            }
+            Function::Compiled(i) => {
+                let code = self.s.code(i);
+                (code.slots, code.body, 0, 0)
+            }
+            Function::Local { slots, body, first, count } => (slots, body, first, count),
+        };
+        if self.calls > CALLS {
+            return die(b"Deep recursion");
+        }
+        let mut f = self.new_frame(if slots == 0 { 1 } else { slots as usize });
+        f.list = list;
+        self.set_raw(f, 0, V::Arr(args));
+        for i in 0..count {
+            if let Some(&(slot, v)) = self.s.captured.get(first.saturating_add(i) as usize) {
+                self.set_raw(f, slot as usize, v);
+            }
+        }
+        let captures = std::mem::take(&mut self.captures);
+        let calls = self.calls;
+        self.calls = calls.saturating_add(1);
+        let r = self.finish(body, f, list, out, depth);
+        self.calls = calls;
+        self.captures = captures;
+        self.release(f);
+        r
+    }
+    /// Calls one of ExifTool's own functions.
+    pub(crate) fn call(&mut self, function: u32, args: Vec<V>, depth: usize) -> V {
+        if depth == 0 {
+            return V::Undef;
+        }
+        let depth = depth - 1;
+        let args = self.s.add_list(args);
+        let mut out = Vec::new();
+        match self.call_list(Function::Compiled(function), args, false, &mut out, depth) {
+            Ok(()) => last(&out),
+            Err(_) => V::Undef,
+        }
+    }
+
+    // ---- Statements
+
+    /// Runs statements. The value of the last one goes to `out`.
+    pub(crate) fn body(&mut self, n: Node, f: Frame, list: bool, out: &mut Vec<V>, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        match n.op {
+            op::block => {
+                for i in 0..n.count {
+                    let s = self.s.operand(n, i);
+                    if i == n.count - 1 {
+                        self.body(s, f, list, out, depth)?;
+                    } else {
+                        let mut ignored = Vec::new();
+                        self.body(s, f, false, &mut ignored, depth)?;
+                    }
+                }
+                Ok(())
+            }
+            op::if_ => {
+                let v = self.ev(self.s.operand(n, 0), f, depth)?;
+                let other = self.s.operand(n, 2);
+                if self.s.truthy(v) {
+                    self.body(self.s.operand(n, 1), f, list, out, depth)
+                } else if other.op == op::undef {
+                    out.push(v);
+                    Ok(())
+                } else {
+                    self.body(other, f, list, out, depth)
+                }
+            }
+            op::bare => {
+                let r = self.body(self.s.operand(n, 0), f, list, out, depth);
+                leaves(r, n.x)?;
+                Ok(())
+            }
+            op::while_ => self.repeat(n, f, depth),
+            op::foreach => self.foreach(n, f, depth),
+            _ => self.value(n, f, list, out, depth),
+        }
+    }
+    pub(crate) fn value(&mut self, n: Node, f: Frame, list: bool, out: &mut Vec<V>, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        if list {
+            return self.evl(n, f, out, depth);
+        }
+        let v = self.ev(n, f, depth)?;
+        out.push(v);
+        Ok(())
+    }
+    pub(crate) fn repeat(&mut self, n: Node, f: Frame, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let label = n.x / 2;
+        let (test, turn, step) = (self.s.operand(n, 0), self.s.operand(n, 1), self.s.operand(n, 2));
+        let mut first = n.x & 1 == 1;
+        for _i in 0..1_000_000u32 {
+            if !first {
+                let v = self.ev(test, f, depth)?;
+                if !self.s.truthy(v) {
+                    return Ok(());
+                }
+            }
+            first = false;
+            let mut ignored = Vec::new();
+            let r = self.body(turn, f, false, &mut ignored, depth);
+            if leaves(r, label)? {
+                return Ok(());
+            }
+            if step.op != op::undef {
+                self.body(step, f, false, &mut ignored, depth)?;
+            }
+        }
+        die(b"Endless loop")
+    }
+    pub(crate) fn foreach(&mut self, n: Node, f: Frame, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let label = n.x;
+        let list = self.s.operand(n, 0);
+        let var = self.s.operand(n, 1);
+        let turn = self.s.operand(n, 2);
+        // Changing the loop variable changes the array, so remember where the items came from.
+        let from = self.single(list);
+        let mut source = None;
+        let mut picked = Vec::new();
+        let mut items = Vec::new();
+        if from.op == op::slice {
+            let a = self.array(self.s.operand(from, 0), f, depth)?;
+            let mut keys = Vec::new();
+            self.evl(self.s.operand(from, 1), f, &mut keys, depth)?;
+            for &k in &keys {
+                let i = self.s.count(k);
+                picked.push(i);
+                items.push(self.s.item(a, i));
+            }
+            source = Some(a);
+        } else if from.op == op::lexa || from.op == op::globa || from.op == op::derefa {
+            let a = self.array(from, f, depth)?;
+            items = self.s.copy_list(a);
+            source = Some(a);
+        } else {
+            self.evl(list, f, &mut items, depth)?;
+        }
+        let saved_topic = self.topic;
+        let slot = if var.op == op::lexs || var.op == op::mys { Some(var.x as usize) } else { None };
+        let saved_slot = match slot {
+            Some(s) => self.raw_slot(f, s),
+            None => V::Undef,
+        };
+        let mut result = Ok(());
+        let mut i = 0;
+        for &item in &items {
+            let cell = self.s.cell(item);
+            match slot {
+                Some(s) => self.set_raw(f, s, cell),
+                None => self.topic = item,
+            }
+            let mut ignored = Vec::new();
+            let r = self.body(turn, f, false, &mut ignored, depth);
+            if let Some(a) = source {
+                let v = if slot.is_some() { self.s.deref(cell) } else { self.topic };
+                let at = match picked.get(i) {
+                    Some(&p) => p,
+                    None => i,
+                };
+                if at < self.s.list(a).len() {
+                    self.s.set_item(a, at, v);
+                }
+            }
+            i = i.saturating_add(1);
+            match leaves(r, label) {
+                Ok(false) => {}
+                Ok(true) => break,
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        match slot {
+            Some(s) => self.set_raw(f, s, saved_slot),
+            None => {
+                if var.op == op::topic {
+                    self.topic = saved_topic;
+                }
+            }
+        }
+        result
+    }
+
+    // ---- Variables
+
+    /// Unwraps parentheses around one expression.
+    pub(crate) fn single(&self, n: Node) -> Node {
+        let mut n = n;
+        for _i in 0..20u32 {
+            if n.op != op::list || n.count != 1 {
+                break;
+            }
+            n = self.s.operand(n, 0);
+        }
+        n
+    }
+    pub(crate) fn array(&mut self, n: Node, f: Frame, depth: usize) -> Result<u32, Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        match n.op {
+            op::lexa => Ok(self.slot_list(f, n.x as usize)),
+            op::mya => {
+                self.set_raw(f, n.x as usize, V::Undef);
+                Ok(self.slot_list(f, n.x as usize))
+            }
+            op::globa => match self.s.global(n.x, false) {
+                V::Arr(a) => Ok(a),
+                _ => Ok(self.s.add_list(Vec::new())),
+            },
+            op::derefa => {
+                let inner = self.s.operand(n, 0);
+                match self.ev(inner, f, depth)? {
+                    V::Arr(a) => Ok(a),
+                    V::Undef => {
+                        let a = self.s.add_list(Vec::new());
+                        let _done = self.store(inner, f, V::Arr(a), depth);
+                        Ok(a)
+                    }
+                    v => self.no_reference(v, b"an ARRAY"),
+                }
+            }
+            op::list | op::anonarr => {
+                let mut items = Vec::new();
+                self.evl(n, f, &mut items, depth)?;
+                Ok(self.s.add_list(items))
+            }
+            _ => die(b"not an array"),
+        }
+    }
+    /// A hash, or an object that can stand in for one.
+    pub(crate) fn hash(&mut self, n: Node, f: Frame, depth: usize) -> Result<V, Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        match n.op {
+            op::lexh => Ok(self.slot_hash(f, n.x as usize)),
+            op::myh => {
+                self.set_raw(f, n.x as usize, V::Undef);
+                Ok(self.slot_hash(f, n.x as usize))
+            }
+            op::globh => match self.s.global(n.x, false) {
+                V::Hash(h) => Ok(V::Hash(h)),
+                _ => Ok(self.s.hash()),
+            },
+            op::derefh => {
+                let inner = self.s.operand(n, 0);
+                let v = self.ev(inner, f, depth)?;
+                match v {
+                    V::Undef => {
+                        let h = self.s.hash();
+                        let _done = self.store(inner, f, h, depth);
+                        Ok(h)
+                    }
+                    V::Hash(_) | V::Host(_) | V::Info(_) | V::Table(_) => Ok(v),
+                    V::Str(name) => match self.lens_names(name) {
+                        Some(h) => Ok(h),
+                        None => self.no_reference(v, b"a HASH"),
+                    },
+                    _ => self.no_reference(v, b"a HASH"),
+                }
+            }
+            _ => die(b"not a hash"),
+        }
+    }
+    /// A list of lenses that code asks for by its name in ExifTool. The definition of a tag has it too. Empty for a list
+    /// that ExifTool doesn't have either.
+    fn lens_names(&mut self, name: Text) -> Option<V> {
+        let short = base::bytes::copy(base::bytes::after(self.s.bytes(name), b"Image::ExifTool::")?);
+        let (t, id): (u32, &[u8]) = match short.as_slice() {
+            b"Canon::canonLensTypes" => (table::Canon_CameraSettings, b"22"),
+            b"Nikon::nikonLensIDs" => (table::Composite, b"Nikon-LensID"),
+            b"Pentax::pentaxLensTypes" => (table::Pentax_LensInfo, b"0"),
+            b"Sony::sonyLensTypes" => (table::Sony_Main, b"45095"),
+            b"Samsung::samsungLensTypes" => (table::Samsung_Type2, b"40963"),
+            b"Panasonic::leicaLensTypes" => (table::Panasonic_Data1, b"22"),
+            _ => (0xffff_ffff, b""),
+        };
+        let (first, count) = if id.is_empty() { (0, 0) } else { self.s.infos(t, id) };
+        if count > 0 {
+            let print = match self.s.field_conv(first, field::PrintConv) {
+                Some(Conv::List(first, _)) => Some(self.s.conv_item(first, 0)),
+                x => x,
+            };
+            if let Some(Conv::Dict(d)) = print {
+                return Some(self.s.shared(d));
+            }
+        }
+        if short.ends_with(b"LensTypes") { Some(self.s.hash()) } else { None }
+    }
+    pub(crate) fn hash_get(&mut self, h: V, key: Text) -> V {
+        match h {
+            V::Hash(h) => self.s.look(h, self.s.bytes(key)).unwrap_or(V::Undef),
+            _ => self.host_get(h, key),
+        }
+    }
+    /// The scalar that `n` is, so that it can be shared, for `\$x`.
+    pub(crate) fn cell(&mut self, n: Node, f: Frame, depth: usize) -> Result<Option<u32>, Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let v = match n.op {
+            op::lexs => self.slot_cell(f, n.x as usize),
+            op::mys => {
+                self.set_raw(f, n.x as usize, V::Undef);
+                self.slot_cell(f, n.x as usize)
+            }
+            op::globs => self.s.global(n.x, true),
+            op::derefs => self.ev(self.s.operand(n, 0), f, depth)?,
+            op::list => {
+                if n.count == 1 {
+                    return self.cell(self.s.operand(n, 0), f, depth);
+                }
+                V::Undef
+            }
+            _ => V::Undef,
+        };
+        match v {
+            V::Ref(c) => Ok(Some(c)),
+            _ => Ok(None),
+        }
+    }
+    /// What the position of a match is remembered by: the scalar that `n` is, or the item of a list.
+    pub(crate) fn matched_in(&mut self, n: Node, f: Frame, depth: usize) -> Result<Option<u64>, Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        if n.op == op::index {
+            let a = self.array(self.s.operand(n, 0), f, depth)?;
+            let i = self.ev(self.s.operand(n, 1), f, depth)?;
+            return Ok(match position(self.s.list(a).len(), self.s.int(i)) {
+                Some(i) => Some((a as u64 + 1) << 32 | (i as u64 & 0xffff_ffff)),
+                None => None,
+            });
+        }
+        Ok(match self.cell(n, f, depth)? {
+            Some(c) => Some(c as u64),
+            None => None,
+        })
+    }
+    pub(crate) fn store(&mut self, n: Node, f: Frame, v: V, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        match n.op {
+            op::lexs | op::mys | op::globs | op::derefs => {
+                let Some(c) = self.cell(n, f, depth)? else { return die(b"cannot assign") };
+                self.s.set_cell(c, v);
+                Ok(())
+            }
+            op::topic => {
+                self.topic = v;
+                Ok(())
+            }
+            op::error => {
+                self.error = v;
+                Ok(())
+            }
+            op::list => {
+                if n.count != 1 {
+                    return die(b"cannot assign");
+                }
+                self.store(self.s.operand(n, 0), f, v, depth)
+            }
+            op::index => {
+                let a = self.array(self.s.operand(n, 0), f, depth)?;
+                let i = self.ev(self.s.operand(n, 1), f, depth)?;
+                let Some(i) = position(self.s.list(a).len(), self.s.int(i)) else {
+                    return die(b"Modification of non-creatable array value");
+                };
+                if !self.s.set_item(a, i, v) {
+                    return die(b"Out of memory");
+                }
+                Ok(())
+            }
+            op::elem => {
+                let h = self.hash(self.s.operand(n, 0), f, depth)?;
+                let k = self.ev(self.s.operand(n, 1), f, depth)?;
+                let k = self.s.str(k);
+                self.hash_set(h, k, v);
+                Ok(())
+            }
+            op::lastindex => {
+                let a = self.array(self.s.operand(n, 0), f, depth)?;
+                let len = size(self.s.int(v).saturating_add(1));
+                self.s.resize_list(a, len);
+                Ok(())
+            }
+            op::cond => {
+                let c = self.ev(self.s.operand(n, 0), f, depth)?;
+                let which = if self.s.truthy(c) { 1 } else { 2 };
+                self.store(self.s.operand(n, which), f, v, depth)
+            }
+            op::local => self.store(self.s.operand(n, 0), f, v, depth),
+            op::assign => self.store(self.s.operand(n, 1), f, v, depth),
+            op::opassign => self.store(self.s.operand(n, 0), f, v, depth),
+            op::builtin => {
+                let target = self.s.operand(n, 0);
+                if n.x == b::substr {
+                    let old = self.ev(target, f, depth)?;
+                    let old = self.s.str(old);
+                    let (from, to) = self.substr_range(old.len as usize, n, f, depth)?;
+                    let by = self.s.text_of(v);
+                    let new = self.replace(old, from, to, &by);
+                    return self.store(target, f, new, depth);
+                }
+                if n.x == b::pos {
+                    if let Some(c) = self.matched_in(target, f, depth)? {
+                        let at = if v.is_def() { Some(self.s.count(v)) } else { None };
+                        self.set_pos(c, at);
+                    }
+                    return Ok(());
+                }
+                die(b"cannot assign")
+            }
+            op::undef => Ok(()),
+            _ => die(b"cannot assign"),
+        }
+    }
+    /// The text with the bytes from `from` up to `to` replaced.
+    pub(crate) fn replace(&mut self, t: Text, from: usize, to: usize, by: &[u8]) -> V {
+        let d = self.s.bytes(t);
+        let new = cat(&[base::bytes::part(d, 0, from), by, base::bytes::tail(d, to)]);
+        self.s.text(&new)
+    }
+    pub(crate) fn hash_set(&mut self, h: V, key: Text, v: V) {
+        match h {
+            V::Hash(h) => self.s.insert(h, key, v),
+            _ => self.host_set(h, key, v),
+        }
+    }
+    /// Assigns the values from `*next` on to what `n` lists.
+    pub(crate) fn assign_list(&mut self, n: Node, f: Frame, items: &[V], next: &mut usize, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        match n.op {
+            op::list => {
+                for i in 0..n.count {
+                    self.assign_list(self.s.operand(n, i), f, items, next, depth)?;
+                }
+                Ok(())
+            }
+            op::local => self.assign_list(self.s.operand(n, 0), f, items, next, depth),
+            op::lexa | op::mya | op::globa | op::derefa => {
+                let a = self.array(n, f, depth)?;
+                let mut rest = Vec::new();
+                // size: length .items - .next
+                'rest: while *next < items.len() {
+                    rest.push(items[*next]);
+                    *next += 1;
+                }
+                self.s.set_list(a, rest);
+                Ok(())
+            }
+            op::lexh | op::myh | op::globh | op::derefh => {
+                let h = self.hash(n, f, depth)?;
+                let new = self.pairs(items, *next);
+                *next = items.len();
+                if let (V::Hash(h), V::Hash(new)) = (h, new) {
+                    let members = self.s.copy_members(new);
+                    if let Some(x) = self.s.hashes.get_mut(h as usize) {
+                        *x = members;
+                    }
+                }
+                Ok(())
+            }
+            op::slice => {
+                let a = self.array(self.s.operand(n, 0), f, depth)?;
+                let mut keys = Vec::new();
+                self.evl(self.s.operand(n, 1), f, &mut keys, depth)?;
+                for &k in &keys {
+                    let v = take_next(items, next);
+                    let i = self.s.count(k);
+                    if !self.s.set_item(a, i, v) {
+                        return die(b"Out of memory");
+                    }
+                }
+                Ok(())
+            }
+            op::hslice => {
+                let h = self.hash(self.s.operand(n, 0), f, depth)?;
+                let mut keys = Vec::new();
+                self.evl(self.s.operand(n, 1), f, &mut keys, depth)?;
+                'named: for &k in &keys {
+                    let v = take_next(items, next);
+                    let k = self.s.str(k);
+                    self.hash_set(h, k, v);
+                }
+                Ok(())
+            }
+            op::undef => {
+                take_next(items, next);
+                Ok(())
+            }
+            _ => {
+                let v = take_next(items, next);
+                self.store(n, f, v, depth)
+            }
+        }
+    }
+    /// A hash of the keys and values from `from` on.
+    pub(crate) fn pairs(&mut self, items: &[V], from: usize) -> V {
+        let hash = self.s.hash();
+        if let V::Hash(h) = hash {
+            let mut i = from;
+            // size: length .items - .i
+            'pairs: while i < items.len() {
+                let k = self.s.str(items[i]);
+                let v = match items.get(i.saturating_add(1)) {
+                    Some(&v) => v,
+                    None => V::Undef,
+                };
+                self.s.insert(h, k, v);
+                i = i.saturating_add(2);
+            }
+        }
+        hash
+    }
+
+    // ---- Expressions
+
+    pub(crate) fn ev(&mut self, n: Node, f: Frame, depth: usize) -> Result<V, Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        if self.fuel == 0 {
+            return die(b"Out of time");
+        }
+        self.fuel -= 1;
+        match n.op {
+            op::int | op::float | op::str => Ok(n.value),
+            op::undef => Ok(V::Undef),
+            op::topic => Ok(self.topic),
+            op::error => Ok(self.error),
+            op::sorta => Ok(self.sort.0),
+            op::sortb => Ok(self.sort.1),
+            op::wantarray => Ok(V::bool(f.list)),
+            op::capture => Ok(self.captured(n.x as usize)),
+            op::concat => {
+                let mut out = Vec::new();
+                for i in 0..n.count {
+                    let v = self.ev(self.s.operand(n, i), f, depth)?;
+                    self.s.push_text(&mut out, v);
+                }
+                Ok(self.s.text(&out))
+            }
+            op::list => {
+                let mut last = V::Undef;
+                'items: for i in 0..n.count {
+                    last = self.ev(self.s.operand(n, i), f, depth)?;
+                }
+                Ok(last)
+            }
+            op::lexs => {
+                let c = self.slot_cell(f, n.x as usize);
+                Ok(self.s.deref(c))
+            }
+            op::mys => {
+                self.set_raw(f, n.x as usize, V::Undef);
+                Ok(V::Undef)
+            }
+            op::globs | op::derefs => match self.cell(n, f, depth)? {
+                Some(c) => Ok(self.s.load(c)),
+                None => {
+                    let v = if n.op == op::derefs { self.ev(self.s.operand(n, 0), f, depth)? } else { V::Undef };
+                    self.no_reference(v, b"a SCALAR")
+                }
+            },
+            op::lexa | op::mya | op::globa | op::derefa => {
+                let a = self.array(n, f, depth)?;
+                Ok(V::size(self.s.list(a).len()))
+            }
+            op::lexh | op::myh | op::globh | op::derefh => match self.hash(n, f, depth)? {
+                V::Hash(h) => Ok(V::size(self.s.members(h).len())),
+                _ => Ok(V::Int(1)),
+            },
+            op::index => {
+                let a = self.array(self.s.operand(n, 0), f, depth)?;
+                let i = self.ev(self.s.operand(n, 1), f, depth)?;
+                self.as_number(i, b"array or hash lookup");
+                match position(self.s.list(a).len(), self.s.int(i)) {
+                    Some(i) => Ok(self.s.item(a, i)),
+                    None => Ok(V::Undef),
+                }
+            }
+            op::elem => {
+                let h = self.hash(self.s.operand(n, 0), f, depth)?;
+                let k = self.ev(self.s.operand(n, 1), f, depth)?;
+                let k = self.s.str(k);
+                Ok(self.hash_get(h, k))
+            }
+            op::slice | op::hslice | op::lslice | op::sort => {
+                let mut items = Vec::new();
+                self.evl(n, f, &mut items, depth)?;
+                Ok(last(&items))
+            }
+            op::map | op::grep => {
+                let mut items = Vec::new();
+                self.evl(n, f, &mut items, depth)?;
+                Ok(V::size(items.len()))
+            }
+            op::lastindex => {
+                let a = self.array(self.s.operand(n, 0), f, depth)?;
+                Ok(V::Int(length(self.s.list(a).len()).wrapping_sub(1)))
+            }
+            op::refof => self.reference(self.s.operand(n, 0), f, depth),
+            op::anonarr => {
+                let mut items = Vec::new();
+                self.evl(self.s.operand(n, 0), f, &mut items, depth)?;
+                Ok(self.s.arr(items))
+            }
+            op::anonhash => {
+                let mut items = Vec::new();
+                self.evl(self.s.operand(n, 0), f, &mut items, depth)?;
+                Ok(self.pairs(&items, 0))
+            }
+            op::anonsub => Ok(self.closure(n, f)),
+            op::assign => {
+                let (from, to) = (self.s.operand(n, 0), self.s.operand(n, 1));
+                if n.x == 1 {
+                    let mut items = Vec::new();
+                    self.evl(from, f, &mut items, depth)?;
+                    let mut next = 0;
+                    self.assign_list(to, f, &items, &mut next, depth)?;
+                    return Ok(V::size(items.len()));
+                }
+                let v = self.ev(from, f, depth)?;
+                self.store(to, f, v, depth)?;
+                Ok(v)
+            }
+            op::opassign => {
+                let target = self.s.operand(n, 0);
+                let old = self.ev(target, f, depth)?;
+                let by = self.ev(self.s.operand(n, 1), f, depth)?;
+                let v = self.binary((n.x & 255) as u8, old, by)?;
+                self.store(target, f, v, depth)?;
+                Ok(v)
+            }
+            op::and => {
+                let a = self.ev(self.s.operand(n, 0), f, depth)?;
+                if self.s.truthy(a) { self.ev(self.s.operand(n, 1), f, depth) } else { Ok(a) }
+            }
+            op::or => {
+                let a = self.ev(self.s.operand(n, 0), f, depth)?;
+                if self.s.truthy(a) { Ok(a) } else { self.ev(self.s.operand(n, 1), f, depth) }
+            }
+            op::dor => {
+                let a = self.ev(self.s.operand(n, 0), f, depth)?;
+                if a.is_def() { Ok(a) } else { self.ev(self.s.operand(n, 1), f, depth) }
+            }
+            op::not => {
+                let a = self.ev(self.s.operand(n, 0), f, depth)?;
+                Ok(V::bool(!self.s.truthy(a)))
+            }
+            op::cond => {
+                let c = self.ev(self.s.operand(n, 0), f, depth)?;
+                let which = if self.s.truthy(c) { 1 } else { 2 };
+                self.ev(self.s.operand(n, which), f, depth)
+            }
+            op::neg => {
+                let a = self.ev(self.s.operand(n, 0), f, depth)?;
+                if let V::Str(t) = a {
+                    if let Some(new) = negated_text(self.s.bytes(t)) {
+                        return Ok(self.s.text(&new));
+                    }
+                    self.as_number(a, b"negation (-)");
+                }
+                Ok(match self.s.number(a) {
+                    Number::Int(n) => V::Int(n.wrapping_neg()),
+                    Number::Float(n) => V::Num(-n),
+                })
+            }
+            op::bitnot => {
+                let a = self.ev(self.s.operand(n, 0), f, depth)?;
+                Ok(V::unsigned(!self.s.int(a).cast_unsigned()))
+            }
+            op::inc => {
+                let target = self.s.operand(n, 0);
+                let old = self.ev(target, f, depth)?;
+                let by = if n.x & 1 == 1 { 1 } else { -1 };
+                let new = match self.s.number(old) {
+                    Number::Int(n) => V::Int(n.wrapping_add(by)),
+                    Number::Float(n) => V::Num(n + whole(by)),
+                };
+                self.store(target, f, new, depth)?;
+                if n.x & 2 == 0 {
+                    return Ok(new);
+                }
+                Ok(old.or(V::Int(0)))
+            }
+            op::match_ => self.matches(n, f, None, depth),
+            op::qr => {
+                let p = self.ev(self.s.operand(n, 0), f, depth)?;
+                let p = self.s.text_of(p);
+                let i: &[u8] = if n.x & regex::ICASE != 0 { b"i" } else { b"" };
+                let s: &[u8] = if n.x & regex::DOTALL != 0 { b"s" } else { b"" };
+                Ok(self.s.text(&cat(&[b"(?", i, s, b":", &p, b")"])))
+            }
+            op::subst => self.substitute(n, f, depth),
+            op::trans => self.transliterate(n, f, depth),
+            op::call | op::callref | op::native => {
+                let mut out = Vec::new();
+                self.invoke(n, f, false, &mut out, depth)?;
+                Ok(last(&out))
+            }
+            op::builtin => self.builtin(n, f, depth),
+            op::block | op::if_ | op::while_ | op::foreach | op::bare => {
+                let mut out = Vec::new();
+                self.body(n, f, false, &mut out, depth)?;
+                Ok(last(&out))
+            }
+            op::do_ => {
+                let mut out = Vec::new();
+                self.body(self.s.operand(n, 0), f, false, &mut out, depth)?;
+                Ok(last(&out))
+            }
+            op::return_ => {
+                let mut out = Vec::new();
+                let what = self.s.operand(n, 0);
+                if what.op != op::undef {
+                    self.value(what, f, f.list, &mut out, depth)?;
+                } else if !f.list {
+                    out.push(V::Undef);
+                }
+                self.returned = out;
+                Err(Flow::Return)
+            }
+            op::next => Err(Flow::Next(n.x)),
+            op::last => Err(Flow::Last(n.x)),
+            op::die => {
+                let v = self.ev(self.s.operand(n, 0), f, depth)?;
+                self.death = v;
+                die(b"")
+            }
+            op::local => Ok(V::Undef),
+            op::eval => {
+                let mut out = Vec::new();
+                match self.body(self.s.operand(n, 0), f, false, &mut out, depth) {
+                    Ok(()) => {
+                        self.error = V::Str(store::EMPTY);
+                        Ok(last(&out))
+                    }
+                    Err(Flow::Die(e)) => {
+                        self.error = self.message(e);
+                        Ok(V::Undef)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            op::funcref => Ok(self.s.function(Function::Compiled(n.x))),
+            op::nativeref => Ok(self.s.function(Function::Native(n.x))),
+            op::range => die(b"range in scalar context"),
+            _ => {
+                let left = self.s.operand(n, 0);
+                if n.op == op::repeat && left.op == op::list && left.count > 1 {
+                    return die(b"list repeat in scalar context");
+                }
+                let a = self.ev(left, f, depth)?;
+                let right = self.s.operand(n, 1);
+                let c = self.ev(right, f, depth)?;
+                if !a.is_def() || !c.is_def() {
+                    self.undefined_side(n.op, (left, a), (right, c));
+                }
+                self.binary(n.op, a, c)
+            }
+        }
+    }
+    /// Fails as Perl does for a value that should refer to something else.
+    fn no_reference<T>(&mut self, v: V, kind: &[u8]) -> Result<T, Flow> {
+        let t = if v.is_ref() {
+            cat(&[b"Not ", kind, b" reference"])
+        } else if !v.is_def() {
+            cat(&[b"Can't use an undefined value as ", kind, b" reference"])
+        } else {
+            let t = self.s.text_of(v);
+            let rest: &[u8] = if t.len() > 32 { b"\"..." } else { b"\"" };
+            cat(&[b"Can't use string (\"", base::bytes::part(&t, 0, 32), rest, b") as ", kind, b" ref while \"strict refs\" in use"])
+        };
+        self.death = self.s.text(&t);
+        die(b"")
+    }
+    /// The text of an error. One from code itself was left in `death`.
+    pub(crate) fn message(&mut self, e: &[u8]) -> V {
+        if e.is_empty() {
+            let v = self.death;
+            return V::Str(self.s.str(v));
+        }
+        self.s.text(e)
+    }
+    pub(crate) fn captured(&self, i: usize) -> V {
+        match self.captures.get(i) {
+            Some(&Some(t)) => V::Str(t),
+            _ => V::Undef,
+        }
+    }
+    /// A function in code, with the variables that it takes from around it.
+    pub(crate) fn closure(&mut self, n: Node, f: Frame) -> V {
+        let first = self.s.captured.len();
+        let mut count = 0;
+        for i in 1..n.count {
+            let one = self.s.operand(n, i);
+            let outer = one.x as usize;
+            if !self.raw_slot(f, outer).is_def() {
+                self.slot_cell(f, outer);
+            }
+            let v = self.raw_slot(f, outer);
+            self.s.captured.push((one.first, v));
+            count = i;
+        }
+        let first = if first < 0xffff_ffff { first as u32 } else { 0xffff_ffff };
+        self.s.function(Function::Local { slots: n.x, body: n.first, first, count })
+    }
+    /// `\` before an expression.
+    pub(crate) fn reference(&mut self, n: Node, f: Frame, depth: usize) -> Result<V, Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        match n.op {
+            op::lexa | op::mya | op::globa | op::derefa => {
+                let a = self.array(n, f, depth)?;
+                Ok(V::Arr(a))
+            }
+            op::lexh | op::myh | op::globh | op::derefh => self.hash(n, f, depth),
+            op::index => {
+                let a = self.array(self.s.operand(n, 0), f, depth)?;
+                let i = self.ev(self.s.operand(n, 1), f, depth)?;
+                let i = self.s.count(i);
+                let v = self.s.item(a, i);
+                let cell = self.s.cell(v);
+                if let V::Ref(c) = cell {
+                    self.loans.push((a, i, c));
+                }
+                Ok(cell)
+            }
+            _ => match self.cell(n, f, depth)? {
+                Some(c) => Ok(V::Ref(c)),
+                None => {
+                    let v = self.ev(n, f, depth)?;
+                    match v {
+                        V::Code(_) => Ok(v),
+                        _ => Ok(self.s.cell(v)),
+                    }
+                }
+            },
+        }
+    }
+
+    pub(crate) fn evl(&mut self, n: Node, f: Frame, out: &mut Vec<V>, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        match n.op {
+            op::list => {
+                for i in 0..n.count {
+                    self.evl(self.s.operand(n, i), f, out, depth)?;
+                }
+                Ok(())
+            }
+            op::lexa | op::mya | op::globa | op::derefa => {
+                let a = self.array(n, f, depth)?;
+                out.extend_from_slice(self.s.list(a));
+                Ok(())
+            }
+            op::lexh | op::myh | op::globh | op::derefh => {
+                if let V::Hash(h) = self.hash(n, f, depth)? {
+                    for &(k, v) in self.s.members(h) {
+                        out.push(V::Str(k));
+                        out.push(v);
+                    }
+                }
+                Ok(())
+            }
+            op::slice | op::lslice => {
+                let a = if n.op == op::slice {
+                    self.array(self.s.operand(n, 0), f, depth)?
+                } else {
+                    let mut items = Vec::new();
+                    self.evl(self.s.operand(n, 0), f, &mut items, depth)?;
+                    self.s.add_list(items)
+                };
+                let mut keys = Vec::new();
+                self.evl(self.s.operand(n, 1), f, &mut keys, depth)?;
+                let len = self.s.list(a).len();
+                if n.op == op::lslice && len == 0 {
+                    return Ok(());
+                }
+                'places: for &k in &keys {
+                    out.push(match position(len, self.s.int(k)) {
+                        Some(i) => self.s.item(a, i),
+                        None => V::Undef,
+                    });
+                }
+                Ok(())
+            }
+            op::hslice => {
+                let h = self.hash(self.s.operand(n, 0), f, depth)?;
+                let mut keys = Vec::new();
+                self.evl(self.s.operand(n, 1), f, &mut keys, depth)?;
+                'keys: for &k in &keys {
+                    let k = self.s.str(k);
+                    out.push(self.hash_get(h, k));
+                }
+                Ok(())
+            }
+            op::range => {
+                let a = self.ev(self.s.operand(n, 0), f, depth)?;
+                let z = self.ev(self.s.operand(n, 1), f, depth)?;
+                self.as_number(z, b"range (or flop)");
+                self.as_number(a, b"range (or flop)");
+                let (a, z) = (self.s.int(a), self.s.int(z));
+                let count = z.saturating_sub(a).saturating_add(1);
+                if count > 1_000_000 {
+                    return die(b"Out of memory");
+                }
+                let mut v = a;
+                'numbers: for _j in 0..size(count) {
+                    out.push(V::Int(v));
+                    v = v.wrapping_add(1);
+                }
+                Ok(())
+            }
+            op::repeat => {
+                let what = self.s.operand(n, 0);
+                if what.op != op::list {
+                    let v = self.ev(n, f, depth)?;
+                    out.push(v);
+                    return Ok(());
+                }
+                let mut items = Vec::new();
+                self.evl(what, f, &mut items, depth)?;
+                let times = self.ev(self.s.operand(n, 1), f, depth)?;
+                let times = self.s.count(times);
+                if times.saturating_mul(items.len()) > 100_000 {
+                    return die(b"Out of memory");
+                }
+                'times: for _j in 0..times {
+                    out.extend_from_slice(&items);
+                }
+                Ok(())
+            }
+            op::cond => {
+                let c = self.ev(self.s.operand(n, 0), f, depth)?;
+                let which = if self.s.truthy(c) { 1 } else { 2 };
+                self.evl(self.s.operand(n, which), f, out, depth)
+            }
+            op::and | op::or => {
+                let a = self.ev(self.s.operand(n, 0), f, depth)?;
+                if self.s.truthy(a) == (n.op == op::and) {
+                    return self.evl(self.s.operand(n, 1), f, out, depth);
+                }
+                out.push(a);
+                Ok(())
+            }
+            op::assign => {
+                let v = self.ev(n, f, depth)?;
+                if n.x != 1 {
+                    out.push(v);
+                    return Ok(());
+                }
+                // What an assignment returns in a list, unless reading it would declare it anew.
+                let target = self.s.operand(n, 1);
+                if self.declares(target, 4) {
+                    return Ok(());
+                }
+                self.evl(target, f, out, depth)
+            }
+            op::match_ => {
+                let mut groups = Vec::new();
+                let v = self.matches(n, f, Some(&mut groups), depth)?;
+                if self.s.truthy(v) {
+                    out.extend_from_slice(&groups);
+                }
+                Ok(())
+            }
+            op::call | op::callref | op::native => self.invoke(n, f, true, out, depth),
+            op::builtin => self.builtin_list(n, f, out, depth),
+            op::sort => {
+                let mut items = Vec::new();
+                self.evl(self.s.operand(n, 1), f, &mut items, depth)?;
+                self.sort(self.s.operand(n, 0), n.first, f, &items, out, depth)
+            }
+            op::map | op::grep => {
+                let mut items = Vec::new();
+                self.evl(self.s.operand(n, 1), f, &mut items, depth)?;
+                let turn = self.s.operand(n, 0);
+                let saved = self.topic;
+                'mapped: for &item in &items {
+                    self.topic = item;
+                    let mut r = Vec::new();
+                    self.body(turn, f, n.op == op::map, &mut r, depth)?;
+                    if n.op == op::map {
+                        out.extend_from_slice(&r);
+                    } else if self.s.truthy(last(&r)) {
+                        out.push(item);
+                    }
+                }
+                self.topic = saved;
+                Ok(())
+            }
+            op::do_ | op::eval => self.body(self.s.operand(n, 0), f, true, out, depth),
+            op::block | op::if_ | op::while_ | op::foreach | op::bare => self.body(n, f, true, out, depth),
+            op::undef => {
+                out.push(V::Undef);
+                Ok(())
+            }
+            _ => {
+                let v = self.ev(n, f, depth)?;
+                out.push(v);
+                Ok(())
+            }
+        }
+    }
+    /// Whether an assignment's target has a `my`.
+    pub(crate) fn declares(&self, n: Node, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        if n.op == op::mys || n.op == op::mya || n.op == op::myh {
+            return true;
+        }
+        if n.op == op::list {
+            for i in 0..n.count {
+                if self.declares(self.s.operand(n, i), depth - 1) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    /// Sorts by a piece of code, or by text without one. Items that are equal keep their order.
+    pub(crate) fn sort(&mut self, by: Node, body: u32, f: Frame, items: &[V], out: &mut Vec<V>, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let saved = self.sort;
+        let mut sorted: Vec<V> = Vec::new();
+        for &item in items {
+            let mut low = 0;
+            let mut high = sorted.len();
+            // inv: .high ≤ length .sorted
+            // size: .high - .low
+            'halves: while low < high {
+                let middle = low + (high - low) / 2;
+                let after = if by.op == op::undef {
+                    let (a, z) = (self.s.str(sorted[middle]), self.s.str(item));
+                    match order(self.s.bytes(a), self.s.bytes(z)) {
+                        Ordering::Greater => false,
+                        _ => true,
+                    }
+                } else {
+                    self.sort = (sorted[middle], item);
+                    let mut r = Vec::new();
+                    // The code may `return`, which ends only the comparison.
+                    if let Err(e) = self.finish(body, f, false, &mut r, depth) {
+                        self.sort = saved;
+                        return Err(e);
+                    }
+                    self.s.num(last(&r)) <= 0.0
+                };
+                if after { low = middle + 1 } else { high = middle }
+            }
+            if low <= sorted.len() {
+                sorted.insert(low, item);
+            }
+        }
+        self.sort = saved;
+        out.extend_from_slice(&sorted);
+        Ok(())
+    }
+
+    pub(crate) fn compare(&self, a: V, c: V) -> Option<Ordering> {
+        match (self.s.number(a), self.s.number(c)) {
+            (Number::Int(x), Number::Int(y)) => Some(if x < y {
+                Ordering::Less
+            } else if x > y {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
+            }),
+            (x, y) => {
+                let (x, y) = (x.float(), y.float());
+                if x < y {
+                    Some(Ordering::Less)
+                } else if x > y {
+                    Some(Ordering::Greater)
+                } else if x == y {
+                    Some(Ordering::Equal)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+    pub(crate) fn text_order(&mut self, a: V, c: V) -> Ordering {
+        let (a, c) = (self.s.str(a), self.s.str(c));
+        order(self.s.bytes(a), self.s.bytes(c))
+    }
+    pub(crate) fn same(&self, a: V, c: V) -> bool {
+        match (a, c) {
+            (V::Ref(x), V::Ref(y)) => x == y,
+            (V::Arr(x), V::Arr(y)) => x == y,
+            (V::Hash(x), V::Hash(y)) => x == y,
+            _ => match self.compare(a, c) {
+                Some(Ordering::Equal) => true,
+                _ => false,
+            },
+        }
+    }
+    /// `eq`. The text of a reference has its address, so two are only equal if they refer to the same thing.
+    fn same_text(&mut self, a: V, c: V) -> bool {
+        match (a, c) {
+            (V::Ref(_), V::Ref(_)) | (V::Arr(_), V::Arr(_)) | (V::Hash(_), V::Hash(_)) => self.same(a, c),
+            _ => sign(self.text_order(a, c)) == 0,
+        }
+    }
+    pub(crate) fn binary(&mut self, o: u8, a: V, c: V) -> Result<V, Flow> {
+        let on_text = match (o, a, c) {
+            (op::band | op::bor | op::bxor, V::Str(_), V::Str(_)) => true,
+            _ => false,
+        };
+        if !on_text {
+            self.as_numbers(o, a, c);
+        }
+        match o {
+            op::add | op::sub | op::mul => {
+                let (x, y) = (self.s.number(a), self.s.number(c));
+                if let (Number::Int(p), Number::Int(q)) = (as_int(x), as_int(y)) {
+                    let r = if o == op::add {
+                        p.checked_add(q)
+                    } else if o == op::sub {
+                        p.checked_sub(q)
+                    } else {
+                        p.checked_mul(q)
+                    };
+                    if let Some(r) = r {
+                        return Ok(V::Int(r));
+                    }
+                }
+                let (p, q) = (x.float(), y.float());
+                Ok(V::Num(if o == op::add { p + q } else if o == op::sub { p - q } else { p * q }))
+            }
+            op::div => {
+                let d = self.s.num(c);
+                if d == 0.0 {
+                    return die(b"Illegal division by zero");
+                }
+                Ok(V::Num(self.s.num(a) / d))
+            }
+            op::mod_ => {
+                let (p, q) = (self.s.int(a), self.s.int(c));
+                if q == 0 {
+                    return die(b"Illegal modulus zero");
+                }
+                if q == -1 {
+                    return Ok(V::Int(0));
+                }
+                let r = p % q;
+                Ok(V::Int(if r != 0 && (r < 0) != (q < 0) { r.wrapping_add(q) } else { r }))
+            }
+            op::pow => {
+                let (x, y) = (self.s.number(a), self.s.number(c));
+                if let (Number::Int(p), Number::Int(q)) = (x, y) {
+                    if let Some(r) = whole_power(p, q) {
+                        // Beyond this Perl keeps a float.
+                        return Ok(if r.saturating_abs() < 0x20_0000_0000_0000 { V::Int(r) } else { V::Num(whole(r)) });
+                    }
+                }
+                Ok(V::Num(base::floats::power(x.float(), y.float())))
+            }
+            op::cat => {
+                let (x, y) = (self.s.str(a), self.s.str(c));
+                Ok(V::Str(self.s.join(x, y)))
+            }
+            op::repeat => {
+                let t = self.s.text_of(a);
+                self.as_number(c, b"repeat (x)");
+                if self.s.int(c) < 0 {
+                    self.doubt(b"Negative repeat count does nothing");
+                }
+                let times = self.s.count(c);
+                if times.saturating_mul(t.len()) > 10_000_000 {
+                    return die(b"Out of memory");
+                }
+                let mut out = Vec::new();
+                for _i in 0..times {
+                    out.extend_from_slice(&t);
+                }
+                Ok(self.s.text(&out))
+            }
+            op::lt => Ok(V::bool(is_order(self.compare(a, c), true, false, false))),
+            op::gt => Ok(V::bool(is_order(self.compare(a, c), false, false, true))),
+            op::le => Ok(V::bool(is_order(self.compare(a, c), true, true, false))),
+            op::ge => Ok(V::bool(is_order(self.compare(a, c), false, true, true))),
+            op::eq => Ok(V::bool(self.same(a, c))),
+            op::ne => Ok(V::bool(!self.same(a, c))),
+            op::cmp => Ok(match self.compare(a, c) {
+                Some(x) => V::Int(sign(x)),
+                None => V::Undef,
+            }),
+            op::slt => Ok(V::bool(sign(self.text_order(a, c)) < 0)),
+            op::sgt => Ok(V::bool(sign(self.text_order(a, c)) > 0)),
+            op::sle => Ok(V::bool(sign(self.text_order(a, c)) <= 0)),
+            op::sge => Ok(V::bool(sign(self.text_order(a, c)) >= 0)),
+            op::seq => Ok(V::bool(self.same_text(a, c))),
+            op::sne => Ok(V::bool(!self.same_text(a, c))),
+            op::scmp => Ok(V::Int(sign(self.text_order(a, c)))),
+            op::band | op::bor | op::bxor => {
+                if let (V::Str(p), V::Str(q)) = (a, c) {
+                    // Perl works on the characters when both sides are texts.
+                    let (p, q) = (self.s.bytes(p), self.s.bytes(q));
+                    if !base::numbers::is_int(p) || !base::numbers::is_int(q) {
+                        let out = combine(o, p, q);
+                        return Ok(self.s.text(&out));
+                    }
+                }
+                let (p, q) = (self.s.int(a).cast_unsigned(), self.s.int(c).cast_unsigned());
+                Ok(V::unsigned(if o == op::band { p & q } else if o == op::bor { p | q } else { p ^ q }))
+            }
+            op::shl => Ok(V::unsigned(shifted(self.s.int(a).cast_unsigned(), self.s.int(c), true))),
+            op::shr => Ok(V::unsigned(shifted(self.s.int(a).cast_unsigned(), self.s.int(c), false))),
+            op::xor => Ok(V::bool(self.s.truthy(a) != self.s.truthy(c))),
+            _ => die(b"unknown operator"),
+        }
+    }
+
+    // ---- Matching
+
+    /// The number of a pattern, which is compiled when it is first used.
+    pub(crate) fn regex(&mut self, pattern: &[u8], flags: u32) -> usize {
+        let flags = flags & (regex::ICASE | regex::MULTI | regex::DOTALL | regex::EXTENDED);
+        let mut key: u32 = flags;
+        for &x in pattern {
+            key = (key ^ x as u32).wrapping_mul(0x0100_0193);
+        }
+        let mut i = 0;
+        for known in &self.patterns {
+            if known.key == key && known.flags == flags && known.text.as_slice() == pattern {
+                return i;
+            }
+            i = i.saturating_add(1);
+        }
+        let i = self.patterns.len();
+        self.patterns.push(crate::Pattern { key, flags, text: base::bytes::copy(pattern), regex: Regex::new(pattern, flags) });
+        i
+    }
+    /// Finds a match, and leaves its groups in `found`.
+    pub(crate) fn find(&mut self, regex: usize, t: Text, from: usize) -> bool {
+        match self.patterns.get(regex) {
+            Some(p) => p.regex.find(self.s.bytes(t), from, &mut self.matched),
+            None => false,
+        }
+    }
+    pub(crate) fn capture(&mut self, t: Text) {
+        self.captures.clear();
+        for i in 0..self.matched.groups() {
+            let group = match self.matched.group(i) {
+                Some((a, z)) => Some(self.s.slice(t, a, z.saturating_sub(a))),
+                None => None,
+            };
+            self.captures.push(group);
+        }
+    }
+    pub(crate) fn position_of(&self, place: u64) -> Option<usize> {
+        for &(c, at) in &self.positions {
+            if c == place {
+                return Some(at);
+            }
+        }
+        None
+    }
+    pub(crate) fn set_pos(&mut self, place: u64, at: Option<usize>) {
+        let mut kept = Vec::new();
+        for &(c, was) in &self.positions {
+            if c != place {
+                kept.push((c, was));
+            }
+        }
+        if let Some(at) = at {
+            kept.push((place, at));
+        }
+        self.positions = kept;
+    }
+    /// The groups of the last match as values, or 1 if the pattern has none.
+    pub(crate) fn push_groups(&self, out: &mut Vec<V>) {
+        for i in 1..self.captures.len() {
+            out.push(self.captured(i));
+        }
+    }
+    pub(crate) fn matches(&mut self, n: Node, f: Frame, groups: Option<&mut Vec<V>>, depth: usize) -> Result<V, Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let target = self.s.operand(n, 0);
+        let global = n.x & regex::GLOBAL != 0;
+        // Matching against `($x = $y)` assigns first.
+        let place = if global { self.matched_in(target, f, depth)? } else { None };
+        let t = self.ev(target, f, depth)?;
+        if !t.is_def() {
+            self.undefined(target, true, b"pattern match (m//)");
+        }
+        let t = self.s.str(t);
+        let p = self.ev(self.s.operand(n, 1), f, depth)?;
+        let p = self.s.text_of(p);
+        let re = self.regex(&p, n.x);
+        if !global {
+            if !self.find(re, t, 0) {
+                return Ok(V::bool(false));
+            }
+            self.capture(t);
+            if let Some(out) = groups {
+                if self.captures.len() == 1 {
+                    out.push(V::Int(1));
+                } else {
+                    self.push_groups(out);
+                }
+            }
+            return Ok(V::bool(true));
+        }
+        let mut at = match place {
+            Some(c) => self.position_of(c).unwrap_or(0),
+            None => 0,
+        };
+        let len = text_length(t);
+        if let Some(out) = groups {
+            let mut any = false;
+            // size: (.len + 1) - .at
+            'all: while at <= len {
+                if !self.find(re, t, at) {
+                    break;
+                }
+                let Some((a, z)) = self.matched.group(0) else { break };
+                any = true;
+                self.capture(t);
+                if self.captures.len() == 1 {
+                    out.push(self.captured(0));
+                } else {
+                    self.push_groups(out);
+                }
+                let next = if z == a { z.saturating_add(1) } else { z };
+                at = if next > at { next } else { at.saturating_add(1) };
+            }
+            if let Some(c) = place {
+                self.set_pos(c, None);
+            }
+            return Ok(V::bool(any));
+        }
+        let ok = at <= len && self.find(re, t, at);
+        let end = if ok { self.matched.group(0) } else { None };
+        if let Some(c) = place {
+            self.set_pos(c, match end {
+                Some((_, z)) => Some(z),
+                None => None,
+            });
+        }
+        if ok {
+            self.capture(t);
+        }
+        Ok(V::bool(ok))
+    }
+}
+
+/// What a loop does after a turn: whether it ends, or an error that isn't about this loop.
+fn leaves(r: Result<(), Flow>, label: u32) -> Result<bool, Flow> {
+    match r {
+        Ok(()) => Ok(false),
+        Err(Flow::Next(l)) => if l == 0 || l == label { Ok(false) } else { Err(Flow::Next(l)) },
+        Err(Flow::Last(l)) => if l == 0 || l == label { Ok(true) } else { Err(Flow::Last(l)) },
+        Err(e) => Err(e),
+    }
+}
+pub(crate) fn last(items: &[V]) -> V {
+    match items {
+        [.., v] => *v,
+        [] => V::Undef,
+    }
+}
+fn take_next(items: &[V], next: &mut usize) -> V {
+    let v = match items.get(*next) {
+        Some(&v) => v,
+        None => V::Undef,
+    };
+    *next = next.saturating_add(1);
+    v
+}
+pub(crate) fn length(n: usize) -> i64
+    ensures low { pos 0 ≤ℤ result }
+    ensures high { result ≤ℤ pos 2147483647 }
+{
+    if n < 0x7fff_ffff { n as i64 } else { 0x7fff_ffff }
+}
+/// Where an index points. Negative ones count from the end.
+pub(crate) fn position(len: usize, i: i64) -> Option<usize> {
+    if i >= 0 {
+        return Some(place(i));
+    }
+    let i = length(len).saturating_add(i);
+    if i >= 0 { Some(place(i)) } else { None }
+}
+/// The length of a text. None is longer than the heap has room for.
+pub(crate) fn text_length(t: Text) -> usize
+    ensures { result ≤ 2147483647 }
+{
+    if t.len < 0x7fff_ffff { t.len as usize } else { 0x7fff_ffff }
+}
+fn is_order(o: Option<Ordering>, less: bool, equal: bool, greater: bool) -> bool {
+    match o {
+        Some(Ordering::Less) => less,
+        Some(Ordering::Equal) => equal,
+        Some(Ordering::Greater) => greater,
+        None => false,
+    }
+}
+fn sign(o: Ordering) -> i64 {
+    match o {
+        Ordering::Less => -1,
+        Ordering::Equal => 0,
+        Ordering::Greater => 1,
+    }
+}
+/// A power, if it is a whole number that fits.
+fn whole_power(p: i64, q: i64) -> Option<i64> {
+    if q < 0 || q > 0xffff_ffff {
+        return None;
+    }
+    if p == 0 || p == 1 {
+        return Some(if q == 0 { 1 } else { p });
+    }
+    if p == -1 {
+        return Some(if q % 2 == 0 { 1 } else { -1 });
+    }
+    if q > 63 {
+        return None;
+    }
+    let mut r: i64 = 1;
+    for _i in 0..size(q) {
+        r = r.checked_mul(p)?;
+    }
+    Some(r)
+}
+fn shifted(v: u64, by: i64, left: bool) -> u64 {
+    if by < 0 || by > 63 {
+        return 0;
+    }
+    if left { v.wrapping_shl(by as u32) } else { v.wrapping_shr(by as u32) }
+}
+fn combine(o: u8, p: &[u8], q: &[u8]) -> Vec<u8> {
+    let (short, long) = if p.len() < q.len() { (p.len(), q.len()) } else { (q.len(), p.len()) };
+    let mut out = Vec::new();
+    for i in 0..if o == op::band { short } else { long } {
+        let (x, y) = (base::bytes::at(p, i), base::bytes::at(q, i));
+        out.push(if o == op::band { x & y } else if o == op::bor { x | y } else { x ^ y });
+    }
+    out
+}
+/// Perl puts a sign before a text that starts with a letter, and turns the sign of others around. None for a number.
+fn negated_text(t: &[u8]) -> Option<Vec<u8>> {
+    let first = base::bytes::at(t, 0);
+    if base::bytes::is_letter(first) || first == b'_' {
+        return Some(cat(&[b"-", t]));
+    }
+    if first == b'+' || (first == b'-' && !crate::doubts::is_numeric(t)) {
+        return Some(cat(&[if first == b'-' { b"+" } else { b"-" }, base::bytes::tail(t, 1)]));
+    }
+    None
+}
+/// Perl calculates with floats that are whole numbers as with whole numbers, up to 2^53. That matters for the sign of zero.
+fn as_int(n: Number) -> Number {
+    match n {
+        Number::Int(_) => n,
+        Number::Float(x) => if x.trunc() == x && x.abs() < 9_007_199_254_740_992.0 { Number::Int(base::floats::to_int(x)) } else { n },
+    }
+}

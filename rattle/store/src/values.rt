@@ -1,0 +1,210 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! What can be asked of a value without the store, and values that the tables hold.
+
+use crate::packed::{byte, number, signed, small};
+use crate::{Function, Store, V};
+
+impl V {
+    pub fn is_def(self) -> bool {
+        match self {
+            V::Undef => false,
+            _ => true,
+        }
+    }
+    pub fn is_ref(self) -> bool {
+        match self {
+            V::Undef => false,
+            V::Int(_) => false,
+            V::Num(_) => false,
+            V::Str(_) => false,
+            _ => true,
+        }
+    }
+    pub fn bool(b: bool) -> V {
+        if b { V::Int(1) } else { V::Str(crate::EMPTY) }
+    }
+    pub fn size(n: usize) -> V {
+        V::Int((n as u64 & 0x7fff_ffff_ffff_ffff) as i64)
+    }
+    /// An unsigned number. Perl makes it a float if it doesn't fit.
+    pub fn unsigned(n: u64) -> V {
+        if n < 0x8000_0000_0000_0000 { V::Int(n as i64) } else { V::Num(base::floats::unsigned(n)) }
+    }
+    pub fn or(self, other: V) -> V {
+        if self.is_def() { self } else { other }
+    }
+}
+
+/// How deeply the tables nest values.
+const DEPTH: usize = 12;
+
+impl Store {
+    // depth: depth
+    pub(crate) fn read_value(&mut self, from: &mut usize, depth: usize) -> V {
+        let blob = self.blob();
+        match byte(blob, from) {
+            1 => V::Int(signed(blob, from)),
+            2 => V::Str(self.string(small(blob, from))),
+            3 => {
+                let n = base::bytes::u64_at(blob, *from, false).unwrap_or(0);
+                *from = from.saturating_add(8);
+                V::Num(base::floats::from_bits(n))
+            }
+            4 => {
+                let i = small(blob, from);
+                if depth > 0 { self.shared_in(i, depth - 1) } else { V::Undef }
+            }
+            5 => {
+                let i = small(blob, from);
+                self.function(Function::Compiled(i))
+            }
+            6 => {
+                let v = if depth > 0 { self.read_value(from, depth - 1) } else { V::Undef };
+                self.cell(v)
+            }
+            7 => {
+                let i = small(blob, from);
+                self.function(Function::Native(i))
+            }
+            _ => V::Undef,
+        }
+    }
+    /// A list or a hash of the tables. The same one each time, since code may change it.
+    pub fn shared(&mut self, i: u32) -> V {
+        self.shared_in(i, DEPTH)
+    }
+    // depth: depth
+    fn shared_in(&mut self, i: u32, depth: usize) -> V {
+        if let Some(&v) = self.shared.get(i as usize) {
+            if v.is_def() {
+                return v;
+            }
+        }
+        if depth == 0 {
+            return V::Undef;
+        }
+        let blob = self.blob();
+        let mut from = self.value_start(i);
+        let kind = byte(blob, &mut from);
+        let count = small(blob, &mut from);
+        let mut keys = Vec::new();
+        if kind != 0 {
+            let mut key: u32 = 0;
+            // A key takes a byte at least, so there can't be more than the tables have bytes.
+            'keys: for _i in 0..count {
+                if from >= blob.len() {
+                    break;
+                }
+                key = key.saturating_add(small(blob, &mut from));
+                keys.push(self.string(key));
+            }
+        }
+        let mut items = Vec::new();
+        'items: for _j in 0..count {
+            if from >= blob.len() {
+                break;
+            }
+            items.push(self.read_value(&mut from, depth - 1));
+        }
+        let v = if kind == 0 {
+            self.arr(items)
+        } else {
+            let h = self.hash();
+            if let V::Hash(h) = h {
+                let mut members = Vec::new();
+                let mut k = 0;
+                // size: length .items - .k
+                'pairs: while k < items.len() && k < keys.len() {
+                    members.push((keys[k], items[k]));
+                    k += 1;
+                }
+                if let Some(x) = self.hashes.get_mut(h as usize) {
+                    *x = members;
+                }
+            }
+            h
+        };
+        if let Some(x) = self.shared.get_mut(i as usize) {
+            *x = v;
+        }
+        v
+    }
+    /// Adds a list or a hash to those of the tables, for a definition that is made while reading.
+    pub fn share(&mut self, v: V) -> u32 {
+        let i = self.shared.len();
+        if i >= 0xffff_ffff {
+            return 0xffff_ffff;
+        }
+        self.shared.push(v);
+        i as u32
+    }
+    /// A member of a hash of the tables. Finds it where it is packed, unless code has asked for the whole hash.
+    pub fn shared_member(&mut self, i: u32, key: &[u8]) -> V {
+        if let Some(&v) = self.shared.get(i as usize) {
+            if v.is_def() {
+                return self.member(v, key);
+            }
+        }
+        let Some(wanted) = self.number_of(key) else { return V::Undef };
+        let blob = self.blob();
+        let mut from = self.value_start(i);
+        if byte(blob, &mut from) == 0 {
+            return V::Undef;
+        }
+        let count = small(blob, &mut from);
+        let mut key: u32 = 0;
+        let mut found = None;
+        'keys: for k in 0..count {
+            if from >= blob.len() {
+                return V::Undef;
+            }
+            key = key.saturating_add(small(blob, &mut from));
+            if key == wanted {
+                found = Some(k);
+            }
+        }
+        let Some(found) = found else { return V::Undef };
+        'others: for _k in 0..found {
+            skip(blob, &mut from);
+        }
+        self.read_value(&mut from, DEPTH)
+    }
+    /// A package variable. Arrays and hashes come as references, scalars as cells.
+    pub fn global(&mut self, i: u32, scalar: bool) -> V {
+        if let Some(&v) = self.globals.get(i as usize) {
+            if v.is_def() {
+                return v;
+            }
+        }
+        let mut from = self.global_start(i);
+        let mut v = self.read_value(&mut from, DEPTH);
+        if scalar {
+            v = self.cell(v);
+        }
+        if let Some(x) = self.globals.get_mut(i as usize) {
+            *x = v;
+        }
+        v
+    }
+}
+/// Passes over a value.
+fn skip(blob: &[u8], from: &mut usize) {
+    let mut turns: u32 = 20;
+    // size: .turns
+    'nested: while turns > 0 {
+        turns -= 1;
+        match byte(blob, from) {
+            0 => return,
+            3 => {
+                *from = from.saturating_add(8);
+                return;
+            }
+            6 => {} // a reference to the value that follows
+            _ => {
+                number(blob, from);
+                return;
+            }
+        }
+    }
+}

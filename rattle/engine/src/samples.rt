@@ -1,0 +1,359 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The samples of a track. CR3 files keep a large preview and the camera's log of the exposure in tracks, like a video.
+
+use crate::vm::length;
+use crate::{Dir, Et};
+use base::bytes::{cat, is_word, part, size};
+use base::floats::{F, whole};
+use base::numbers::int_text;
+use store::V;
+use store::names::table;
+
+/// How many rows a table can have. A preview or a log is one sample for each picture, so no camera comes near this.
+const MOST_ROWS: usize = 1 << 20;
+
+/// Where the samples of the current track are.
+#[derive(Drop)]
+pub(crate) struct Samples {
+    /// The size of every sample, and how many there are. 0 if each has its own.
+    same: u32,
+    count: usize,
+    sizes: Vec<u32>,
+    chunks: Vec<u64>,
+    /// The first chunk of a run, from 1, and how many samples each chunk in it has.
+    per_chunk: Vec<(u32, u32)>,
+    /// How many samples have the same duration, and that duration.
+    times: Vec<(u32, u32)>,
+    is_jpeg: bool,
+}
+impl Samples {
+    fn new() -> Samples {
+        Samples { same: 0, count: 0, sizes: Vec::new(), chunks: Vec::new(), per_chunk: Vec::new(), times: Vec::new(), is_jpeg: false }
+    }
+    fn size_of(&self, i: usize) -> Option<u32> {
+        if self.same != 0 {
+            return if i < self.count { Some(self.same) } else { None };
+        }
+        match self.sizes.get(i) {
+            Some(&n) => Some(n),
+            None => None,
+        }
+    }
+}
+/// The durations of samples, one after the other.
+#[derive(Drop)]
+struct Clock<'a> {
+    times: &'a [(u32, u32)],
+    row: usize,
+    used: u32,
+}
+impl<'a> Clock<'a> {
+    fn next(&mut self) -> Option<u32> {
+        let times = self.times;
+        // size: length .times - .self.row
+        'rows: while self.row < times.len() {
+            let (count, step) = times[self.row];
+            if self.used < count {
+                self.used += 1;
+                return Some(step);
+            }
+            self.row += 1;
+            self.used = 0;
+        }
+        None
+    }
+}
+/// A piece of the data of a track: where it is, and when it starts and how long it takes.
+#[derive(Clone, Copy)]
+struct Sample {
+    at: u64,
+    len: u32,
+    time: Option<(F, F)>,
+}
+/// The number at a position, or 0 past the end.
+fn n(d: &[u8], at: usize) -> u32 {
+    base::bytes::u32_at(d, at, true).unwrap_or(0)
+}
+/// Two numbers from each row of a table.
+fn pairs(d: &[u8], rows: usize, step: usize) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut at = 8;
+    'rows: for _i in 0..rows {
+        out.push((n(d, at), n(d, at.saturating_add(4))));
+        at = at.saturating_add(step);
+    }
+    out
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn note_samples(&mut self, id: &[u8], d: &[u8]) {
+        if !self.heif.timed || !(self.is(b"HandlerType", b"vide") || self.is(b"HandlerType", b"meta")) {
+            return;
+        }
+        let mut samples = match std::mem::replace(&mut self.heif.samples, None) {
+            Some(s) => s,
+            None => Samples::new(),
+        };
+        let most = if d.len() < MOST_ROWS { d.len() } else { MOST_ROWS };
+        let count = n(d, 4) as usize;
+        let rows = if count < most { count } else { most };
+        match id {
+            b"stsz" => if d.len() > 12 || count != 0 {
+                let all = n(d, 8) as usize;
+                samples.same = n(d, 4);
+                samples.count = if all < MOST_ROWS { all } else { MOST_ROWS };
+                samples.sizes.clear();
+                if samples.same == 0 {
+                    let mut at = 12;
+                    'sizes: for _i in 0..(if all < most { all } else { most }) {
+                        samples.sizes.push(n(d, at));
+                        at = at.saturating_add(4);
+                    }
+                }
+            },
+            b"stco" | b"co64" => {
+                samples.chunks.clear();
+                let is_wide = id == b"co64";
+                let mut at = 8;
+                'chunks: for _i in 0..rows {
+                    let mut from = n(d, at) as u64;
+                    at = at.saturating_add(4);
+                    if is_wide {
+                        from = from << 32 | n(d, at) as u64;
+                        at = at.saturating_add(4);
+                    }
+                    samples.chunks.push(from);
+                }
+            }
+            b"stsc" => samples.per_chunk = pairs(d, rows, 12),
+            b"stts" => samples.times = pairs(d, rows, 8),
+            b"JPEG" => samples.is_jpeg = true,
+            _ => {}
+        }
+        self.heif.samples = Some(samples);
+    }
+    pub(crate) fn process_samples(&mut self, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let Some(samples) = std::mem::replace(&mut self.heif.samples, None) else { return };
+        let kind = match self.text(b"HandlerType").as_slice() {
+            b"vide" if samples.is_jpeg => base::bytes::copy(b"JPEG"),
+            b"meta" => self.text(b"MetaFormat"),
+            _ => return,
+        };
+        self.read_samples(&samples, &kind, depth - 1);
+        self.doc_num = None;
+        self.set_text(b"HandlerType", b"");
+    }
+    fn read_samples(&mut self, samples: &Samples, kind: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let is_read = kind == b"JPEG" || kind == b"CTMD";
+        let mut scale = self.s.num(self.get(b"MediaTS"));
+        if scale == 0.0 {
+            scale = 1.0;
+        }
+        let mut clock = Clock { times: &samples.times, row: 0, used: 0 };
+        let mut now: F = 0.0;
+        let mut sample: usize = 0;
+        let mut all: Vec<Sample> = Vec::new();
+        let total = if samples.same != 0 { samples.count } else { samples.sizes.len() };
+        let mut row: usize = 0;
+        let mut number: u32 = 0;
+        'chunks: for &chunk in &samples.chunks {
+            number = number.saturating_add(1);
+            // size: length .samples.per_chunk - .row
+            'runs: while row < samples.per_chunk.len() {
+                match samples.per_chunk.get(row.saturating_add(1)) {
+                    Some(&(first, _)) if first <= number => row += 1,
+                    _ => break,
+                }
+            }
+            let count = match samples.per_chunk.get(row) {
+                Some(&(_, count)) => count,
+                None => 0,
+            };
+            if total < sample.saturating_add(count as usize) {
+                self.warn(b"Sample size error", depth);
+                break;
+            }
+            let mut at = chunk;
+            'samples: for _i in 0..count {
+                let Some(len) = samples.size_of(sample) else { break };
+                sample = sample.saturating_add(1);
+                let mut time = None;
+                if let Some(step) = clock.next() {
+                    time = Some((now / scale, whole(step as i64) / scale));
+                    now = now + whole(step as i64);
+                }
+                all.push(Sample { at, len, time });
+                at = at.saturating_add(len as u64);
+            }
+        }
+        if sample != total {
+            self.warn(b"Incorrect sample start/size count", depth);
+            return;
+        }
+        'found: for &s in &all {
+            let from = if s.at < 0x7fff_ffff { s.at as usize } else { 0x7fff_ffff };
+            let data = part(self.file, from, s.len as usize);
+            if data.len() < s.len as usize {
+                self.warn(if kind == b"JPEG" { b"Error reading JPEG data" } else { b"Error reading meta data" }, depth);
+            }
+            if !self.spend(data.len().saturating_add(1024), depth) {
+                return;
+            }
+            if is_read && !data.is_empty() {
+                let doc = self.next_document();
+                self.doc_num = Some(doc);
+                if let Some((time, step)) = s.time {
+                    self.handle(table::QuickTime_Stream, b"SampleTime", V::Num(time), depth);
+                    self.handle(table::QuickTime_Stream, b"SampleDuration", V::Num(step), depth);
+                }
+                let mut dir = Dir::new(data);
+                dir.base = length(from);
+                self.handle_data(table::QuickTime_Stream, kind, dir, depth);
+            }
+        }
+    }
+    /// The kinds of samples in a track.
+    pub(crate) fn process_sample_desc(&mut self, dir: &Dir<'_>, t: u32, depth: usize) -> bool {
+        let d = dir.data;
+        let start = size(dir.start);
+        let end = size(dir.size());
+        let end = if end < d.len() { end } else { d.len() };
+        if depth == 0 || end < 8 || start > end - 8 {
+            return false;
+        }
+        let depth = depth - 1;
+        let mut left = self.u32(d, 4).unwrap_or(0);
+        let mut at = start.saturating_add(8);
+        // size: .left
+        'kinds: while left > 0 {
+            left -= 1;
+            let len = self.u32(d, at).unwrap_or(0) as usize;
+            if len < 8 || at.saturating_add(len) > end {
+                let kind = self.text(b"HandlerType");
+                if !kind.is_empty() {
+                    let group: &[u8] = match self.set_group1 {
+                        Some(g) => self.s.bytes(g),
+                        None => b"unknown",
+                    };
+                    let t = cat(&[b"Truncated ", &kind, b" sample table for ", group]);
+                    self.warn(&t, depth);
+                }
+                break;
+            }
+            let mut one = *dir;
+            one.start = length(at);
+            one.len = Some(length(len));
+            self.process_hybrid(&one, t, depth);
+            at = at.saturating_add(len);
+        }
+        true
+    }
+    /// Values at fixed positions, followed by boxes.
+    pub(crate) fn process_hybrid(&mut self, dir: &Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let start = size(dir.start);
+        let end = size(dir.start.saturating_add(dir.size()));
+        let boxes = first_box(part(dir.data, 0, end), start.saturating_add(8));
+        let mut fixed = *dir;
+        fixed.mixed_tags = true;
+        if let Some(at) = boxes {
+            fixed.len = Some(length(at));
+        }
+        self.process_binary(&mut fixed, t, depth);
+        if let Some(at) = boxes {
+            let mut rest = *dir;
+            rest.start = length(at);
+            rest.len = Some(length(end).wrapping_sub(length(at)));
+            self.process_mov(&rest, t, depth);
+        }
+        true
+    }
+
+    pub(crate) fn process_ctmd(&mut self, dir: &Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        self.big = false;
+        let mut at = 0;
+        // size: length .d - .at
+        'records: while at < d.len() && d.len() - at > 6 {
+            let len = self.u32(d, at).unwrap_or(0) as usize;
+            let kind = self.u16(d, at.saturating_add(4)).unwrap_or(0);
+            if len < 12 {
+                self.warn(b"Short CTMD record", depth);
+                break;
+            }
+            if len > d.len() - at {
+                self.warn(b"Truncated CTMD record", depth);
+                break;
+            }
+            let id = int_text(kind as i64);
+            if self.s.infos(t, &id).1 > 0 {
+                let mut inner = Dir::new(d);
+                inner.base = dir.base;
+                inner.start = length(at).saturating_add(12);
+                inner.len = Some(length(len).wrapping_sub(12));
+                inner.relative = true;
+                self.handle_data(t, &id, inner, depth);
+            }
+            at += len;
+        }
+        if at != d.len() {
+            self.minor(b"Error parsing Canon CTMD data", depth);
+        }
+        true
+    }
+}
+/// The first position from `from` where a chain of boxes starts that goes on until the end, or until 4 bytes before it.
+fn first_box(d: &[u8], from: usize) -> Option<usize> {
+    if from >= d.len() {
+        return None;
+    }
+    // Goes back from the end, so that of each place where a box may start it is known whether the next one is right.
+    let mut good = Vec::new();
+    let mut at = d.len() - from;
+    good.resize(at, false);
+    let mut first = None;
+    // inv: (.at ≤ length .d.now - .from) × (length .good ≡ length .d.now - .from)
+    // size: .at
+    'places: while at > 0 {
+        at -= 1;
+        let here = from.saturating_add(at);
+        let left = d.len().saturating_sub(here);
+        if left < 8 || !is_name(part(d, here.saturating_add(4), 4)) {
+            continue;
+        }
+        let len = n(d, here) as usize;
+        let fits = len == left
+            || len.saturating_add(4) == left
+            || (len >= 8 && len.saturating_add(8) <= left && good.get(at.saturating_add(len)) == Some(&true));
+        if fits {
+            if let Some(x) = good.get_mut(at) {
+                *x = true;
+            }
+            first = Some(here);
+        }
+    }
+    first
+}
+fn is_name(id: &[u8]) -> bool {
+    for &b in id {
+        if !(is_word(b) || b == b' ') {
+            return false;
+        }
+    }
+    true
+}

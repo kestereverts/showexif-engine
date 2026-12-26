@@ -1,0 +1,1555 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! HEVC, the code of HEIC files: what a decoder has to know before it can read a picture. A file has it in three kinds of
+//! headers and once more around them. Here it is a few numbers, from which all four are written anew.
+//!
+//! Every picture stands alone, so what is only about pictures that are made from others is left out.
+
+use crate::bits::{Bits, bytes, ended, escaped, fixed, flag, golomb, unescaped};
+use crate::bmff::Cursor;
+use crate::fail::{Read, damaged, no_picture, or_damaged, unknown};
+use base::bytes::{at, be16, exact, tail};
+use base::write::{add, add8, add_size};
+
+#[derive(Drop)]
+pub struct Hevc {
+    pub sequence: Sequence,
+    /// Those that parts of the picture ask for, by their numbers from low to high.
+    pub details: Vec<Details>,
+}
+/// What a decoder has to be able to do: `profile_tier_level` in the standard.
+#[derive(Clone, Copy)]
+pub struct Demands {
+    pub high: bool,
+    pub profile: u8,
+    /// Which profiles would do too, a bit for each from 0 to 11.
+    pub others: u16,
+    /// Four bits on how the picture was taken.
+    pub source: u8,
+    /// Ten bits on what isn't used.
+    pub limits: u16,
+    pub level: u8,
+}
+/// The first kind of header with numbers of its own, a `seq_parameter_set`.
+#[derive(Drop)]
+pub struct Sequence {
+    pub demands: Demands,
+    /// How often there is a colour: 0 for never, 1 for every fourth pixel, 2 for every second, and 3 for all.
+    pub chroma: u8,
+    pub separate: bool,
+    pub width: u32,
+    pub height: u32,
+    /// What is cut off on each side: left, right, top and bottom.
+    pub cut: Vec<u32>,
+    /// Bits of each number above 8, for the brightness and for the colours.
+    pub luma: u8,
+    pub colours: u8,
+    /// Sizes of blocks as powers of two: the smallest, and how far the largest is above it. First those that are coded,
+    /// then those that are transformed.
+    pub block: u8,
+    pub blocks: u8,
+    pub part: u8,
+    pub parts: u8,
+    pub depth: u8,
+    /// Whether some details count more than others, and how much, if that isn't as in the standard.
+    pub weighted: bool,
+    pub weights: Vec<Weights>,
+    pub offsets: bool,
+    /// Only for a picture that could also start in the middle of a film.
+    pub film: Option<Film>,
+    pub smooth: bool,
+    pub full: bool,
+    /// Registered numbers for the colours, the light and the matrix.
+    pub primaries: u8,
+    pub light: u8,
+    pub matrix: u8,
+    /// Where the colours lie between the pixels.
+    pub place: u8,
+}
+/// What such a picture has room for in its parts, though it never needs it.
+#[derive(Clone, Copy)]
+pub struct Film {
+    /// Bits of its number, above 4.
+    pub count: u8,
+    /// How many lists of other pictures there are. All of them are empty.
+    pub near: u8,
+    pub motion: bool,
+}
+/// How much each detail counts in blocks of one size.
+#[derive(Drop)]
+pub enum Weights {
+    /// The same as so many before. 0 for those of the standard.
+    Again(u8),
+    /// How much each one differs from the one before. Odd numbers go up, even ones down.
+    Steps(Vec<u16>),
+}
+/// The second kind, a `pic_parameter_set`. Numbers that can be below zero are odd above it: 1, -1, 2, -2 are 1, 2, 3, 4.
+#[derive(Drop)]
+pub struct Details {
+    pub number: u8,
+    pub dependent: bool,
+    pub output: bool,
+    pub signs: bool,
+    pub quality: u8,
+    pub constrained: bool,
+    pub skips: bool,
+    /// How far blocks can be split that have a quality of their own, and 1 more. 0 if none have.
+    pub split: u8,
+    pub blue: u8,
+    pub red: u8,
+    pub own: bool,
+    pub lossless: bool,
+    pub waves: bool,
+    pub tiles: Option<Tiles>,
+    pub across: bool,
+    pub edges: Option<Edges>,
+    pub weights: Vec<Weights>,
+}
+#[derive(Clone, Copy)]
+pub struct Tiles {
+    /// How many there are besides the first. All of them are as large as each other, as far as that goes.
+    pub columns: u8,
+    pub rows: u8,
+    pub across: bool,
+}
+/// How the edges of blocks are smoothed.
+#[derive(Clone, Copy)]
+pub struct Edges {
+    pub own: bool,
+    pub off: bool,
+    pub beta: u8,
+    pub tc: u8,
+}
+
+// ---------------------------------------------------------------- whether it is sound
+
+fn are_steps(list: &[u16]) -> bool
+    ensures { result ≡ true → specs.AreUpTo 256 list.now }
+{
+    // inv: specs.AreUpTo 256 .n-iterator → specs.AreUpTo 256 .list.now
+    for &n in list {
+        if n > 256 {
+            return false;
+        }
+    }
+    true
+}
+/// How many numbers list `at` has: more for larger blocks.
+fn room(at: usize) -> usize
+    ensures { result ≡ specs.hevc.room at }
+{
+    if at < 6 {
+        16
+    } else if at < 12 {
+        64
+    } else {
+        65
+    }
+}
+fn is_weights(at: usize, it: &Weights) -> bool
+    ensures { result ≡ true → specs.hevc.IsWeights at it.now }
+{
+    match it {
+        Weights::Again(n) => *n <= 6,
+        Weights::Steps(steps) => steps.len() == room(at) && are_steps(steps),
+    }
+}
+fn are_weights(list: &[Weights]) -> bool
+    ensures { result ≡ true → specs.hevc.AreWeights 0 list.now }
+{
+    if list.len() > 20 {
+        return false;
+    }
+    let mut at: usize = 0;
+    // inv: (specs.hevc.AreWeights .at .it-iterator → specs.hevc.AreWeights 0 .list.now) × (.at + length .it-iterator ≤ 20)
+    for it in list {
+        if !is_weights(at, it) {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+/// Either all lists or none.
+fn are_whole(list: &[Weights]) -> bool
+    ensures { result ≡ true → specs.hevc.AreWhole list.now }
+{
+    (list.is_empty() || list.len() == 20) && are_weights(list)
+}
+fn are_up_to(most: u32, list: &[u32]) -> bool
+    ensures { result ≡ true → specs.AreUpTo most list.now }
+{
+    // inv: specs.AreUpTo .most .n-iterator → specs.AreUpTo .most .list.now
+    for &n in list {
+        if n > most {
+            return false;
+        }
+    }
+    true
+}
+fn are_demands(it: Demands) -> bool
+    ensures { result ≡ true → specs.hevc.AreDemands it }
+{
+    it.profile <= 11 && it.others <= 2047 && it.source <= 15 && it.limits <= 1023
+}
+fn is_film(it: Option<Film>) -> bool
+    ensures { result ≡ true → specs.hevc.IsFilm it }
+{
+    match it {
+        None => true,
+        Some(it) => it.count <= 12 && it.near <= 64,
+    }
+}
+fn is_layout(it: &Sequence) -> bool
+    ensures { result ≡ true → specs.hevc.IsLayout it.now }
+{
+    it.chroma <= 3
+        && it.width <= 65535
+        && it.height <= 65535
+        && it.cut.len() == 4
+        && are_up_to(128, &it.cut)
+        && it.luma <= 8
+        && it.colours <= 8
+        && is_film(it.film)
+}
+fn is_coding(it: &Sequence) -> bool
+    ensures { result ≡ true → specs.hevc.IsCoding it.now }
+{
+    it.block <= 3 && it.blocks <= 3 && it.part <= 3 && it.parts <= 3 && it.depth <= 4 && are_whole(&it.weights)
+}
+fn is_sequence(it: &Sequence) -> bool
+    ensures { result ≡ true → specs.hevc.IsSequence it.now }
+{
+    let shown = it.primaries <= 22 && it.light <= 18 && it.matrix <= 17 && it.place <= 5;
+    shown && are_demands(it.demands) && is_layout(it) && is_coding(it)
+}
+fn are_tiles(it: Option<Tiles>) -> bool
+    ensures { result ≡ true → specs.hevc.AreTiles it }
+{
+    match it {
+        None => true,
+        Some(it) => it.columns <= 19 && it.rows <= 21,
+    }
+}
+fn are_edges(it: Option<Edges>) -> bool
+    ensures { result ≡ true → specs.hevc.AreEdges it }
+{
+    match it {
+        None => true,
+        Some(it) => it.beta <= 12 && it.tc <= 12,
+    }
+}
+fn is_details(it: &Details) -> bool
+    ensures { result ≡ true → specs.hevc.IsDetails it.now }
+{
+    if it.quality > 124 || it.split > 4 || it.blue > 24 || it.red > 24 {
+        return false;
+    }
+    are_tiles(it.tiles) && are_edges(it.edges) && are_whole(&it.weights)
+}
+fn are_details(list: &[Details]) -> bool
+    ensures { result ≡ true → specs.hevc.AreDetails 0 list.now }
+{
+    let mut least: u8 = 0;
+    // inv: specs.hevc.AreDetails .least .it-iterator → specs.hevc.AreDetails 0 .list.now
+    for it in list {
+        if it.number < least || it.number > 63 || !is_details(it) {
+            return false;
+        }
+        least = it.number + 1;
+    }
+    true
+}
+/// Whether one of these has no weights of its own, so that those of the whole picture count.
+fn has_plain(list: &[Details]) -> bool
+    ensures { result ≡ specs.hevc.has_plain list.now }
+{
+    // inv: specs.hevc.has_plain .it-iterator ≡ specs.hevc.has_plain .list.now
+    for it in list {
+        if it.weights.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+fn has_own(list: &[Details]) -> bool
+    ensures { result ≡ specs.hevc.has_own list.now }
+{
+    // inv: specs.hevc.has_own .it-iterator ≡ specs.hevc.has_own .list.now
+    for it in list {
+        if !it.weights.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+/// Whether all weights that there are count for something.
+fn are_needed(it: &Hevc) -> bool
+    ensures { result ≡ true → specs.hevc.AreNeeded it.now }
+{
+    if !it.sequence.weighted {
+        return it.sequence.weights.is_empty() && !has_own(&it.details);
+    }
+    it.sequence.weights.is_empty() || has_plain(&it.details)
+}
+pub(crate) fn is_sound(it: &Hevc) -> bool
+    ensures { result ≡ true → specs.hevc.IsSound it.now }
+{
+    it.details.len() <= 4 && is_sequence(&it.sequence) && are_details(&it.details) && are_needed(it)
+}
+
+/// Which of the second kind of headers a part of a picture asks for: the number after its first two bits. 64 if it can't be one.
+fn asks(v: &[u8]) -> u8
+    ensures { result ≡ specs.hevc.asks v.now }
+{
+    let n: u32 = match v {
+        [] => return 64,
+        [a] => *a as u32 % 64 * 256,
+        [a, b, ..] => *a as u32 % 64 * 256 + *b as u32,
+    };
+    if n > 8191 {
+        0
+    } else if n > 4095 {
+        (n / 2048 % 2) as u8 + 1
+    } else if n > 2047 {
+        (n / 512 % 4) as u8 + 3
+    } else if n > 1023 {
+        (n / 128 % 8) as u8 + 7
+    } else if n > 511 {
+        (n / 32 % 16) as u8 + 15
+    } else if n > 255 {
+        (n / 8 % 32) as u8 + 31
+    } else if n > 127 && n < 130 {
+        63
+    } else {
+        64
+    }
+}
+fn is_known(list: &[Details], number: u8) -> bool
+    ensures { result ≡ specs.hevc.is_known list.now number }
+{
+    // inv: specs.hevc.is_known .it-iterator .number ≡ specs.hevc.is_known .list.now .number
+    for it in list {
+        if it.number == number {
+            return true;
+        }
+    }
+    false
+}
+/// Whether each part of one picture asks for a header that there is.
+fn are_known(list: &[Details], parts: &[Vec<u8>]) -> bool
+    ensures { result ≡ true → specs.hevc.AreKnown list.now parts.now }
+{
+    // inv: specs.hevc.AreKnown .list.now .v-iterator → specs.hevc.AreKnown .list.now .parts.now
+    for v in parts {
+        if !is_known(list, asks(v)) {
+            return false;
+        }
+    }
+    true
+}
+fn is_asked(number: u8, parts: &[Vec<u8>]) -> bool
+    ensures { result ≡ specs.hevc.is_asked number parts.now }
+{
+    // inv: specs.hevc.is_asked .number .v-iterator ≡ specs.hevc.is_asked .number .parts.now
+    for v in parts {
+        if asks(v) == number {
+            return true;
+        }
+    }
+    false
+}
+fn is_asked_by(number: u8, all: &[Vec<Vec<u8>>]) -> bool
+    ensures { result ≡ specs.hevc.is_asked_by number all.now }
+{
+    // inv: specs.hevc.is_asked_by .number .it-iterator ≡ specs.hevc.is_asked_by .number .all.now
+    for it in all {
+        if is_asked(number, it) {
+            return true;
+        }
+    }
+    false
+}
+/// Whether each header is there for something.
+fn are_asked(list: &[Details], all: &[Vec<Vec<u8>>]) -> bool
+    ensures { result ≡ true → specs.hevc.AreAsked list.now all.now }
+{
+    // inv: specs.hevc.AreAsked .it-iterator .all.now → specs.hevc.AreAsked .list.now .all.now
+    for it in list {
+        if !is_asked_by(it.number, all) {
+            return false;
+        }
+    }
+    true
+}
+fn are_all_known(list: &[Details], all: &[Vec<Vec<u8>>]) -> bool
+    ensures { result ≡ true → specs.hevc.AreAllKnown list.now all.now }
+{
+    // inv: specs.hevc.AreAllKnown .list.now .it-iterator → specs.hevc.AreAllKnown .list.now .all.now
+    for it in all {
+        if !are_known(list, it) {
+            return false;
+        }
+    }
+    true
+}
+/// Whether these pictures and the second kind of headers belong together.
+pub(crate) fn do_match(it: &Hevc, all: &[Vec<Vec<u8>>]) -> bool
+    ensures { result ≡ true → specs.hevc.DoMatch it.now all.now }
+{
+    are_asked(&it.details, all) && are_all_known(&it.details, all)
+}
+/// How many pixels are cut off at the sides, and above and below. Where colours are for more than one pixel, so is this.
+fn cut_off(it: &Sequence) -> (u32, u32)
+    requires { specs.AreUpTo 128 it.now.cut }
+    ensures value { (result.0 ≡ specs.hevc.cut_across it.now) × (result.1 ≡ specs.hevc.cut_down it.now) }
+    ensures size { (result.0 ≤ 512) × (result.1 ≤ 512) }
+{
+    let [left, right, top, bottom] = &it.cut[..] else { return (0, 0) };
+    let across = if it.chroma == 1 || it.chroma == 2 { 2 } else { 1 };
+    let down = if it.chroma == 1 { 2 } else { 1 };
+    ((*left + *right) * across, (*top + *bottom) * down)
+}
+/// Whether a picture of this size is what these settings are for. `more` is how much larger the coded one may be.
+pub(crate) fn is_size(it: &Hevc, size: (u32, u32), more: u32) -> bool
+    requires { specs.hevc.IsSound it.now × (more ≤ 1000) }
+    ensures { result ≡ true → specs.hevc.IsSize it.now size more }
+{
+    let (across, down) = cut_off(&it.sequence);
+    let (width, height) = (it.sequence.width, it.sequence.height);
+    if size.0 > 200_000 || size.1 > 200_000 {
+        return false;
+    }
+    let (w, h) = (size.0 + across, size.1 + down);
+    w <= width && width <= w + more && h <= height && height <= h + more
+}
+
+// ---------------------------------------------------------------- writing
+
+fn demands(out: &mut Vec<u8>, it: Demands)
+    ensures { out.new ≡ out.old ++ specs.hevc.demands it }
+{
+    fixed(out, 2, 0);
+    flag(out, it.high);
+    fixed(out, 5, it.profile as u64);
+    fixed(out, 12, it.others as u64);
+    fixed(out, 20, 0);
+    fixed(out, 4, it.source as u64);
+    fixed(out, 10, it.limits as u64);
+    fixed(out, 34, 0);
+    fixed(out, 8, it.level as u64);
+}
+fn golombs(out: &mut Vec<u8>, list: &[u32])
+    ensures { out.new ≡ out.old ++ specs.bits.golombs list.now }
+{
+    // inv: .out.old ++ specs.bits.golombs .n-iterator ≡ .args.out.old ++ specs.bits.golombs .list.now
+    for &n in list {
+        golomb(out, n);
+    }
+}
+fn steps(out: &mut Vec<u8>, list: &[u16])
+    ensures { out.new ≡ out.old ++ specs.bits.golombs list.now }
+{
+    // inv: .out.old ++ specs.bits.golombs .n-iterator ≡ .args.out.old ++ specs.bits.golombs .list.now
+    for &n in list {
+        golomb(out, n as u32);
+    }
+}
+fn weights(out: &mut Vec<u8>, list: &[Weights])
+    ensures { out.new ≡ out.old ++ specs.hevc.weights list.now }
+{
+    // inv: .out.old ++ specs.hevc.weights .it-iterator ≡ .args.out.old ++ specs.hevc.weights .list.now
+    for it in list {
+        match it {
+            Weights::Again(n) => {
+                flag(out, false);
+                golomb(out, *n as u32);
+            }
+            Weights::Steps(list) => {
+                flag(out, true);
+                steps(out, list);
+            }
+        }
+    }
+}
+fn sets(out: &mut Vec<u8>, count: u8)
+    ensures { out.new ≡ out.old ++ specs.hevc.sets true count }
+{
+    let mut first = true;
+    // inv: .out.old ++ specs.hevc.sets .first (._i-end - ._i) ≡ .args.out.old ++ specs.hevc.sets true .count
+    for _i in 0..count {
+        if !first {
+            flag(out, false);
+        }
+        golomb(out, 0);
+        golomb(out, 0);
+        first = false;
+    }
+}
+/// How many bits numbers of pictures have, less 4.
+fn count(it: Option<Film>) -> u8
+    ensures { result ≡ specs.hevc.count it }
+{
+    match it {
+        Some(it) => it.count,
+        None => 0,
+    }
+}
+fn near(it: Option<Film>) -> u8
+    ensures { result ≡ specs.hevc.near it }
+{
+    match it {
+        Some(it) => it.near,
+        None => 0,
+    }
+}
+fn has_motion(it: Option<Film>) -> bool
+    ensures { result ≡ specs.hevc.has_motion it }
+{
+    match it {
+        Some(it) => it.motion,
+        None => false,
+    }
+}
+fn chroma(out: &mut Vec<u8>, it: &Sequence)
+    ensures { out.new ≡ out.old ++ specs.hevc.chroma it.now }
+{
+    golomb(out, it.chroma as u32);
+    if it.chroma == 3 {
+        flag(out, it.separate);
+    }
+}
+fn layout(out: &mut Vec<u8>, it: &Sequence)
+    ensures { out.new ≡ out.old ++ specs.hevc.layout it.now }
+{
+    golomb(out, 0);
+    chroma(out, it);
+    golomb(out, it.width);
+    golomb(out, it.height);
+    flag(out, true);
+    golombs(out, &it.cut);
+    golomb(out, it.luma as u32);
+    golomb(out, it.colours as u32);
+    golomb(out, count(it.film) as u32);
+}
+/// That a decoder doesn't have to keep any other picture.
+fn kept(out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.hevc.kept }
+{
+    flag(out, true);
+    golomb(out, 0);
+    golomb(out, 0);
+    golomb(out, 0);
+}
+fn blocks(out: &mut Vec<u8>, it: &Sequence)
+    ensures { out.new ≡ out.old ++ specs.hevc.blocks it.now }
+{
+    golomb(out, it.block as u32);
+    golomb(out, it.blocks as u32);
+    golomb(out, it.part as u32);
+    golomb(out, it.parts as u32);
+    golomb(out, 0);
+    golomb(out, it.depth as u32);
+}
+fn weighting(out: &mut Vec<u8>, it: &Sequence)
+    ensures { out.new ≡ out.old ++ specs.hevc.weighting it.now }
+{
+    flag(out, it.weighted);
+    if it.weighted {
+        flag(out, !it.weights.is_empty());
+        weights(out, &it.weights);
+    }
+}
+/// What is only for pictures that are made from others is off.
+fn coding(out: &mut Vec<u8>, it: &Sequence)
+    ensures { out.new ≡ out.old ++ specs.hevc.coding it.now }
+{
+    flag(out, false);
+    flag(out, it.offsets);
+    flag(out, false);
+    golomb(out, near(it.film) as u32);
+    sets(out, near(it.film));
+    flag(out, false);
+    flag(out, has_motion(it.film));
+    flag(out, it.smooth);
+}
+fn shown(out: &mut Vec<u8>, it: &Sequence)
+    ensures { out.new ≡ out.old ++ specs.hevc.shown it.now }
+{
+    fixed(out, 7, 0b1001101);
+    flag(out, it.full);
+    flag(out, true);
+    fixed(out, 8, it.primaries as u64);
+    fixed(out, 8, it.light as u64);
+    fixed(out, 8, it.matrix as u64);
+    flag(out, it.place > 0);
+    if it.place > 0 {
+        golomb(out, it.place as u32);
+        golomb(out, it.place as u32);
+    }
+    // No other window, no times, no limits, and nothing behind it.
+    fixed(out, 7, 0);
+}
+/// A header as a unit: its kind, and then its bits.
+fn unit(kind: u8, list: &[u8]) -> Vec<u8>
+    requires { kind < 64 }
+    ensures { result ≡ specs.hevc.unit kind list.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    add8(&mut out, kind * 2);
+    add8(&mut out, 1);
+    add(&mut out, &escaped(&ended(list)));
+    out
+}
+/// The outermost header, which has nothing that isn't in the others too.
+fn outer(it: &Sequence) -> Vec<u8>
+    ensures { result ≡ specs.hevc.outer it.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    fixed(&mut v, 32, 0x0c01_ffff);
+    demands(&mut v, it.demands);
+    kept(&mut v);
+    fixed(&mut v, 6, 0);
+    golomb(&mut v, 0);
+    fixed(&mut v, 2, 0);
+    unit(32, &v)
+}
+fn picture(out: &mut Vec<u8>, it: &Sequence)
+    ensures { out.new ≡ out.old ++ specs.hevc.picture it.now }
+{
+    fixed(out, 8, 1);
+    demands(out, it.demands);
+    layout(out, it);
+    kept(out);
+}
+fn code(out: &mut Vec<u8>, it: &Sequence)
+    ensures { out.new ≡ out.old ++ specs.hevc.code it.now }
+{
+    blocks(out, it);
+    weighting(out, it);
+    coding(out, it);
+    shown(out, it);
+}
+fn sequence(it: &Sequence) -> Vec<u8>
+    ensures { result ≡ specs.hevc.sequence it.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    picture(&mut v, it);
+    code(&mut v, it);
+    unit(33, &v)
+}
+fn tiles(out: &mut Vec<u8>, it: Option<Tiles>)
+    ensures { out.new ≡ out.old ++ specs.hevc.tiles it }
+{
+    let Some(it) = it else { return };
+    golomb(out, it.columns as u32);
+    golomb(out, it.rows as u32);
+    flag(out, true);
+    flag(out, it.across);
+}
+fn edges(out: &mut Vec<u8>, it: Option<Edges>)
+    ensures { out.new ≡ out.old ++ specs.hevc.edges it }
+{
+    let Some(it) = it else {
+        flag(out, false);
+        return;
+    };
+    flag(out, true);
+    flag(out, it.own);
+    flag(out, it.off);
+    if !it.off {
+        golomb(out, it.beta as u32);
+        golomb(out, it.tc as u32);
+    }
+}
+fn quality(out: &mut Vec<u8>, it: &Details)
+    ensures { out.new ≡ out.old ++ specs.hevc.quality it.now }
+{
+    golomb(out, it.quality as u32);
+    flag(out, it.constrained);
+    flag(out, it.skips);
+    flag(out, it.split > 0);
+    if it.split > 0 {
+        golomb(out, (it.split - 1) as u32);
+    }
+    golomb(out, it.blue as u32);
+    golomb(out, it.red as u32);
+    flag(out, it.own);
+    fixed(out, 2, 0);
+    flag(out, it.lossless);
+}
+fn slices(out: &mut Vec<u8>, it: &Details)
+    ensures { out.new ≡ out.old ++ specs.hevc.slices it.now }
+{
+    golomb(out, it.number as u32);
+    golomb(out, 0);
+    flag(out, it.dependent);
+    flag(out, it.output);
+    fixed(out, 3, 0);
+    flag(out, it.signs);
+    flag(out, false);
+    golomb(out, 0);
+    golomb(out, 0);
+}
+fn order(out: &mut Vec<u8>, it: &Details)
+    ensures { out.new ≡ out.old ++ specs.hevc.order it.now }
+{
+    flag(out, it.tiles.is_some());
+    flag(out, it.waves);
+    tiles(out, it.tiles);
+    flag(out, it.across);
+    edges(out, it.edges);
+}
+fn last(out: &mut Vec<u8>, it: &Details)
+    ensures { out.new ≡ out.old ++ specs.hevc.last it.now }
+{
+    flag(out, !it.weights.is_empty());
+    weights(out, &it.weights);
+    flag(out, false);
+    golomb(out, 0);
+    fixed(out, 2, 0);
+}
+fn detail(it: &Details) -> Vec<u8>
+    ensures { result ≡ specs.hevc.detail it.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    slices(&mut v, it);
+    quality(&mut v, it);
+    order(&mut v, it);
+    last(&mut v, it);
+    unit(34, &v)
+}
+/// Appends a size in two bytes.
+pub(crate) fn size16(out: &mut Vec<u8>, n: usize)
+    ensures { out.new ≡ out.old ++ specs.n16 true n }
+{
+    add(out, &[(n / 256 % 256) as u8, (n % 256) as u8]);
+}
+fn with_size(out: &mut Vec<u8>, v: &[u8])
+    ensures { out.new ≡ out.old ++ specs.hevc.with_size v.now }
+{
+    size16(out, v.len());
+    add(out, v);
+}
+fn details(out: &mut Vec<u8>, list: &[Details])
+    ensures { out.new ≡ out.old ++ specs.hevc.details list.now }
+{
+    // inv: .out.old ++ specs.hevc.details .it-iterator ≡ .args.out.old ++ specs.hevc.details .list.now
+    for it in list {
+        with_size(out, &detail(it));
+    }
+}
+/// What stands before the headers: the demands once more, and how colours are stored.
+fn summary(it: &Sequence) -> Vec<u8>
+    ensures { result ≡ specs.hevc.summary it.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    demands(&mut v, it.demands);
+    let mut out: Vec<u8> = Vec::new();
+    add8(&mut out, 1);
+    add(&mut out, &bytes(&v));
+    add(&mut out, &[0xf0, 0, 0xfc, 0xfc + it.chroma % 4, 0xf8 + it.luma % 8, 0xf8 + it.colours % 8, 0, 0, 15, 3]);
+    out
+}
+/// Headers of one kind, which are all that there are of it.
+fn headers(out: &mut Vec<u8>, kind: u8, count: usize, body: &[u8])
+    requires { kind < 64 }
+    ensures { out.new ≡ out.old ++ specs.hevc.headers kind count body.now }
+{
+    add8(out, 128 + kind);
+    size16(out, count);
+    add(out, body);
+}
+/// What the file says about its coded pictures, with all headers in it. Units have their size before them in four bytes.
+pub(crate) fn settings(it: &Hevc) -> Vec<u8>
+    ensures { result ≡ specs.hevc.settings it.now }
+{
+    let mut one: Vec<u8> = Vec::new();
+    with_size(&mut one, &outer(&it.sequence));
+    let mut two: Vec<u8> = Vec::new();
+    with_size(&mut two, &sequence(&it.sequence));
+    let mut three: Vec<u8> = Vec::new();
+    details(&mut three, &it.details);
+    let mut out = summary(&it.sequence);
+    headers(&mut out, 32, 1, &one);
+    headers(&mut out, 33, 1, &two);
+    headers(&mut out, 34, it.details.len(), &three);
+    out
+}
+/// A unit with a part of a picture.
+pub(crate) fn slice(out: &mut Vec<u8>, kind: u8, pixels: &[u8])
+    requires { kind < 64 }
+    ensures { out.new ≡ out.old ++ specs.hevc.slice kind pixels.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    add8(&mut v, kind * 2);
+    add8(&mut v, 1);
+    add_size(out, pixels.len() + 2);
+    add(out, &v);
+    add(out, pixels);
+}
+
+// ---------------------------------------------------------------- reading
+
+fn demands_of(b: &mut Bits) -> Option<Demands> {
+    b.skip(2)?;
+    let high = b.flag()?;
+    let profile = b.small(5)?;
+    // Bits that have no meaning yet are left out here, as decoders do.
+    let others = b.fixed(12)? % 2048;
+    b.skip(20)?;
+    let source = b.small(4)?;
+    let limits = b.fixed(10)? % 1024;
+    b.skip(34)?;
+    Some(Demands { high, profile, others: others as u16, source, limits: limits as u16, level: b.small(8)? })
+}
+/// The demands of each layer, which are left out: a picture alone is always in the lowest one.
+fn skip_layers(b: &mut Bits, count: usize) -> Option<()> {
+    if count == 0 {
+        return Some(());
+    }
+    let mut extra: usize = 0;
+    for _i in 0..count {
+        extra = extra.checked_add(if b.flag()? { 88 } else { 0 })?;
+        extra = extra.checked_add(if b.flag()? { 8 } else { 0 })?;
+    }
+    b.skip(8usize.checked_sub(count)?.checked_mul(2)?)?;
+    b.skip(extra)
+}
+fn steps_of(b: &mut Bits, count: usize) -> Option<Vec<u16>> {
+    let mut out: Vec<u16> = Vec::new();
+    for _i in 0..count {
+        out.push(u16::try_from(b.golomb()?).ok()?);
+    }
+    Some(out)
+}
+/// Six lists for each of three sizes, and two for the largest. Larger ones have a number before their 64.
+fn weights_of(b: &mut Bits) -> Option<Vec<Weights>> {
+    let mut out: Vec<Weights> = Vec::new();
+    for i in 0..20usize {
+        out.push(if b.flag()? {
+            Weights::Steps(steps_of(b, if i < 6 { 16 } else if i < 12 { 64 } else { 65 })?)
+        } else {
+            Weights::Again(b.small_golomb()?)
+        });
+    }
+    Some(out)
+}
+/// How many lists of other pictures there are. What they say is for films.
+fn sets_of(b: &mut Bits) -> Option<u8> {
+    let count = b.small_golomb()?;
+    if count > 64 {
+        return None;
+    }
+    for i in 0..count {
+        // One that is made from the one before.
+        if i > 0 && b.flag()? {
+            return None;
+        }
+        let pictures = b.golomb()?.checked_add(b.golomb()?)?;
+        if pictures > 32 {
+            return None;
+        }
+        'pictures: for _j in 0..pictures {
+            b.golomb()?;
+            b.flag()?;
+        }
+    }
+    Some(count)
+}
+fn skip_golombs(b: &mut Bits, count: u32) -> Option<()> {
+    for _i in 0..count {
+        b.golomb()?;
+    }
+    Some(())
+}
+/// The rates of one kind.
+fn skip_rate(b: &mut Bits, count: u32, wide: bool) -> Option<()> {
+    for _i in 0..count {
+        skip_golombs(b, if wide { 4 } else { 2 })?;
+        b.flag()?;
+    }
+    Some(())
+}
+/// How fast a film is sent.
+fn skip_rates(b: &mut Bits, layers: usize) -> Option<()> {
+    let one = b.flag()?;
+    let two = b.flag()?;
+    let mut wide = false;
+    if one || two {
+        wide = b.flag()?;
+        b.skip(if wide { 42 } else { 23 })?;
+    }
+    for _i in 0..layers.checked_add(1)? {
+        let general = b.flag()?;
+        let mut low = false;
+        if general || b.flag()? {
+            b.golomb()?;
+        } else {
+            low = b.flag()?;
+        }
+        let count = if low { 0 } else { b.golomb()? };
+        if count > 31 {
+            return None;
+        }
+        if one {
+            skip_rate(b, count + 1, wide)?;
+        }
+        if two {
+            skip_rate(b, count + 1, wide)?;
+        }
+    }
+    Some(())
+}
+/// How the picture is shown. Only the colours stay.
+fn shown_of(b: &mut Bits, it: &mut Sequence, layers: usize) -> Option<()> {
+    if b.flag()? && b.fixed(8)? == 255 {
+        b.skip(32)?;
+    }
+    if b.flag()? {
+        b.skip(1)?;
+    }
+    if b.flag()? {
+        b.skip(3)?;
+        it.full = b.flag()?;
+        if b.flag()? {
+            it.primaries = b.small(8)?;
+            it.light = b.small(8)?;
+            it.matrix = b.small(8)?;
+        }
+    }
+    if b.flag()? {
+        it.place = b.small_golomb()?;
+        b.golomb()?;
+    }
+    b.skip(3)?;
+    if b.flag()? {
+        skip_golombs(b, 4)?;
+    }
+    if b.flag()? {
+        b.skip(64)?;
+        if b.flag()? {
+            b.golomb()?;
+        }
+        if b.flag()? {
+            skip_rates(b, layers)?;
+        }
+    }
+    if b.flag()? {
+        b.skip(3)?;
+        skip_golombs(b, 5)?;
+    }
+    Some(())
+}
+/// Whether none of the newer ways to code a picture are used: for many colours, for two eyes, for depth and for screens.
+fn is_plain(b: &mut Bits) -> Option<bool> {
+    if !b.flag()? {
+        return Some(true);
+    }
+    let many = b.flag()?;
+    // Four bits after these are for what isn't there yet. Decoders look past those.
+    let others = b.fixed(7)? / 16;
+    Some(others == 0 && (!many || b.fixed(9)? == 0))
+}
+fn blank(demands: Demands) -> Sequence {
+    Sequence {
+        demands,
+        chroma: 0,
+        separate: false,
+        width: 0,
+        height: 0,
+        cut: vec![0, 0, 0, 0],
+        luma: 0,
+        colours: 0,
+        block: 0,
+        blocks: 0,
+        part: 0,
+        parts: 0,
+        depth: 0,
+        weighted: false,
+        weights: Vec::new(),
+        offsets: false,
+        film: Some(Film { count: 0, near: 0, motion: false }),
+        smooth: false,
+        full: false,
+        primaries: 2,
+        light: 2,
+        matrix: 2,
+        place: 0,
+    }
+}
+fn layout_of(b: &mut Bits, it: &mut Sequence, layers: usize) -> Option<()> {
+    it.chroma = b.small_golomb()?;
+    if it.chroma == 3 {
+        it.separate = b.flag()?;
+    }
+    it.width = b.golomb()?;
+    it.height = b.golomb()?;
+    if b.flag()? {
+        let (left, right) = (b.golomb()?, b.golomb()?);
+        it.cut = vec![left, right, b.golomb()?, b.golomb()?];
+    }
+    it.luma = b.small_golomb()?;
+    it.colours = b.small_golomb()?;
+    let count = b.small_golomb()?;
+    it.film = Some(Film { count, near: 0, motion: false });
+    // For each layer, or only for all together. The last one is for all.
+    let count = if b.flag()? { layers.checked_add(1)? } else { 1 };
+    for _i in 0..count {
+        skip_golombs(b, 3)?;
+    }
+    Some(())
+}
+fn coding_of(b: &mut Bits, it: &mut Sequence) -> Option<()> {
+    it.block = b.small_golomb()?;
+    it.blocks = b.small_golomb()?;
+    it.part = b.small_golomb()?;
+    it.parts = b.small_golomb()?;
+    b.golomb()?;
+    it.depth = b.small_golomb()?;
+    it.weighted = b.flag()?;
+    if it.weighted && b.flag()? {
+        it.weights = weights_of(b)?;
+    }
+    b.skip(1)?;
+    it.offsets = b.flag()?;
+    // Blocks of pixels that aren't coded at all.
+    if b.flag()? {
+        return None;
+    }
+    let near = sets_of(b)?;
+    // Other pictures that are far away.
+    if b.flag()? {
+        return None;
+    }
+    let motion = b.flag()?;
+    if let Some(film) = it.film {
+        it.film = Some(Film { count: film.count, near, motion });
+    }
+    it.smooth = b.flag()?;
+    Some(())
+}
+/// None for a header that is cut short, or that has something that this doesn't know.
+fn sequence_of(d: Vec<u8>) -> Option<(u8, Sequence)> {
+    let mut b = Bits::of(d);
+    b.skip(4)?;
+    let layers = b.small(3)? as usize;
+    b.skip(1)?;
+    let demands = demands_of(&mut b)?;
+    skip_layers(&mut b, layers)?;
+    let number = b.small_golomb()?;
+    let mut it = blank(demands);
+    layout_of(&mut b, &mut it, layers)?;
+    coding_of(&mut b, &mut it)?;
+    if b.flag()? {
+        shown_of(&mut b, &mut it, layers)?;
+    }
+    if is_plain(&mut b)? { Some((number, it)) } else { None }
+}
+/// Reads the sizes of all tiles but the last. Says whether they are what they would be without that.
+fn are_even(b: &mut Bits, count: u8, all: u32) -> Option<bool> {
+    let mut even = true;
+    for i in 0..count as u32 {
+        let size = b.golomb()?.checked_add(1)?;
+        even = even && start_of(i + 1, count, all)?.checked_sub(start_of(i, count, all)?)? == size;
+    }
+    Some(even)
+}
+/// Where tile `i` starts, if there are `count` and one more side by side in `all` blocks.
+fn start_of(i: u32, count: u8, all: u32) -> Option<u32> {
+    i.checked_mul(all)?.checked_div(count as u32 + 1)
+}
+/// Sizes that are given can only be checked if the size of the picture in blocks is known.
+fn tiles_of(b: &mut Bits, sizes: Option<(u32, u32)>) -> Option<Tiles> {
+    let columns = b.small_golomb()?;
+    let rows = b.small_golomb()?;
+    if !b.flag()? {
+        let (across, down) = sizes?;
+        if !are_even(b, columns, across)? || !are_even(b, rows, down)? {
+            return None;
+        }
+    }
+    Some(Tiles { columns, rows, across: b.flag()? })
+}
+fn edges_of(b: &mut Bits) -> Option<Edges> {
+    let mut it = Edges { own: b.flag()?, off: false, beta: 0, tc: 0 };
+    it.off = b.flag()?;
+    if !it.off {
+        it.beta = b.small_golomb()?;
+        it.tc = b.small_golomb()?;
+    }
+    Some(it)
+}
+/// The first number says to which of the other headers it belongs.
+fn detail_of(d: Vec<u8>, known: &[(u8, Sequence)]) -> Option<(u8, Details)> {
+    let mut b = Bits::of(d);
+    let number = b.small_golomb()?;
+    let sequence = b.small_golomb()?;
+    let mut sizes: Option<(u32, u32)> = None;
+    for (n, it) in known {
+        if *n == sequence {
+            sizes = blocks_of(it);
+        }
+    }
+    let dependent = b.flag()?;
+    let output = b.flag()?;
+    // For more than one layer.
+    if b.fixed(3)? != 0 {
+        return None;
+    }
+    let signs = b.flag()?;
+    b.skip(1)?;
+    skip_golombs(&mut b, 2)?;
+    let quality = b.small_golomb()?;
+    let constrained = b.flag()?;
+    let skips = b.flag()?;
+    let split = if b.flag()? { b.small_golomb()?.checked_add(1)? } else { 0 };
+    let blue = b.small_golomb()?;
+    let red = b.small_golomb()?;
+    let own = b.flag()?;
+    b.skip(2)?;
+    let lossless = b.flag()?;
+    let has_tiles = b.flag()?;
+    let waves = b.flag()?;
+    let tiles = if has_tiles { Some(tiles_of(&mut b, sizes)?) } else { None };
+    let across = b.flag()?;
+    let edges = if b.flag()? { Some(edges_of(&mut b)?) } else { None };
+    let weights = if b.flag()? { weights_of(&mut b)? } else { Vec::new() };
+    b.skip(1)?;
+    b.golomb()?;
+    // Room for anything in each part of a picture, and newer ways to code one.
+    if b.flag()? || (b.flag()? && b.fixed(8)? / 16 != 0) {
+        return None;
+    }
+    let it = Details {
+        number,
+        dependent,
+        output,
+        signs,
+        quality,
+        constrained,
+        skips,
+        split,
+        blue,
+        red,
+        own,
+        lossless,
+        waves,
+        tiles,
+        across,
+        edges,
+        weights,
+    };
+    Some((sequence, it))
+}
+/// The headers that parts of a picture can ask for, and those that they do.
+#[derive(Drop)]
+pub(crate) struct Known {
+    raw: Vec<Vec<u8>>,
+    sequences: Vec<(u8, Sequence)>,
+    details: Vec<(u8, Details)>,
+    /// The numbers of the second kind that are used.
+    used: Vec<u8>,
+    joins: bool,
+}
+/// Where a part of a picture starts, and what it says about its own parts.
+#[derive(Clone, Copy)]
+struct Start {
+    /// Goes up from one part to the next.
+    order: u32,
+    /// Which row of blocks or which tile it is in, whether it is the first one there, and which one is the last of all.
+    part: u32,
+    starts: bool,
+    last: u32,
+    /// How many rows or tiles it says that it goes on to, and whether it has to.
+    places: usize,
+    counts: bool,
+}
+/// Whether this part can come right after the one before, which ends where this one starts.
+fn does_follow(before: Option<Start>, it: &Start) -> bool {
+    let Some(old) = before else { return it.order == 0 };
+    let end = if it.starts { it.part.checked_sub(1) } else { Some(it.part) };
+    let Some(end) = end else { return false };
+    let Some(goes) = end.checked_sub(old.part) else { return false };
+    it.order > old.order && (!old.counts || old.places == goes as usize)
+}
+fn odd<T>() -> Read<T> {
+    unknown(b"a part that belongs to no picture")
+}
+fn rare<T>() -> Read<T> {
+    unknown(b"a rare setting of HEVC")
+}
+impl Known {
+    pub(crate) fn new() -> Known {
+        Known { raw: Vec::new(), sequences: Vec::new(), details: Vec::new(), used: Vec::new(), joins: false }
+    }
+    /// Adds a header. The same one can come more than once, but not another one with its number.
+    pub(crate) fn learn(&mut self, unit: &[u8]) -> Read<()> {
+        let kind = at(unit, 0) / 2;
+        // The outermost header has nothing that isn't in the others, and all else is no header.
+        if kind != 33 && kind != 34 {
+            return Ok(());
+        }
+        for old in &self.raw {
+            if old[..] == *unit {
+                return Ok(());
+            }
+        }
+        if self.raw.len() >= 100 {
+            return rare();
+        }
+        self.raw.push(base::bytes::copy(unit));
+        let d = unescaped(tail(unit, 2));
+        if kind == 33 {
+            let Some((number, new)) = sequence_of(d) else { return rare() };
+            if self.sequence(number).is_some() {
+                return rare();
+            }
+            self.sequences.push((number, new));
+        } else {
+            let Some((of, new)) = detail_of(d, &self.sequences) else { return rare() };
+            if self.detail(new.number).is_some() {
+                return rare();
+            }
+            self.details.push((of, new));
+        }
+        Ok(())
+    }
+    fn sequence(&self, number: u8) -> Option<&Sequence> {
+        for (n, it) in &self.sequences {
+            if *n == number {
+                return Some(it);
+            }
+        }
+        None
+    }
+    fn detail(&self, number: u8) -> Option<&(u8, Details)> {
+        for it in &self.details {
+            if it.1.number == number {
+                return Some(it);
+            }
+        }
+        None
+    }
+    /// Reads the start of a part of a picture up to its last bit. None if it can't be one.
+    fn follow(&mut self, unit: &[u8]) -> Option<Start> {
+        let v = tail(unit, 2);
+        // Longer ones are possible, but no program needs so many places.
+        let mut b = Bits::of(unescaped(base::bytes::part(v, 0, 4000)));
+        let is_film = at(unit, 0) / 2 == 21;
+        let is_first = b.flag()?;
+        b.skip(1)?;
+        let number = b.small_golomb()?;
+        let (of, detail) = self.detail(number)?;
+        let whole = self.sequence(*of)?;
+        let (across, down) = blocks_of(whole)?;
+        let count = across.checked_mul(down)?;
+        let mut from = 0;
+        let mut depends = false;
+        if !is_first {
+            depends = detail.dependent && b.flag()?;
+            from = b.fixed(width_of(count))?;
+        }
+        if from >= count || (from == 0) != is_first {
+            return None;
+        }
+        if !depends {
+            look(&mut b, whole, detail, is_film)?;
+        }
+        let mut places: usize = 0;
+        let mut room: u64 = 0;
+        if detail.waves || detail.tiles.is_some() {
+            places = b.golomb()? as usize;
+            let width = if places > 0 { b.golomb()?.checked_add(1)? as usize } else { 0 };
+            if places > 500 || width > 32 {
+                return None;
+            }
+            for _i in 0..places {
+                room = room.checked_add(b.fixed(width)? as u64)?.checked_add(1)?;
+            }
+        }
+        // A 1, and zeros up to a whole byte.
+        if !b.flag()? {
+            return None;
+        }
+        let end = b.place().checked_add(7)? / 8;
+        let zeros = (end * 8).checked_sub(b.place())?;
+        if b.fixed(zeros)? != 0 {
+            return None;
+        }
+        // All that the places tell apart has to be there, and something behind the last one. They count the 3s too.
+        let left = v.len().checked_sub(end)?.checked_sub(added(v, end))?;
+        if room >= left as u64 {
+            return None;
+        }
+        let (tile, is_corner, order) = tile_at(from, across, down, detail.tiles)?;
+        let row = from.checked_div(across)?;
+        let is_even = detail.tiles.is_some() && !detail.waves;
+        let is_waves = detail.waves && detail.tiles.is_none();
+        if detail.waves && detail.tiles.is_some() {
+            return None;
+        }
+        // Counts what each place is the start of: a row of blocks, or a tile.
+        let (part, starts) = if is_even { (tile, is_corner) } else { (row, from % across == 0) };
+        let last = if is_even { tile_at(count.checked_sub(1)?, across, down, detail.tiles)?.0 } else { down.checked_sub(1)? };
+        self.joins = self.joins || is_film;
+        if !self.used.contains(&number) {
+            self.used.push(number);
+        }
+        Some(Start { order, part, starts, last, places, counts: is_even || is_waves })
+    }
+    /// The parts of one picture: units with their size before them.
+    pub(crate) fn picture(&mut self, d: &[u8], size: usize) -> Read<Vec<Vec<u8>>>
+        requires { 1 ≤ size }
+    {
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        let mut before: Option<Start> = None;
+        let mut first: u8 = 0;
+        // How many headers came with it.
+        let mut count: u8 = 0;
+        let mut c = Cursor::of(d);
+        // size: length .c.d.now - .c.at
+        'units: while !c.is_done() {
+            let len = or_damaged(c.number(size))?;
+            // Some programs fill the end with zeros.
+            if len == 0 && base::bytes::all_zero(c.rest()) {
+                break;
+            }
+            let unit = or_damaged(c.bytes(len))?;
+            let [a, b, ..] = unit else { return damaged() };
+            let kind = *a / 2;
+            // Pictures of other layers, for programs that know more.
+            if kind > 63 || *a % 2 == 1 || *b >= 8 {
+                continue;
+            }
+            match kind {
+                19 | 20 | 21 => {
+                    let unit = trimmed(unit);
+                    let Some(start) = self.follow(unit) else { return odd() };
+                    if !does_follow(before, &start) || (first != 0 && (first == 21) != (kind == 21)) || out.len() >= 600 {
+                        return odd();
+                    }
+                    before = Some(start);
+                    first = kind;
+                    out.push(base::bytes::copy(tail(unit, 2)));
+                }
+                0..=31 => return unknown(b"a picture that is made from others"),
+                33 | 34 => {
+                    if count >= 100 {
+                        return rare();
+                    }
+                    count += 1;
+                    self.learn(unit)?;
+                }
+                _ => {}
+            }
+        }
+        match before {
+            None => no_picture(),
+            Some(it) => if !it.counts || it.places == it.last.checked_sub(it.part).unwrap_or(0) as usize { Ok(out) } else { odd() },
+        }
+    }
+    /// What all pictures that were read need.
+    pub(crate) fn finish(self) -> Read<Hevc> {
+        let mut details: Vec<Details> = Vec::new();
+        let mut of: Option<u8> = None;
+        let (joins, used, sequences) = (self.joins, self.used, self.sequences);
+        let mut all = self.details;
+        // By their numbers.
+        for number in 0..64u8 {
+            if !used.contains(&number) {
+                continue;
+            }
+            let mut n = 0;
+            // size: length .all - .n
+            'known: while n < all.len() && all[n].1.number != number {
+                n += 1;
+            }
+            if n >= all.len() {
+                return rare();
+            }
+            let (from, it) = all.swap_remove(n);
+            if of.is_some() && of != Some(from) {
+                return rare();
+            }
+            of = Some(from);
+            details.push(it);
+        }
+        for (n, it) in sequences {
+            if Some(n) == of {
+                let mut it = it;
+                if !joins {
+                    it.film = None;
+                }
+                if !it.weighted {
+                    it.weights = Vec::new();
+                    'details: for d in &mut details {
+                        d.weights = Vec::new();
+                    }
+                }
+                // Weights that no part of the picture uses, since each has its own.
+                if !has_plain(&details) {
+                    it.weights = Vec::new();
+                }
+                return Ok(Hevc { sequence: it, details });
+            }
+        }
+        rare()
+    }
+}
+/// How many of the largest blocks a picture has side by side, and above each other.
+fn blocks_of(it: &Sequence) -> Option<(u32, u32)> {
+    let across = blocks_in(it.width, it)?;
+    Some((across, blocks_in(it.height, it)?))
+}
+/// How many bits a number below this takes.
+fn width_of(count: u32) -> usize {
+    let mut width: usize = 0;
+    for i in 0..31usize {
+        if (1u32 << i) < count {
+            width = i + 1;
+        }
+    }
+    width
+}
+/// Which tile a block is in, whether it is the first block there, and a number that goes up in the order of coding.
+fn tile_at(from: u32, across: u32, down: u32, tiles: Option<Tiles>) -> Option<(u32, bool, u32)> {
+    let (x, y) = (from.checked_rem(across)?, from.checked_div(across)?);
+    let Some(it) = tiles else { return Some((0, from == 0, from)) };
+    let (mut column, mut row) = (0, 0);
+    for i in 0..=it.columns as u32 {
+        if start_of(i, it.columns, across)? <= x {
+            column = i;
+        }
+    }
+    for i in 0..=it.rows as u32 {
+        if start_of(i, it.rows, down)? <= y {
+            row = i;
+        }
+    }
+    let (left, right) = (start_of(column, it.columns, across)?, start_of(column.checked_add(1)?, it.columns, across)?);
+    let (top, bottom) = (start_of(row, it.rows, down)?, start_of(row.checked_add(1)?, it.rows, down)?);
+    // All tiles above, those on the left in the same row, and what comes before in this one.
+    let above = top.checked_mul(across)?;
+    let beside = bottom.checked_sub(top)?.checked_mul(left)?;
+    let inside = y.checked_sub(top)?.checked_mul(right.checked_sub(left)?)?.checked_add(x.checked_sub(left)?)?;
+    let order = above.checked_add(beside)?.checked_add(inside)?;
+    let tile = row.checked_mul(it.columns as u32 + 1)?.checked_add(column)?;
+    Some((tile, x == left && y == top, order))
+}
+/// Reads how a part of a picture looks: how coarse it is, and how its edges are smoothed. None if it is made from others.
+fn look(b: &mut Bits, whole: &Sequence, detail: &Details, is_film: bool) -> Option<()> {
+    if b.golomb()? != 2 {
+        return None;
+    }
+    b.skip(if detail.output { 1 } else { 0 })?;
+    b.skip(if whole.separate { 2 } else { 0 })?;
+    if is_film {
+        let film = whole.film?;
+        b.skip((film.count as usize).checked_add(4)?)?;
+        if b.flag()? {
+            // One of the lists of the whole film, all of which are empty here.
+            if b.fixed(width_of(film.near as u32))? >= film.near as u32 {
+                return None;
+            }
+        } else {
+            // A list of its own, which has to be empty too.
+            if film.near > 0 && b.flag()? {
+                return None;
+            }
+            if b.golomb()? != 0 || b.golomb()? != 0 {
+                return None;
+            }
+        }
+        b.skip(if film.motion { 1 } else { 0 })?;
+    }
+    let mut smooth = false;
+    if whole.offsets {
+        smooth = b.flag()?;
+        if whole.chroma != 0 && !whole.separate {
+            smooth = b.flag()? || smooth;
+        }
+    }
+    let mut most = 1;
+    if detail.own {
+        most = 3;
+    }
+    'qualities: for _i in 0..most {
+        if b.golomb()? > 128 {
+            return None;
+        }
+    }
+    let (can, mut off) = match detail.edges {
+        Some(it) => (it.own, it.off),
+        None => (false, false),
+    };
+    if can && b.flag()? {
+        off = b.flag()?;
+        if !off && (b.golomb()? > 12 || b.golomb()? > 12) {
+            return None;
+        }
+    }
+    if detail.across && (smooth || !off) {
+        b.skip(1)?;
+    }
+    Some(())
+}
+/// How many of the largest blocks it takes for so many pixels.
+fn blocks_in(size: u32, it: &Sequence) -> Option<u32> {
+    let power = it.block.checked_add(it.blocks)?;
+    if power > 6 || size == 0 {
+        return None;
+    }
+    size.checked_sub(1)?.checked_div(8u32 << power)?.checked_add(1)
+}
+/// All headers in the settings of a picture.
+pub(crate) fn headers_of(v: &[u8]) -> Read<Vec<&[u8]>> {
+    let mut out: Vec<&[u8]> = Vec::new();
+    let mut from: usize = 23;
+    for _i in 0..at(v, 22) {
+        from = or_damaged(from.checked_add(1))?;
+        let count = or_damaged(be16(v, from))?;
+        from = or_damaged(from.checked_add(2))?;
+        'units: for _j in 0..count {
+            let len = or_damaged(be16(v, from))?;
+            from = or_damaged(from.checked_add(2))?;
+            out.push(or_damaged(exact(v, from, len))?);
+            from = or_damaged(from.checked_add(len))?;
+        }
+    }
+    Ok(out)
+}
+/// How many 3s `escaped` put into the first bytes, of which there are `count` without them.
+fn added(d: &[u8], count: usize) -> usize {
+    let mut n: usize = 0;
+    let mut zeros: u8 = 0;
+    let mut left = count;
+    for &b in d {
+        if left == 0 {
+            break;
+        }
+        if zeros > 1 && b == 3 {
+            zeros = 0;
+            if n < d.len() {
+                n += 1;
+            }
+            continue;
+        }
+        zeros = if b != 0 { 0 } else if zeros < 2 { zeros + 1 } else { 2 };
+        left -= 1;
+    }
+    n
+}
+/// A part of a picture without what can stand behind its end: zeros, with a 3 after every two.
+fn trimmed(unit: &[u8]) -> &[u8] {
+    let mut n = unit.len();
+    // size: .n
+    'zeros: while n > 2 {
+        let last = at(unit, n - 1);
+        if last != 0 && (last != 3 || at(unit, n - 2) != 0 || at(unit, n - 3) != 0) {
+            break;
+        }
+        n -= 1;
+    }
+    base::bytes::part(unit, 0, n)
+}

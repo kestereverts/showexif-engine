@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements, with_powers
+from native.List use drop-drop, get_elem?-eq-get_or, length-append, length-drop, length-take
+from std.List use append-nil, append_assoc
+from RattleGenerated.Prelude use inl, inr
+from std.Path use ap, sym, ◌∙◌
+use Rattle.copies.specs.Heif as heif
+from Rattle.copies.crate.needs use heif_write-setting-returns-goal
+pub mod Excluded
+
+pub ruleset default_tactic = (with_powers, with_elements, append-nil, append_assoc, length-append, length-drop, length-take)
+
+-- The tactic looks into the settings themselves, which are long. It is enough to see which of the three kinds they are.
+pub heif_write-setting-returns {𝓁} : heif_write-setting-returns-goal {𝓁}
+heif_write-setting-returns known = elim known.match-it.branch [
+  | inl way ↦ way.value-is ∙ (way.hevc_box.ensures.value ∙ sym (ap heif.setting way.in-Slices.is))
+  | inr rest ↦ elim rest [
+    | inl way ↦ way.value-is ∙ (way.av1_box.ensures.value ∙ sym (ap heif.setting way.in-Layers.is))
+    | inr way ↦ way.value-is ∙ (way.new.ensures.value ∙ sym (ap heif.setting way.in-Photo.is)) ] ]

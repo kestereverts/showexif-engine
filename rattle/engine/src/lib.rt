@@ -1,0 +1,441 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Reads photo metadata the way ExifTool does.
+
+#![total]
+
+mod binary;
+mod boxes;
+mod canon;
+mod cbor;
+mod charset;
+mod cleaning;
+mod compose;
+mod containers;
+mod doubts;
+mod exif;
+mod flashpix;
+mod flir;
+mod functions;
+mod google;
+mod gopro;
+mod heif;
+mod icc;
+mod items;
+mod jpeg;
+mod json;
+mod json_read;
+mod keys;
+mod kodak;
+mod makernotes;
+mod makers;
+mod mini;
+mod named;
+mod nikon;
+mod numbers;
+mod photoshop;
+mod places;
+mod plist;
+mod png;
+mod psd;
+mod raw;
+mod raw_dng;
+mod raw_fuji;
+mod raw_ifd;
+mod raw_sigma;
+mod read;
+mod samples;
+mod samsung;
+mod segments;
+mod services;
+mod small;
+mod sony;
+mod tags;
+mod tiff;
+mod trailers;
+mod vm;
+mod xmp;
+mod xmp_names;
+mod xmp_structs;
+mod xmp_tags;
+mod xmp_text;
+
+use cities::Cities;
+pub use cleaning::clean;
+use regex::{Regex, State};
+use store::{Store, Text, V};
+
+/// The member of a hash that lists its keys in order.
+pub(crate) const ORDER: &[u8] = b"_ordered_keys_";
+/// How deeply calls may be nested in all: directories in directories, code that calls functions, and so on. It also
+/// bounds the stack.
+pub(crate) const DEPTH: usize = 1500;
+
+/// How a piece of code ends, other than by reaching its end.
+#[derive(Clone, Copy)]
+pub(crate) enum Flow {
+    /// The values are in `Et::returned`.
+    Return,
+    /// Of the loop with this label. 0 for the innermost.
+    Next(u32),
+    Last(u32),
+    /// An error. If the message is empty, it is the value in `Et::death`.
+    Die(&'static [u8]),
+}
+/// The variables of a piece of code: where they start in `Et::stack`, and whether its caller wants a list.
+#[derive(Clone, Copy)]
+pub(crate) struct Frame {
+    from: usize,
+    list: bool,
+}
+/// A pattern that was compiled before.
+#[derive(Drop)]
+pub struct Pattern {
+    key: u32,
+    flags: u32,
+    text: Vec<u8>,
+    regex: Regex,
+}
+
+/// Where a directory of tags is, and what is known about it.
+#[derive(Clone, Copy)]
+pub(crate) struct Dir<'a> {
+    pub data: &'a [u8],
+    /// Position of `data` in the file, relative to `base`.
+    pub data_pos: i64,
+    pub start: i64,
+    pub len: Option<i64>,
+    /// Added to offsets to get a file position.
+    pub base: i64,
+    /// The file (or embedded file) to read values from that lie outside `data`.
+    pub raf: Option<&'a [u8]>,
+    pub name: Text,
+    pub parent: Text,
+    /// Name of the tag that holds this directory.
+    pub label: Text,
+    pub info: Option<u32>,
+    pub multi: Option<bool>,
+    pub not_dup: bool,
+    pub fix_base: bool,
+    pub no_fix_base: bool,
+    pub entry_based: bool,
+    pub zero_offset_ok: bool,
+    pub maker_addr: Option<i64>,
+    pub fix_offsets: Option<u32>,
+    pub ignore_prop: V,
+    /// This is not true XMP: do not try to build structures from it.
+    pub no_struct: bool,
+    /// Offset of the end of a trailer from the end of the file, and its length once known.
+    pub offset: usize,
+    pub found: Option<(usize, usize)>,
+    pub dir_end: i64,
+    pub bytes_from_end: i64,
+    pub mixed_tags: bool,
+    pub fixed_by: Option<i64>,
+    pub relative: bool,
+}
+impl<'a> Dir<'a> {
+    pub fn new(data: &'a [u8]) -> Dir<'a> {
+        Dir {
+            data,
+            data_pos: 0,
+            start: 0,
+            len: None,
+            base: 0,
+            raf: None,
+            name: store::EMPTY,
+            parent: store::EMPTY,
+            label: store::EMPTY,
+            info: None,
+            multi: None,
+            not_dup: false,
+            fix_base: false,
+            no_fix_base: false,
+            entry_based: false,
+            zero_offset_ok: false,
+            maker_addr: None,
+            fix_offsets: None,
+            ignore_prop: V::Undef,
+            no_struct: false,
+            offset: 0,
+            found: None,
+            dir_end: 0,
+            bytes_from_end: 0,
+            mixed_tags: false,
+            fixed_by: None,
+            relative: false,
+        }
+    }
+    /// How long its data is, as a signed number.
+    pub fn end(&self) -> i64
+        ensures low { pos 0 ≤ℤ result }
+        ensures high { result ≤ℤ pos 2147483647 }
+    {
+        vm::length(self.data.len())
+    }
+    pub fn size(&self) -> i64 {
+        self.len.unwrap_or(self.end().wrapping_sub(self.start))
+    }
+    /// The bytes of the directory itself.
+    pub fn bytes(&self) -> &'a [u8] {
+        base::bytes::part(self.data, base::bytes::size(self.start), base::bytes::size(self.size()))
+    }
+    /// Skips a header, and makes offsets relative to `base` in it.
+    pub fn skip(self, start: i64, base: Option<i64>) -> Dir<'a> {
+        let mut dir = self;
+        dir.start = start;
+        dir.len = Some(dir.end().wrapping_sub(start));
+        if let Some(b) = base {
+            dir.base = dir.data_pos.wrapping_add(b);
+            dir.data_pos = b.wrapping_neg();
+        }
+        dir
+    }
+}
+
+/// A tag that was found.
+#[derive(Clone, Copy)]
+pub(crate) struct Found {
+    /// The name, with a number after it for copies: `Model (1)`.
+    pub key: Text,
+    /// Whether it is still there.
+    pub live: bool,
+    pub value: V,
+    pub info: u32,
+    pub order: i64,
+    pub priority: Option<i64>,
+    pub g0: Option<Text>,
+    pub g1: Option<Text>,
+    pub g3: Option<Text>,
+    /// The value after ValueConv, and after PrintConv, once they are known.
+    pub both: Option<(V, V)>,
+    pub no_list_del: bool,
+    /// The values of a list, as the number of a list in the store.
+    pub no_list: Option<u32>,
+    /// The path to the field of a structure that this XMP value belongs to: a list of lists.
+    pub props: Option<u32>,
+    /// The fraction as stored, for the few calculations that need it.
+    pub rational: Option<Text>,
+    /// The units of GoPro's measurements: a text or a list.
+    pub units: V,
+}
+
+/// What `tag_info` finds.
+#[derive(Clone, Copy)]
+pub(crate) enum Lookup {
+    Definition(u32),
+    /// The value is needed to tell which definition applies.
+    NeedsValue,
+    Nothing,
+}
+
+/// What stands for the ExifTool object in code, and for its internal hashes.
+pub(crate) const SELF: u8 = 0;
+pub(crate) const VALUE: u8 = 1;
+pub(crate) const TAG_INFO: u8 = 2;
+pub(crate) const TAG_EXTRA: u8 = 3;
+pub(crate) const OPTIONS: u8 = 4;
+/// Stands for ExifTool's LimitLongValues, the default PrintConv of unknown tags.
+pub(crate) const LIMIT: u32 = 255;
+
+/// The state while reading a file.
+#[derive(Drop)]
+pub struct Et<'f> {
+    pub(crate) s: Store,
+    pub(crate) patterns: Vec<Pattern>,
+    /// Which pieces of code need a tag's value: 0 if that isn't known yet, 1 for no and 2 for yes.
+    pub(crate) uses_value: Vec<u8>,
+
+    // The evaluator.
+    pub(crate) matched: State,
+    pub(crate) stack: Vec<V>,
+    pub(crate) captures: Vec<Option<Text>>,
+    pub(crate) topic: V,
+    pub(crate) error: V,
+    pub(crate) sort: (V, V),
+    /// Where the last `//g` match of a variable or an item of a list ended.
+    pub(crate) positions: Vec<(u64, usize)>,
+    /// References to items of lists that were passed to a function: the list, the item and the scalar.
+    pub(crate) loans: Vec<(u32, usize, u32)>,
+    pub(crate) returned: Vec<V>,
+    pub(crate) death: V,
+    pub(crate) warning: Option<Text>,
+    /// Texts that aren't numbers but were used as such, and the key of the tag that is converted.
+    pub(crate) numbers_of: Vec<Text>,
+    pub(crate) converted: Text,
+    /// Why the function of ExifTool that was called last failed.
+    pub(crate) failed: Option<&'static [u8]>,
+    pub(crate) calls: usize,
+    pub(crate) fuel: u32,
+
+    // The file, and what is known of it.
+    pub(crate) file: &'f [u8],
+    pub(crate) file_name: Text,
+    pub(crate) big: bool,
+    pub(crate) tags: Vec<Found>,
+    /// Finds a tag by its key: numbers of `tags`, plus one, at a place that depends on the key.
+    pub(crate) index: Vec<u32>,
+    pub(crate) members: u32,
+    pub(crate) duplicates: u32,
+    pub(crate) path: Vec<Text>,
+    pub(crate) dir_name: Text,
+    pub(crate) doc_num: Option<Text>,
+    pub(crate) doc_count: i64,
+    pub(crate) base: i64,
+    pub(crate) set_group0: Option<Text>,
+    pub(crate) set_group1: Option<Text>,
+    /// Definitions of lists, and the tag that has the items.
+    pub(crate) list_tags: Vec<(u32, u32)>,
+    pub(crate) no_list: bool,
+    pub(crate) priority_dir: Text,
+    pub(crate) low_priority: Vec<Text>,
+    /// The positions of directories that were read, in order, and their names.
+    pub(crate) processed: Vec<(i64, Text)>,
+    /// The positions of directories outside the block that points to them, and how often each was read.
+    pub(crate) outside: Vec<(i64, u32)>,
+    /// The positions of the directories of a CRW file.
+    pub(crate) crw_places: Vec<usize>,
+    /// Which hashes of Composite tags name a tag: its key, the hash and the member.
+    pub(crate) comp_keys: Vec<(Text, u32, Text)>,
+    pub(crate) warned: Vec<(Text, i64)>,
+    pub(crate) no_unknown: bool,
+    /// Lower-case name of the one binary tag to extract, if any.
+    pub(crate) request: Option<Text>,
+    pub(crate) building: bool,
+    /// Groups that RawConv chose for the tag.
+    pub(crate) raw_groups: Option<(Text, Text)>,
+    /// Values of the tags that the current Composite tag is made from: converted, printed and raw.
+    pub(crate) composite: Option<(V, V, V)>,
+    pub(crate) exif: Text,
+    /// Set by code that corrects the position of a value: the position, and the end of the values so far.
+    pub(crate) fixed_offset: Option<(i64, i64)>,
+    /// The file names a place, but there was no list of cities to look it up in.
+    pub(crate) wants_cities: bool,
+    /// Bytes of large values that were copied out of the file so far.
+    pub(crate) spent: usize,
+    pub(crate) heif: heif::Heif,
+    pub(crate) xmp: xmp::XmpState,
+    pub(crate) counts: raw::Counts,
+    pub(crate) fpxr: flashpix::Fpxr,
+    pub(crate) cities: Option<&'f Cities>,
+}
+
+/// What stays from one file to the next: the tables, and patterns that were compiled.
+#[derive(Drop)]
+pub struct Engine {
+    store: Store,
+    patterns: Vec<Pattern>,
+    uses_value: Vec<u8>,
+}
+impl Engine {
+    pub fn new(tables: &'static [u8]) -> Engine {
+        Engine { store: Store::new(tables), patterns: Vec::new(), uses_value: Vec::new() }
+    }
+}
+impl<'f> Et<'f> {
+    pub fn new(engine: Engine, file: &'f [u8], name: &[u8]) -> Et<'f> {
+        let Engine { store, patterns, uses_value } = engine;
+        let mut s = store;
+        s.reset();
+        let file_name = s.keep(name);
+        let (members, duplicates) = (new_hash(&mut s), new_hash(&mut s));
+        let preview = s.keep(b"PreviewIFD");
+        let mut low_priority = Vec::new();
+        low_priority.push(preview);
+        let mut et = Et {
+            s,
+            patterns,
+            uses_value,
+            matched: State::new(),
+            stack: Vec::new(),
+            captures: Vec::new(),
+            topic: V::Undef,
+            error: V::Undef,
+            sort: (V::Undef, V::Undef),
+            positions: Vec::new(),
+            loans: Vec::new(),
+            returned: Vec::new(),
+            death: V::Undef,
+            warning: None,
+            numbers_of: Vec::new(),
+            converted: store::EMPTY,
+            failed: None,
+            calls: 0,
+            fuel: vm::FUEL,
+            file,
+            file_name,
+            // What ExifTool assumes until some data says otherwise.
+            big: true,
+            tags: Vec::new(),
+            index: Vec::new(),
+            members,
+            duplicates,
+            path: Vec::new(),
+            dir_name: store::EMPTY,
+            doc_num: None,
+            doc_count: 0,
+            base: 0,
+            set_group0: None,
+            set_group1: None,
+            list_tags: Vec::new(),
+            no_list: false,
+            priority_dir: store::EMPTY,
+            low_priority,
+            processed: Vec::new(),
+            outside: Vec::new(),
+            crw_places: Vec::new(),
+            comp_keys: Vec::new(),
+            warned: Vec::new(),
+            no_unknown: false,
+            request: None,
+            building: false,
+            raw_groups: None,
+            composite: None,
+            exif: store::EMPTY,
+            fixed_offset: None,
+            wants_cities: false,
+            spent: 0,
+            heif: heif::Heif::new(),
+            xmp: xmp::XmpState::new(),
+            counts: raw::Counts::new(),
+            fpxr: flashpix::Fpxr::new(),
+            cities: None,
+        };
+        let names: [&[u8]; 6] = [b"Make", b"Model", b"CameraType", b"FileType", b"TIFF_TYPE", b"FILE_TYPE"];
+        for &k in &names {
+            et.set(k, V::Str(store::EMPTY));
+        }
+        et
+    }
+    /// Gives back what stays.
+    pub fn into_engine(self) -> Engine {
+        let Et { s, patterns, uses_value, .. } = self;
+        Engine { store: s, patterns, uses_value }
+    }
+}
+fn new_hash(s: &mut Store) -> u32 {
+    match s.hash() {
+        V::Hash(h) => h,
+        _ => 0xffff_ffff,
+    }
+}
+
+/// All tags of a file, in ExifTool's JSON format, and whether the list of cities would add to them.
+pub fn read<'f>(engine: Engine, file: &'f [u8], name: &[u8], cities: Option<&'f Cities>) -> (Engine, Vec<u8>, bool) {
+    let mut et = Et::new(engine, file, name);
+    et.cities = cities;
+    et.read(DEPTH);
+    let json = et.to_json(DEPTH);
+    let wants = et.wants_cities;
+    (et.into_engine(), json, wants)
+}
+/// One embedded picture. Empty if the file has none by that name.
+pub fn extract(engine: Engine, file: &[u8], name: &[u8], tag: &[u8]) -> (Engine, Vec<u8>) {
+    let mut et = Et::new(engine, file, name);
+    et.request = Some(et.s.keep(&base::bytes::lower(tag)));
+    et.read(DEPTH);
+    let v = et.value_of(tag, DEPTH);
+    let v = et.s.deref(v);
+    let out = et.s.text_of(v);
+    (et.into_engine(), out)
+}

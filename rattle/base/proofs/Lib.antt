@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements, with_powers
+from native.List use
+    drop-take, drop_of_length-le, get_elem?-eq-none, length-append, length-drop, length-take, take-length, take-nil,
+    take_of_length-le
+from std.List use append-nil, append_assoc
+
+pub ruleset default_tactic = (with_powers, with_elements, append-nil, append_assoc, length-append, length-drop, length-take,
+    take-length, take_of_length-le, drop_of_length-le, drop-take, get_elem?-eq-none, take-nil)

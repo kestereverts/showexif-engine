@@ -1,0 +1,1006 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Takes the picture out of a HEIC or AVIF file. What this gives is checked again, so a mistake here can only lose something,
+//! not let anything through.
+
+use crate::bmff::{Cursor, Place, boxes, inside, version};
+use crate::fail::{Read, damaged, fail, no_picture, or_damaged, unknown};
+use crate::gain_map::Fact;
+use crate::heif::{BRANDS, Clip, Coded, Grid, Heif, Helper, Picture, Style, Toned, USES, View, screen};
+use crate::hevc::Known;
+use crate::{av1, gain_map, hevc, jpeg_read};
+use base::bytes::{at, be16, be32, copy, cut, exact, part, tail, u16_at, u32_at};
+use base::write::add;
+use std::cmp::Ordering;
+
+/// Of how the contents are stored, or how they are coded.
+fn unsupported<T>(what: &[u8]) -> Read<T> {
+    let mut why = copy(b"The file stores its ");
+    why.extend_from_slice(what);
+    why.extend_from_slice(b" in a way that is not supported");
+    Err(why)
+}
+
+// ---------------------------------------------------------------- lists in order
+
+fn order(a: (usize, usize), b: (usize, usize)) -> Ordering {
+    if a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) {
+        Ordering::Less
+    } else if a.0 == b.0 && a.1 == b.1 {
+        Ordering::Equal
+    } else {
+        Ordering::Greater
+    }
+}
+/// How many pairs of a sorted list have a first number below this one.
+fn before(list: &[(usize, usize)], first: usize) -> usize
+    ensures { result ≤ length list.now }
+{
+    let mut low = 0;
+    let mut high = list.len();
+    // inv: (.low ≤ .high) × (.high ≤ length .list.now)
+    // size: .high - .low
+    'halves: while low < high {
+        let middle = low + (high - low) / 2;
+        if list[middle].0 < first {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+/// The second numbers of all pairs with this first one.
+fn all_with(list: &[(usize, usize)], first: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut n = before(list, first);
+    // size: length .list - .n
+    'same: while n < list.len() && list[n].0 == first {
+        out.push(list[n].1);
+        n += 1;
+    }
+    out
+}
+
+// ---------------------------------------------------------------- the tables of the file
+
+/// An item as the file has it.
+#[derive(Drop)]
+struct Entry {
+    id: usize,
+    kind: [u8; 4],
+    is_xmp: bool,
+    is_locked: bool,
+    /// Where its contents are: 0 for places in the file, 1 for places in a box of the tables, and what else there is.
+    method: usize,
+    pieces: Vec<(usize, usize)>,
+    /// Numbers of properties, and whether a program has to know them.
+    looks: Vec<(usize, bool)>,
+}
+/// That one item has something to do with others.
+#[derive(Drop)]
+struct Link {
+    kind: [u8; 4],
+    from: usize,
+    to: Vec<usize>,
+}
+#[derive(Drop)]
+struct File<'a> {
+    d: &'a [u8],
+    brands: &'a [u8],
+    main: usize,
+    items: Vec<Entry>,
+    /// Where each item is in the list, by its number.
+    index: Vec<(usize, usize)>,
+    properties: Vec<Place>,
+    links: Vec<Link>,
+    /// Which links start and end at each item.
+    from: Vec<(usize, usize)>,
+    to: Vec<(usize, usize)>,
+    groups: Vec<(bool, Vec<usize>)>,
+}
+
+/// The only box of this kind. Programs differ in which one of two they use.
+fn only(list: &[Place], kind: &[u8]) -> Read<Option<Place>> {
+    let mut found: Option<Place> = None;
+    for &b in list {
+        if b.is(kind) {
+            if found.is_some() {
+                return unsupported(b"contents");
+            }
+            found = Some(b);
+        }
+    }
+    Ok(found)
+}
+/// The table of contents, and what the file says about itself.
+fn outline(d: &[u8]) -> Read<(Place, &[u8])> {
+    let list = boxes(d, 0, d.len())?;
+    let mut brands: &[u8] = b"";
+    for &b in &list {
+        // Tracks have times, names and data of their own.
+        if b.is(b"moov") || b.is(b"moof") {
+            return fail(b"Clean copies of moving pictures in this format are not supported");
+        }
+        if b.is(b"mini") {
+            return unsupported(b"contents");
+        }
+        if b.is(b"ftyp") {
+            brands = b.body(d);
+        }
+    }
+    match only(&list, b"meta")? {
+        Some(meta) => Ok((meta, brands)),
+        None => fail(b"The file has no list of its contents"),
+    }
+}
+/// A number of an item, which has two or four bytes.
+fn id(c: &mut Cursor<'_>, wide: bool) -> Option<usize> {
+    c.number(if wide { 4 } else { 2 })
+}
+fn entry(d: &[u8], b: Place) -> Option<Entry> {
+    let v = version(d, b);
+    if !b.is(b"infe") || (v != 2 && v != 3) {
+        return None;
+    }
+    let mut c = Cursor::of(b.body(d));
+    c.number(4)?;
+    let id = id(&mut c, v == 3)?;
+    let is_locked = c.number(2)? != 0;
+    let [k, l, m, n] = c.bytes(4)? else { return None };
+    let kind = [*k, *l, *m, *n];
+    // The name of an item is for people. After that comes what kind of text it is, and whether it is packed.
+    let more = cut(c.rest(), 0).1;
+    let mut is_xmp = false;
+    if let Some(more) = more {
+        let (content, packed) = cut(more, 0);
+        is_xmp = kind[..] == *b"mime" && content == b"application/rdf+xml" && at(packed.unwrap_or(b""), 0) == 0;
+    }
+    Some(Entry { id, kind, is_xmp, is_locked, method: 0, pieces: Vec::new(), looks: Vec::new() })
+}
+fn entries(d: &[u8], b: Place) -> Read<Vec<Entry>> {
+    let mut out: Vec<Entry> = Vec::new();
+    for &e in &inside(d, b, if version(d, b) == 0 { 6 } else { 8 })? {
+        match entry(d, e) {
+            Some(it) => out.push(it),
+            None => return unsupported(b"contents"),
+        }
+    }
+    Ok(out)
+}
+fn find(index: &[(usize, usize)], id: usize) -> Option<usize> {
+    let &(found, n) = index.get(before(index, id))?;
+    if found == id { Some(n) } else { None }
+}
+/// Reads where all items are. `store` is the box that some of them are in.
+fn locate(d: &[u8], b: Place, store: Option<Place>, items: &mut Vec<Entry>, index: &[(usize, usize)]) -> Option<()> {
+    let v = version(d, b);
+    let mut c = Cursor::of(b.body(d));
+    c.number(4)?;
+    let sizes = c.number(2)?;
+    let (offset, length, base) = (sizes / 4096 % 16, sizes / 256 % 16, sizes / 16 % 16);
+    let index_size = if v == 0 { 0 } else { sizes % 16 };
+    if v > 2 || offset > 8 || length > 8 || base > 8 || index_size > 8 {
+        return None;
+    }
+    let count = id(&mut c, v == 2)?;
+    'items: for _i in 0..count {
+        let item = id(&mut c, v == 2)?;
+        let mut method = if v == 0 { 0 } else { c.number(2)? % 16 };
+        // Contents in another file.
+        if c.number(2)? != 0 {
+            method = 15;
+        }
+        let mut start = c.number(base)?;
+        let mut end = d.len();
+        if method == 1 {
+            start = start.checked_add(store?.start)?;
+            end = store?.end;
+        }
+        let count = c.number(2)?;
+        // Many pieces that take no room in this table would take very much of it here.
+        if count > 1 && offset + length + index_size == 0 {
+            return None;
+        }
+        let mut pieces: Vec<(usize, usize)> = Vec::new();
+        'pieces: for _j in 0..count {
+            c.number(index_size)?;
+            let from = start.checked_add(c.number(offset)?)?;
+            let len = c.number(length)?;
+            // No length means everything.
+            pieces.push((from, if len == 0 { end.checked_sub(from)? } else { len }));
+        }
+        if let Some(it) = items.get_mut(find(index, item)?) {
+            it.method = method;
+            it.pieces = pieces;
+        }
+    }
+    Some(())
+}
+/// Reads which item has which properties.
+fn assign(d: &[u8], b: Place, items: &mut Vec<Entry>, index: &[(usize, usize)]) -> Option<()> {
+    let v = version(d, b);
+    let mut c = Cursor::of(b.body(d));
+    let is_wide = c.number(4)? % 2 == 1;
+    let count = c.number(4)?;
+    'items: for _i in 0..count {
+        let item = id(&mut c, v > 0)?;
+        let count = c.number(1)?;
+        let mut looks: Vec<(usize, bool)> = Vec::new();
+        'looks: for _j in 0..count {
+            let n = c.number(if is_wide { 2 } else { 1 })?;
+            let top: usize = if is_wide { 32768 } else { 128 };
+            // The first one has number 1. 0 stands for none.
+            if let Some(n2) = (n % top).checked_sub(1) {
+                looks.push((n2, n >= top));
+            }
+        }
+        // Groups can have properties too.
+        if let Some(n) = find(index, item) {
+            if let Some(it) = items.get_mut(n) {
+                it.looks = looks;
+            }
+        }
+    }
+    Some(())
+}
+fn link(d: &[u8], b: Place, wide: bool) -> Option<Link> {
+    let mut c = Cursor::of(b.body(d));
+    let from = id(&mut c, wide)?;
+    let count = c.number(2)?;
+    let mut to: Vec<usize> = Vec::new();
+    for _i in 0..count {
+        to.push(id(&mut c, wide)?);
+    }
+    Some(Link { kind: b.kind, from, to })
+}
+fn group(d: &[u8], b: Place) -> Option<(bool, Vec<usize>)> {
+    let mut c = Cursor::of(b.body(d));
+    c.number(4)?;
+    c.number(4)?;
+    let count = c.number(4)?;
+    let mut items: Vec<usize> = Vec::new();
+    // A group of more than these is no choice and no pair.
+    for _i in 0..(if count < 8 { count } else { 8 }) {
+        items.push(c.number(4)?);
+    }
+    Some((b.is(b"ster"), items))
+}
+fn open(d: &[u8]) -> Read<File<'_>> {
+    let (meta, brands) = outline(d)?;
+    let list = inside(d, meta, 4)?;
+    let Some(info) = only(&list, b"iinf")? else { return fail(b"The file has no list of its contents") };
+    let mut items = entries(d, info)?;
+    let mut index: Vec<(usize, usize)> = Vec::new();
+    let mut n: usize = 0;
+    for it in &items {
+        index.push((it.id, n));
+        n = or_damaged(n.checked_add(1))?;
+    }
+    index.sort_unstable_by(|a, b| order(*a, *b));
+
+    let Some(places) = only(&list, b"iloc")? else { return fail(b"The file has no table of contents") };
+    if locate(d, places, only(&list, b"idat")?, &mut items, &index).is_none() {
+        return damaged();
+    }
+    let mut properties: Vec<Place> = Vec::new();
+    if let Some(b) = only(&list, b"iprp")? {
+        let parts = inside(d, b, 0)?;
+        if let Some(b) = only(&parts, b"ipco")? {
+            properties = inside(d, b, 0)?;
+        }
+        for &p in &parts {
+            if p.is(b"ipma") {
+                or_damaged(assign(d, p, &mut items, &index))?;
+            }
+        }
+    }
+    let mut links: Vec<Link> = Vec::new();
+    if let Some(b) = only(&list, b"iref")? {
+        'links: for &l in &inside(d, b, 4)? {
+            links.push(or_damaged(link(d, l, version(d, b) > 0))?);
+        }
+    }
+    let (mut from, mut to): (Vec<(usize, usize)>, Vec<(usize, usize)>) = (Vec::new(), Vec::new());
+    let mut n: usize = 0;
+    'ends: for l in &links {
+        from.push((l.from, n));
+        'each: for &id in &l.to {
+            to.push((id, n));
+        }
+        n = or_damaged(n.checked_add(1))?;
+    }
+    from.sort_unstable_by(|a, b| order(*a, *b));
+    to.sort_unstable_by(|a, b| order(*a, *b));
+    let mut groups: Vec<(bool, Vec<usize>)> = Vec::new();
+    if let Some(b) = only(&list, b"grpl")? {
+        'groups: for &g in &inside(d, b, 0)? {
+            if g.is(b"ster") || g.is(b"altr") {
+                groups.push(or_damaged(group(d, g))?);
+            }
+        }
+    }
+    let Some(main) = only(&list, b"pitm")? else { return no_picture() };
+    let main = or_damaged(id_at(d, main))?;
+    Ok(File { d, brands, main, items, index, properties, links, from, to, groups })
+}
+fn id_at(d: &[u8], b: Place) -> Option<usize> {
+    let mut c = Cursor::of(b.body(d));
+    c.number(4)?;
+    id(&mut c, version(d, b) > 0)
+}
+
+impl<'a> File<'a> {
+    /// The items that this one has a link of this kind to.
+    fn linked(&self, id: usize, kind: &[u8]) -> &[usize] {
+        for &n in &all_with(&self.from, id) {
+            if let Some(l) = self.links.get(n) {
+                if l.kind[..] == *kind {
+                    return &l.to;
+                }
+            }
+        }
+        &[]
+    }
+    /// What this helper is for. None if that isn't known, and then it can go.
+    fn helper(&self, it: &Entry) -> Option<u8> {
+        if it.kind[..] == *b"tmap" {
+            return None;
+        }
+        for &(n, _) in &it.looks {
+            if let Some(&p) = self.properties.get(n) {
+                if p.is(b"auxC") {
+                    return use_of(tail(p.body(self.d), 4));
+                }
+            }
+        }
+        None
+    }
+    /// All contents of an item. Items may share bytes, but not so often that all copies together are much larger than the
+    /// file: `left` is how much there may still be.
+    fn data(&self, it: &Entry, left: &mut usize) -> Read<Vec<u8>> {
+        if it.is_locked || it.method > 1 {
+            return unsupported(b"contents");
+        }
+        let mut out: Vec<u8> = Vec::new();
+        for &(from, len) in &it.pieces {
+            *left = or_damaged(left.checked_sub(len))?;
+            add(&mut out, or_damaged(exact(self.d, from, len))?);
+        }
+        Ok(out)
+    }
+}
+/// Which of `USES` a name is.
+fn use_of(v: &[u8]) -> Option<u8> {
+    let name = cut(v, 0).0;
+    let mut list: &[u8] = &USES;
+    for n in 0..7u8 {
+        let (it, rest) = cut(list, 0);
+        if it == name {
+            return Some(n);
+        }
+        list = rest?;
+    }
+    None
+}
+fn is_coded(kind: &[u8]) -> bool {
+    match kind {
+        b"hvc1" | b"hev1" | b"av01" | b"jpeg" | b"grid" | b"iden" => true,
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------- how pictures look
+
+/// The four letters of each brand that is known, in the order of the list. The first one decides what programs call the file.
+fn brands(v: &[u8], is_av1: bool) -> (u8, Vec<u8>) {
+    let mut first = if is_av1 { 5 } else { 0 };
+    let mut others: Vec<u8> = Vec::new();
+    for n in 0..15u8 {
+        let it = part(&BRANDS, 4 * n as usize, 4);
+        if part(v, 0, 4) == it {
+            first = n;
+        }
+        let mut from: usize = 8;
+        // size: length .v - .from
+        'brands: while from < v.len() {
+            if part(v, from, 4) == it {
+                others.push(n);
+                break;
+            }
+            from += 4;
+        }
+    }
+    (first, others)
+}
+/// A fraction in whole or half pixels. None if it isn't one.
+fn half(n: u32, per: u32, signed: bool) -> Option<(u32, bool)> {
+    let below = signed && n >= 0x8000_0000;
+    let size = if below { 0xffff_ffff - n + 1 } else { n };
+    let double = (size as u64).checked_mul(2)?;
+    if per == 0 || double % per as u64 != 0 {
+        return None;
+    }
+    let double = u32::try_from(double / per as u64).ok()?;
+    let is_half = double % 2 == 1;
+    let size = if is_half { double } else { double / 2 };
+    Some((if below && size > 0 { 0xffff_ffff - size + 1 } else { size }, is_half))
+}
+fn clip(v: &[u8]) -> Option<Clip> {
+    Some(Clip {
+        width: half(u32_at(v, 0, true)?, u32_at(v, 4, true)?, false)?,
+        height: half(u32_at(v, 8, true)?, u32_at(v, 12, true)?, false)?,
+        right: half(u32_at(v, 16, true)?, u32_at(v, 20, true)?, true)?,
+        down: half(u32_at(v, 24, true)?, u32_at(v, 28, true)?, true)?,
+    })
+}
+fn pair(v: &[u8], from: usize) -> Read<(u32, u32)> {
+    let one = or_damaged(u32_at(v, from, true))?;
+    Ok((one, or_damaged(u32_at(v, or_damaged(from.checked_add(4))?, true))?))
+}
+/// The same number of bits for each colour. No program needs to be told, so any other way to say it goes.
+fn depths(v: &[u8]) -> Option<(u8, u8)> {
+    let count = at(v, 4);
+    let list = exact(v, 5, count as usize)?;
+    let bits = *list.first()?;
+    for &b in list {
+        if b != bits {
+            return None;
+        }
+    }
+    if count <= 4 && bits <= 16 { Some((count, bits)) } else { None }
+}
+/// How bright and how dark a screen gets, in whole candelas and in parts of ten thousand.
+fn lights(v: &[u8]) -> Option<(u8, u16, u16)> {
+    let n = screen(v)?;
+    let bright = u32_at(v, 16, true)?.checked_add(5000)? / 10_000;
+    let dark = u32_at(v, 20, true)?;
+    let bright = if bright < 10_000 { bright } else { 10_000 };
+    let dark = if dark < 50_000 { dark } else { 50_000 };
+    Some((n, bright as u16, dark as u16))
+}
+fn blank() -> Style {
+    Style {
+        extent: None,
+        depths: None,
+        shape: None,
+        coloured: None,
+        profile: None,
+        shine: None,
+        screen: None,
+        layer: None,
+        choice: None,
+        clip: None,
+        turn: None,
+        mirror: None,
+    }
+}
+fn is_turned(it: &Style) -> bool {
+    it.clip.is_some() || it.turn.is_some() || it.mirror.is_some()
+}
+/// The first of two that is there.
+fn either<T: Copy>(one: Option<T>, two: Option<T>) -> Option<T> {
+    match one {
+        Some(it) => Some(it),
+        None => two,
+    }
+}
+
+// ---------------------------------------------------------------- pictures
+
+/// Reads pictures one after the other.
+#[derive(Drop)]
+struct Maker<'a> {
+    file: File<'a>,
+    /// How much work there may still be, in bytes.
+    left: usize,
+    profiles: Vec<profile::Profile>,
+    /// For each property: whether it was read, and which profile it became.
+    known: Vec<Option<Option<u8>>>,
+}
+impl<'a> Maker<'a> {
+    fn spend(&mut self, count: usize) -> Read<()> {
+        self.left = or_damaged(self.left.checked_sub(count))?;
+        Ok(())
+    }
+    fn index(&self, id: usize) -> Read<usize> {
+        or_damaged(find(&self.file.index, id))
+    }
+    fn data(&mut self, n: usize) -> Read<Vec<u8>> {
+        let it = or_damaged(self.file.items.get(n))?;
+        self.file.data(it, &mut self.left)
+    }
+    /// The items that this one has a link of this kind to.
+    fn linked(&mut self, id: usize, kind: &[u8]) -> Read<Vec<usize>> {
+        for &n in &all_with(&self.file.from, id) {
+            self.spend(1)?;
+            let mut to: Vec<usize> = Vec::new();
+            if let Some(l) = self.file.links.get(n) {
+                if l.kind[..] == *kind {
+                    to.extend_from_slice(&l.to);
+                }
+            }
+            if !to.is_empty() {
+                self.spend(to.len())?;
+                return Ok(to);
+            }
+        }
+        Ok(Vec::new())
+    }
+    /// The places in the list of the items that have a link of this kind to this one.
+    fn linking(&mut self, id: usize, kind: &[u8]) -> Read<Vec<usize>> {
+        let mut out: Vec<usize> = Vec::new();
+        for &n in &all_with(&self.file.to, id) {
+            self.spend(1)?;
+            if let Some(l) = self.file.links.get(n) {
+                if l.kind[..] == *kind {
+                    if let Some(from) = find(&self.file.index, l.from) {
+                        out.push(from);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+    fn id(&self, n: usize) -> usize {
+        match self.file.items.get(n) {
+            Some(it) => it.id,
+            None => 0,
+        }
+    }
+    fn kind(&self, n: usize) -> [u8; 4] {
+        match self.file.items.get(n) {
+            Some(it) => it.kind,
+            None => *b"none",
+        }
+    }
+    fn add_profile(&mut self, it: profile::Profile) -> Read<u8> {
+        let n = self.profiles.len();
+        if n >= 8 {
+            return unsupported(b"many colour profiles");
+        }
+        self.profiles.push(it);
+        Ok((n % 256) as u8)
+    }
+    /// The profile in property `n`, if programs can use it.
+    fn profile(&mut self, n: usize, v: &[u8]) -> Read<Option<u8>> {
+        if let Some(Some(known)) = self.known.get(n) {
+            return Ok(*known);
+        }
+        let new = match profile::read(tail(v, 4))? {
+            Some(it) => Some(self.add_profile(it)?),
+            None => None,
+        };
+        if let Some(slot) = self.known.get_mut(n) {
+            *slot = Some(new);
+        }
+        Ok(new)
+    }
+    /// How item `n` looks, and which property has its profile. Of two properties of one kind, the first one counts.
+    fn looks(&mut self, n: usize) -> Read<(Style, Option<usize>)> {
+        let mut out = blank();
+        let mut painted: Option<usize> = None;
+        let mut last: u8 = 0;
+        let looks = copied(&or_damaged(self.file.items.get(n))?.looks);
+        for (n, needed) in looks {
+            self.spend(1)?;
+            let p = *or_damaged(self.file.properties.get(n))?;
+            let v = p.body(self.file.d);
+            let kind: &[u8] = &p.kind;
+            // What is cut off, turned and mirrored comes in this order.
+            let step = match kind {
+                b"clap" => 1,
+                b"irot" => 2,
+                b"imir" => 3,
+                _ => last,
+            };
+            if step < last {
+                return unsupported(b"looks");
+            }
+            last = step;
+            match kind {
+                b"colr" => match part(v, 0, 4) {
+                    b"nclx" => out.coloured = either(out.coloured, coloured(v)),
+                    b"prof" | b"rICC" => painted = either(painted, Some(n)),
+                    _ => {}
+                },
+                b"ispe" => out.extent = either(out.extent, Some(pair(v, 4)?)),
+                b"pixi" => out.depths = either(out.depths, depths(v)),
+                b"pasp" => out.shape = either(out.shape, Some(pair(v, 0)?)),
+                b"clap" => out.clip = either(out.clip, Some(match clip(v) {
+                    Some(it) => it,
+                    None => return unsupported(b"looks"),
+                })),
+                b"irot" => out.turn = either(out.turn, Some(at(v, 0) % 4)),
+                b"imir" => out.mirror = either(out.mirror, Some(at(v, 0) % 2)),
+                b"clli" => {
+                    // No screen and no standard goes above this.
+                    if let (Some(most), Some(mean)) = (u16_at(v, 0, true), u16_at(v, 2, true)) {
+                        if most <= 10_000 && mean <= 10_000 {
+                            out.shine = either(out.shine, Some((most, mean)));
+                        }
+                    }
+                }
+                b"mdcv" => out.screen = either(out.screen, lights(v)),
+                b"lsel" => out.layer = either(out.layer, u16_at(v, 0, true)),
+                b"a1op" => out.choice = either(out.choice, Some(at(v, 0))),
+                // The settings of decoders and what a helper is for, which are read elsewhere, and where the layers are, for a
+                // first look.
+                b"hvcC" | b"av1C" | b"jpgC" | b"auxC" | b"a1lx" => {}
+                _ => if needed {
+                    return unknown(&base::utf8::lossy(kind));
+                },
+            }
+        }
+        Ok((out, painted))
+    }
+    /// The same with the profile. Each one gets its number when the first picture needs it.
+    fn style(&mut self, n: usize) -> Read<Style> {
+        let (looks, painted) = self.looks(n)?;
+        self.paint(looks, painted)
+    }
+    fn paint(&mut self, looks: Style, painted: Option<usize>) -> Read<Style> {
+        let mut looks = looks;
+        if let Some(n) = painted {
+            let p = *or_damaged(self.file.properties.get(n))?;
+            looks.profile = self.profile(n, p.body(self.file.d))?;
+        }
+        Ok(looks)
+    }
+    /// The item with the picture and its looks. Some items are only another one with other looks.
+    fn source(&mut self, id: usize) -> Read<(usize, Style)> {
+        let mut n = self.index(id)?;
+        let (mut looks, mut painted) = self.looks(n)?;
+        'same: for _i in 0..4u8 {
+            if self.kind(n)[..] != *b"iden" {
+                return Ok((n, self.paint(looks, painted)?));
+            }
+            let id = self.id(n);
+            let to = self.linked(id, b"dimg")?;
+            let [to] = to[..] else { return damaged() };
+            n = self.index(to)?;
+            let (inner, more) = self.looks(n)?;
+            painted = either(painted, more);
+            if is_turned(&looks) && is_turned(&inner) {
+                return unsupported(b"looks");
+            }
+            let outer = looks;
+            looks = Style {
+                extent: either(outer.extent, inner.extent),
+                depths: either(outer.depths, inner.depths),
+                shape: either(outer.shape, inner.shape),
+                coloured: either(outer.coloured, inner.coloured),
+                profile: None,
+                shine: either(outer.shine, inner.shine),
+                screen: either(outer.screen, inner.screen),
+                layer: either(outer.layer, inner.layer),
+                choice: either(outer.choice, inner.choice),
+                clip: either(outer.clip, inner.clip),
+                turn: either(outer.turn, inner.turn),
+                mirror: either(outer.mirror, inner.mirror),
+            };
+        }
+        unsupported(b"picture")
+    }
+    /// The property of this kind of an item.
+    fn property(&self, n: usize, kind: &[u8]) -> Option<Place> {
+        let it = self.file.items.get(n)?;
+        for &(n, _) in &it.looks {
+            if let Some(&p) = self.file.properties.get(n) {
+                if p.is(kind) {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+    /// The coded data of these items, which have to have the same settings.
+    fn coded(&mut self, items: &[usize], looks: &mut Style) -> Read<Coded> {
+        let Some(&first) = items.first() else { return damaged() };
+        let kind = self.kind(first);
+        for &n in items {
+            if self.kind(n) != kind {
+                return unsupported(b"picture");
+            }
+        }
+        match &kind {
+            b"hvc1" | b"hev1" => self.hevc(items),
+            b"av01" => self.av1(items, looks),
+            b"jpeg" => self.jpeg(items, looks),
+            _ => unsupported(b"picture"),
+        }
+    }
+    fn hevc(&mut self, items: &[usize]) -> Read<Coded> {
+        let mut known = Known::new();
+        let mut parts: Vec<Vec<Vec<u8>>> = Vec::new();
+        let mut settings: Option<Place> = None;
+        for &n in items {
+            let Some(p) = self.property(n, b"hvcC") else { return unsupported(b"picture") };
+            let v = p.body(self.file.d);
+            let is_same = match settings {
+                Some(old) => old.start == p.start || old.body(self.file.d) == v,
+                None => {
+                    self.spend(v.len())?;
+                    'headers: for &unit in &hevc::headers_of(v)? {
+                        known.learn(unit)?;
+                    }
+                    true
+                }
+            };
+            if !is_same {
+                return unsupported(b"picture");
+            }
+            if settings.is_none() {
+                settings = Some(p);
+            }
+            let d = self.data(n)?;
+            parts.push(known.picture(&d, at(v, 21) as usize % 4 + 1)?);
+        }
+        Ok(Coded::Slices(known.finish()?, parts))
+    }
+    fn av1(&mut self, items: &[usize], looks: &Style) -> Read<Coded> {
+        let mut parts: Vec<Vec<av1::Frame>> = Vec::new();
+        let mut found: Option<av1::Av1> = None;
+        let mut header: Vec<u8> = Vec::new();
+        for &n in items {
+            let d = self.data(n)?;
+            let (settings, layers) = av1::picture(&d)?;
+            let mut v: Vec<u8> = Vec::new();
+            av1::header(&mut v, &settings);
+            if found.is_none() {
+                header = v;
+                found = Some(settings);
+            } else if v != header {
+                return unsupported(b"picture");
+            }
+            parts.push(layers);
+        }
+        let settings = or_damaged(found)?;
+        if let Some(n) = looks.choice {
+            if n > 0 && (!settings.choice || n >= settings.layers) {
+                return unsupported(b"looks");
+            }
+        }
+        Ok(Coded::Layers(settings, parts))
+    }
+    /// Pictures can have the start of their JPEG in a property.
+    fn jpeg(&mut self, items: &[usize], looks: &mut Style) -> Read<Coded> {
+        let [n] = items else { return unsupported(b"picture") };
+        let mut all: Vec<u8> = Vec::new();
+        if let Some(p) = self.property(*n, b"jpgC") {
+            let v = p.body(self.file.d);
+            self.spend(v.len())?;
+            add(&mut all, v);
+        }
+        add(&mut all, &self.data(*n)?);
+        let mut it = jpeg_read::read(None, &all)?;
+        // Only the file around it says how it looks. If that says nothing, programs look inside.
+        let own = it.profile.take();
+        if looks.profile.is_none() && looks.coloured.is_none() {
+            if let Some(own) = own {
+                looks.profile = Some(self.add_profile(own)?);
+            }
+        }
+        Ok(Coded::Photo(it))
+    }
+    /// A picture, and the items that it is made of.
+    fn picture(&mut self, id: usize) -> Read<(Picture, Vec<usize>)> {
+        let (n, mut looks) = self.source(id)?;
+        if self.kind(n)[..] != *b"grid" {
+            let coded = self.coded(&[n], &mut looks)?;
+            return Ok((Picture { looks, grid: None, coded }, Vec::new()));
+        }
+        let own = self.id(n);
+        let ids = self.linked(own, b"dimg")?;
+        let (mut grid, size) = grid(&self.data(n)?)?;
+        if either(looks.extent, Some(size)) != Some(size) {
+            return damaged();
+        }
+        looks.extent = Some(size);
+        if ids.len() != (grid.rows as usize + 1) * (grid.columns as usize + 1) {
+            return damaged();
+        }
+        let coded = self.parts(&ids, &mut grid.looks)?;
+        Ok((Picture { looks, grid: Some(grid), coded }, ids))
+    }
+    /// All parts of a grid, which have to look the same.
+    fn parts(&mut self, ids: &[usize], looks: &mut Style) -> Read<Coded> {
+        let mut items: Vec<usize> = Vec::new();
+        for &id in ids {
+            let (n, own) = self.source(id)?;
+            if items.is_empty() {
+                *looks = own;
+            } else if *looks != own {
+                return unsupported(b"picture");
+            }
+            items.push(n);
+        }
+        self.coded(&items, looks)
+    }
+    /// The helper of this kind that a picture has: 0 for transparency, 1 for depth, and 2 for brightness.
+    fn helper_of(&mut self, id: usize, kind: u8) -> Read<Option<(usize, u8)>> {
+        for &n in &self.linking(id, b"auxl")? {
+            let Some(it) = self.file.items.get(n) else { continue };
+            let Some(name) = self.file.helper(it) else { continue };
+            let own = if name < 2 {
+                0
+            } else if name < 4 {
+                1
+            } else {
+                2
+            };
+            // How far away things are doesn't change the picture, so that may be missing.
+            if own == kind && (kind != 1 || is_coded(&it.kind)) {
+                return Ok(Some((n, name)));
+            }
+        }
+        Ok(None)
+    }
+    /// What XMP says about an item.
+    fn facts(&mut self, id: usize) -> Read<Vec<Fact>> {
+        for &n in &self.linking(id, b"cdsc")? {
+            let is_xmp = match self.file.items.get(n) {
+                Some(it) => it.is_xmp,
+                None => false,
+            };
+            if !is_xmp {
+                continue;
+            }
+            let d = self.data(n)?;
+            // What programs write about a helper is never long.
+            if d.len() < 100_000 {
+                return Ok(gain_map::facts_of(&d));
+            }
+        }
+        Ok(Vec::new())
+    }
+    /// Programs used to give each part of a picture its own transparency. That becomes one of the whole picture.
+    fn from_parts(&mut self, whole: &Picture, ids: &[usize]) -> Read<Option<(Picture, u8)>> {
+        let Some(g) = &whole.grid else { return Ok(None) };
+        let mut found: Vec<usize> = Vec::new();
+        let mut name: u8 = 0;
+        for &id in ids {
+            if let Some((n, own)) = self.helper_of(id, 0)? {
+                found.push(self.id(n));
+                name = own;
+            }
+        }
+        if found.is_empty() {
+            return Ok(None);
+        }
+        if found.len() != ids.len() {
+            return unsupported(b"picture");
+        }
+        let mut grid = Grid { rows: g.rows, columns: g.columns, looks: blank() };
+        let mut looks = blank();
+        looks.extent = whole.looks.extent;
+        let coded = self.parts(&found, &mut grid.looks)?;
+        looks.depths = grid.looks.depths;
+        Ok(Some((Picture { looks, grid: Some(grid), coded }, name)))
+    }
+    /// All helpers, and the item of the one for brightness.
+    fn helpers(&mut self, id: usize, whole: &Picture, ids: &[usize]) -> Read<(Vec<Helper>, Option<usize>)> {
+        let mut out: Vec<Helper> = Vec::new();
+        let mut bright: Option<usize> = None;
+        let darkened = self.linked(id, b"prem")?;
+        for kind in 0..3u8 {
+            if let Some((n, name)) = self.helper_of(id, kind)? {
+                let own = self.id(n);
+                let (picture, _) = self.picture(own)?;
+                let facts = self.facts(own)?;
+                out.push(Helper { name, darkens: kind == 0 && darkened.contains(&own), picture, facts });
+                if kind == 2 {
+                    bright = Some(own);
+                }
+            } else if kind == 0 {
+                if let Some((picture, name)) = self.from_parts(whole, ids)? {
+                    out.push(Helper { name, darkens: false, picture, facts: Vec::new() });
+                }
+            }
+        }
+        Ok((out, bright))
+    }
+    /// The picture made brighter, if there is an item that says how. Programs only look for one if the file says so at its start.
+    fn toned(&mut self, id: usize, bright: Option<usize>) -> Read<Option<Toned>> {
+        if !brands(self.file.brands, false).1.contains(&14) {
+            return Ok(None);
+        }
+        for &n in &self.linking(id, b"dimg")? {
+            if self.kind(n)[..] != *b"tmap" {
+                continue;
+            }
+            let own = self.id(n);
+            let [base, map] = self.linked(own, b"dimg")?[..] else { continue };
+            if base != id {
+                continue;
+            }
+            let d = self.data(n)?;
+            if !gain_map::is_readable(&d) {
+                continue;
+            }
+            let Some(tone) = gain_map::tone_of(&d) else { return fail(b"The file has settings that are out of range") };
+            let looks = self.style(n)?;
+            let map = if Some(map) == bright { None } else { Some(self.picture(map)?.0) };
+            return Ok(Some(Toned { tone, looks, map, choice: choice(&self.file.groups, own, id) }));
+        }
+        Ok(None)
+    }
+    fn view(&mut self, id: usize) -> Read<View> {
+        let (picture, ids) = self.picture(id)?;
+        let (helpers, bright) = self.helpers(id, &picture, &ids)?;
+        let toned = self.toned(id, bright)?;
+        Ok(View { picture, helpers, toned })
+    }
+    /// The picture for the other eye, and whether the main one is for the left.
+    fn other(&self, id: usize) -> Option<(usize, bool)> {
+        for (pair, items) in &self.file.groups {
+            if !*pair || !items.contains(&id) {
+                continue;
+            }
+            let mut is_left = false;
+            'eyes: for &it in items {
+                if it == id {
+                    is_left = true;
+                } else if find(&self.file.index, it).is_some() {
+                    // Some groups also name what isn't there any more.
+                    return Some((it, is_left));
+                }
+            }
+        }
+        None
+    }
+}
+fn copied(list: &[(usize, bool)]) -> Vec<(usize, bool)> {
+    let mut out: Vec<(usize, bool)> = Vec::new();
+    out.extend_from_slice(list);
+    out
+}
+/// Numbers that aren't registered become one that is out of range.
+fn coloured(v: &[u8]) -> Option<(u8, u8, u8, bool)> {
+    let small = |n: usize| if n < 255 { (n % 256) as u8 } else { 255 };
+    Some((small(be16(v, 4)?), small(be16(v, 6)?), small(be16(v, 8)?), at(v, 10) >= 128))
+}
+/// Whether programs are told to choose between these two: 1 for the first one before the second, and 2 for after it.
+fn choice(groups: &[(bool, Vec<usize>)], one: usize, two: usize) -> u8 {
+    for (pair, items) in groups {
+        if *pair || !items.contains(&one) || !items.contains(&two) {
+            continue;
+        }
+        return if items.first() == Some(&one) { 1 } else { 2 };
+    }
+    0
+}
+fn grid(d: &[u8]) -> Read<(Grid, (u32, u32))> {
+    let mut c = Cursor::of(d);
+    or_damaged(c.number(1))?;
+    let size = if or_damaged(c.u8())? % 2 == 1 { 4 } else { 2 };
+    let rows = or_damaged(c.u8())?;
+    let columns = or_damaged(c.u8())?;
+    let width = or_damaged(c.small(size))?;
+    let height = or_damaged(c.small(size))?;
+    Ok((Grid { rows, columns, looks: blank() }, (width, height)))
+}
+
+pub(crate) fn read(d: &[u8]) -> Read<Heif> {
+    let file = open(d)?;
+    // Twice the size of the file, and some more for small ones.
+    let mut left = or_damaged(d.len().checked_mul(2))?;
+    left = or_damaged(left.checked_add(1 << 20))?;
+    let mut known: Vec<Option<Option<u8>>> = Vec::new();
+    for _i in 0..file.properties.len() {
+        known.push(None);
+    }
+    let (id, said) = (file.main, copy(file.brands));
+    let mut maker = Maker { file, left, profiles: Vec::new(), known };
+    let main = maker.view(id)?;
+    let (other, is_left) = match maker.other(id) {
+        Some((other, is_left)) => (Some(maker.view(other)?), is_left),
+        None => (None, false),
+    };
+    let is_av1 = match &main.picture.coded {
+        Coded::Layers(_, _) => true,
+        _ => false,
+    };
+    let (brand, brands) = brands(&said, is_av1);
+    Ok(Heif { brand, brands, profiles: maker.profiles, main, other, is_left })
+}

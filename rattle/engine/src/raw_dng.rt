@@ -1,0 +1,333 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The camera data that Adobe's converter keeps in DNG files.
+
+use crate::exif::{format_name, is_known_format};
+use crate::numbers::format_size;
+use crate::raw::Entry;
+use crate::vm::length;
+use crate::{Dir, Et};
+use base::bytes::{cat, exact, part, place, size, starts_at, tail};
+use base::numbers::{count_text, hex_text, int_text};
+use store::names::field;
+
+/// Files of Fujifilm cameras have two of these blocks at most.
+const MOST_RAF: i64 = 100;
+
+impl<'f> Et<'f> {
+    /// Blocks with a name of four letters each.
+    pub(crate) fn process_adobe_data(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        let mut at = size(dir.start);
+        let end = at.saturating_add(size(dir.size()));
+        // Only where the block was read by itself: the test is of the start of the data, wherever the block is.
+        if !d.starts_with(b"Adobe\0") {
+            return false;
+        }
+        self.big = true;
+        at = at.saturating_add(6);
+        // size: length .d - .at
+        'blocks: while at.saturating_add(8) <= end && at < d.len() {
+            let tag = part(d, at, 4);
+            let len = self.size32(d, at.saturating_add(4));
+            let from = at.saturating_add(8);
+            if from.saturating_add(len) > end {
+                at = from;
+                break;
+            }
+            self.adobe_block(dir, t, tag, from, len, depth);
+            self.big = true;
+            at = from.saturating_add(len).saturating_add(len & 1);
+        }
+        if at != end {
+            self.warn(&cat(&[&count_text(at), b" ", &count_text(end), b" Adobe private data is corrupt"]), depth);
+        }
+        true
+    }
+    fn adobe_block(&mut self, dir: &Dir<'_>, t: u32, tag: &[u8], from: usize, len: usize, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut sub = Dir::new(dir.data);
+        sub.data_pos = dir.data_pos;
+        sub.base = dir.base;
+        sub.start = length(from);
+        sub.len = Some(length(len));
+        let (i, found) = self.s.infos(t, tag);
+        if found > 1 {
+            // The notes of some maker. Their start tells whose.
+            sub.name = self.s.keep(b"AdobeMakN");
+            let process = self.s.keep(b"DNG::ProcessAdobeMakN");
+            self.process(&mut sub, t, Some(process), depth);
+        } else if found == 1 {
+            if self.s.has(i, field::SubDirectory) {
+                sub.name = self.s.info(i).name;
+                self.open_as(&mut sub, i, t, depth);
+            } else {
+                let v = self.s.text(part(dir.data, from, len));
+                self.found_tag(i, v, depth);
+            }
+        }
+    }
+    /// Maker notes, after their byte order and where they were in the RAW file.
+    pub(crate) fn process_adobe_makn(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        let (start, len) = (size(dir.start), size(dir.size()));
+        self.big = true;
+        let Some(original) = self.u32(d, start.saturating_add(2)) else { return false };
+        if len < 6 || !self.set_order(part(d, start, 2)) {
+            return false;
+        }
+        let skip: usize = if len >= 18 && starts_at(d, start.saturating_add(6), b"\0\0\0\x01") { 18 } else { 6 };
+        let from = start.saturating_add(skip);
+        let left = len.saturating_sub(skip);
+        let Some(i) = self.info_for(t, b"MakN", part(d, from, if left < 48 { left } else { 48 }), depth) else { return false };
+        if !self.s.has(i, field::SubDirectory) {
+            return false;
+        }
+        let mut sub = Dir::new(d);
+        sub.data_pos = dir.data_pos;
+        sub.base = dir.base;
+        sub.start = length(from);
+        sub.len = Some(length(left));
+        sub.info = Some(i);
+        sub.fix_base = self.s.has(i, field::FixBase);
+        sub.entry_based = self.s.has(i, field::DirEntryBased);
+        sub.parent = dir.name;
+        sub.name = self.s.keep(b"MakerNotes");
+        let Some(patch) = self.locate_ifd(&mut sub, depth) else {
+            self.warn(b"Maker notes could not be parsed", depth);
+            return false;
+        };
+        let mut own = Vec::new();
+        if let Some(at) = patch {
+            own = self.with_count(d, at, 21);
+        }
+        if !own.is_empty() {
+            sub.data = &own;
+        }
+        if !self.s.has(i, field::Base) {
+            let fix = dir.data_pos.wrapping_add(length(from)).wrapping_sub(original as i64);
+            sub.base = sub.base.wrapping_add(fix);
+            sub.data_pos = sub.data_pos.wrapping_sub(fix);
+        }
+        self.open_as(&mut sub, i, t, depth);
+        true
+    }
+    /// The tags of a Canon CRW file, one after the other.
+    pub(crate) fn process_adobe_crw(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 4 || !self.set_order(part(d, 0, 2)) {
+            return false;
+        }
+        let order = self.big;
+        self.big = true;
+        let n = self.n16(d, 2);
+        let mut at: usize = 4;
+        let mut done = 0;
+        for k in 0..size(n) {
+            self.big = true;
+            let (Some(id), Some(len)) = (self.u16(d, at), self.u32(d, at.saturating_add(2))) else { break };
+            let len = len as usize;
+            at = at.saturating_add(6);
+            let Some(v) = exact(d, at, len) else { break };
+            let own = (id & 0x3fff) as i64;
+            if let Some(i) = self.info_for(t, &int_text(own), part(v, 0, 1024), depth) {
+                self.big = order;
+                let position = dir.data_pos.wrapping_add(dir.start).wrapping_add(length(at));
+                let e = Entry { id, inside: id & 0x4000 != 0, data: v, position, parent: dir.name, is_tested: false };
+                self.crw_value(i, t, &e, depth);
+            }
+            if own == 0x0805 {
+                self.dir_name = self.s.keep(b"ImageDescription");
+            }
+            at = at.saturating_add(len);
+            done = length(k).wrapping_add(1);
+        }
+        if done != n {
+            self.warn(b"Truncated CRW notes", depth);
+        } else if at < d.len() {
+            self.warn(&cat(&[&count_text(d.len() - at), b" extra bytes at end of CRW notes"]), depth);
+        }
+        true
+    }
+    pub(crate) fn process_adobe_mrw(&mut self, dir: &mut Dir<'_>, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        // The start of the file, which Adobe leaves out.
+        let body = tail(dir.bytes(), 4);
+        let len = if body.len() < 0x7fff_ffff { body.len() as u32 } else { 0x7fff_ffff };
+        self.process_mrw(&cat(&[b"\0MRM", &len.to_be_bytes(), body]), depth - 1)
+    }
+    pub(crate) fn process_adobe_raf(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if !self.set_order(part(d, 0, 2)) {
+            self.warn(b"Invalid DNG RAF data", depth);
+            return false;
+        }
+        let order = self.big;
+        let mut trouble = false;
+        // The first block is the header, which has nothing to show.
+        let len = self.size32(d, 2);
+        let mut at = if len > 0 { len.saturating_add(6) } else { d.len() };
+        let mut n: i64 = 0;
+        // size: length .d - .at
+        'blocks: while at < d.len() && n < MOST_RAF {
+            let len = self.size32(d, at);
+            if len == 0 {
+                break;
+            }
+            self.name_group(b"RAF", n);
+            let mut sub = Dir::new(dir.data);
+            sub.start = dir.start.wrapping_add(length(at)).wrapping_add(4);
+            sub.relative = true;
+            if !self.process(&mut sub, t, None, depth) {
+                trouble = true;
+            }
+            self.set_group1 = None;
+            n = n.wrapping_add(1);
+            self.big = order;
+            at = at.saturating_add(4).saturating_add(len);
+        }
+        if trouble {
+            self.warn(b"Possibly corrupt RAF information", depth);
+        }
+        true
+    }
+    pub(crate) fn process_adobe_sr2(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        let (start, len) = (size(dir.start), dir.size());
+        self.big = true;
+        let Some(original) = self.u32(d, start.saturating_add(2)) else { return false };
+        if len < 6 || !self.set_order(part(d, start, 2)) {
+            return false;
+        }
+        let from = length(start).wrapping_add(6);
+        let fix = dir.data_pos.wrapping_add(from).wrapping_sub(original as i64);
+        let mut sub = Dir::new(d);
+        sub.base = dir.base.wrapping_add(fix);
+        sub.data_pos = dir.data_pos.wrapping_sub(fix);
+        sub.start = from;
+        sub.len = Some(len.wrapping_sub(6));
+        sub.parent = dir.name;
+        sub.name = self.s.keep(b"AdobeSR2");
+        self.process(&mut sub, t, None, depth);
+        true
+    }
+    /// A directory whose values follow their entries.
+    pub(crate) fn process_adobe_ifd(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 4 || !self.set_order(part(d, 0, 2)) {
+            return false;
+        }
+        let order = self.big;
+        let name = self.s.copy(dir.name);
+        self.big = true;
+        let mut at: usize = 4;
+        for _i in 0..self.size16(d, 2) {
+            self.big = true;
+            let (Some(id), Some(format), Some(count)) = (self.u16(d, at), self.u16(d, at.saturating_add(2)), self.u32(d, at.saturating_add(4))) else {
+                self.warn(&cat(&[b"Truncated ", &name, b" directory"]), depth);
+                return false;
+            };
+            let format = format as i64;
+            if !is_known_format(format) {
+                if format != 0 {
+                    let t = cat(&[b"Unknown format (", &int_text(format), b") for ", &name, b" tag ", &hex_text(id as u64, 1)]);
+                    self.warn(&t, depth);
+                }
+                return false;
+            }
+            let kind = format_name(format);
+            let count = count as usize;
+            let len = count.saturating_mul(format_size(kind));
+            let from = at.saturating_add(8);
+            let Some(v) = exact(d, from, len) else {
+                self.warn(&cat(&[b"Truncated ", &name, b" directory"]), depth);
+                return false;
+            };
+            self.big = order;
+            at = from.saturating_add(len);
+            let Some(i) = self.info_for(t, &int_text(id as i64), part(v, 0, 1024), depth) else { continue };
+            if self.s.has(i, field::SubDirectory) {
+                let mut sub = Dir::new(dir.data);
+                sub.data_pos = dir.data_pos;
+                sub.start = dir.start.wrapping_add(length(from));
+                sub.len = Some(length(len));
+                self.handle_info(i, sub, t, depth);
+            } else {
+                let value = self.read_value(v, 0, kind, Some(count), len);
+                self.found_tag(i, value, depth);
+            }
+        }
+        true
+    }
+    /// The RAW file that was converted, in compressed blocks. Its size is all that is told.
+    pub(crate) fn process_original_raw(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        self.big = true;
+        let mut at: usize = 0;
+        for index in 0..8usize {
+            let Some(n) = self.u32(d, at) else { break };
+            if n == 0 {
+                at = at.saturating_add(4);
+                continue;
+            }
+            let Some(i) = self.plain_info(t, &count_text(index), depth) else {
+                self.warn(&cat(&[b"Missing DNG tag ", &count_text(index)]), depth);
+                return true;
+            };
+            let v;
+            if index & 2 != 0 {
+                v = self.s.text(part(d, at, 4));
+                at = at.saturating_add(4);
+            } else {
+                // The size, then where each block of 64 KB ends. The last of these is the size of it all.
+                let blocks = (n as usize).saturating_add(65_535) / 65_536;
+                let len = self.u32(d, at.saturating_add(4 * blocks).saturating_add(4));
+                let end = match len {
+                    Some(len) => at.saturating_add(len as usize),
+                    None => place(-1),
+                };
+                if len.is_none() || end > d.len() {
+                    self.warn(b"Bad OriginalRawFileData", depth);
+                    return true;
+                }
+                v = self.s.text(&cat(&[b"Binary data ", &count_text(end.saturating_sub(at)), b" bytes"]));
+                at = end;
+            }
+            self.found_tag(i, v, depth);
+        }
+        true
+    }
+}

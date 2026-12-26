@@ -1,0 +1,500 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Nikon's maker notes. Parts of them are scrambled by the serial number and the shutter count of the camera.
+
+use crate::exif::{format_name, is_known_format};
+use crate::keys::{NIKON_COUNT, NIKON_SERIAL};
+use crate::makers::piece;
+use crate::numbers::format_size;
+use crate::{Dir, Et};
+use base::bytes::{all_digits, cat, copy, cut, exact, part, place, size, tail, without_end};
+use base::floats::{F, to_int};
+use base::numbers::{count_text, hex_text, int_text};
+use std::cmp::Ordering;
+use store::{Text, V};
+use store::names::field;
+
+/// The scrambling of one block: what each byte is mixed with depends on how far it is from the start.
+#[derive(Clone, Copy)]
+struct Scramble {
+    first: u8,
+    step: u8,
+    start: i64,
+}
+impl Scramble {
+    fn new(serial: u64, count: u64, start: i64) -> Scramble {
+        let key = (count ^ (count >> 8) ^ (count >> 16) ^ (count >> 24)) & 255;
+        Scramble { first: NIKON_COUNT[key as usize], step: NIKON_SERIAL[(serial & 255) as usize], start }
+    }
+    /// Undoes the scrambling of `len` bytes from a position on, as far as there are.
+    fn undo(self, d: &mut [u8], from: i64, len: i64) {
+        if from < 0 || len <= 0 {
+            return;
+        }
+        // The sum of the turns before this byte. It repeats after 512 bytes.
+        let n = (from.wrapping_sub(self.start) & 511) as u32;
+        let turns = ((n * (n + 511) / 2 + n * 0x60) & 255) as u8;
+        let mut sum = self.first.wrapping_add(self.step.wrapping_mul(turns));
+        let mut turn = ((n + 0x60) & 255) as u8;
+        let end = from.saturating_add(len);
+        for i in place(from)..d.len() {
+            if crate::vm::length(i) >= end {
+                break;
+            }
+            sum = sum.wrapping_add(self.step.wrapping_mul(turn));
+            turn = turn.wrapping_add(1);
+            d[i] ^= sum;
+        }
+    }
+}
+/// Whether a serial number or a shutter count is a number. Perl's `$` allows the end of a line.
+fn is_key(t: &[u8]) -> bool {
+    let t = without_end(t, b"\n");
+    !t.is_empty() && all_digits(t)
+}
+fn order(a: (usize, usize), b: (usize, usize)) -> Ordering {
+    if a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) {
+        Ordering::Less
+    } else if a.0 == b.0 && a.1 == b.1 {
+        Ordering::Equal
+    } else {
+        Ordering::Greater
+    }
+}
+
+impl<'f> Et<'f> {
+    /// Finds the serial number and the shutter count in a directory before the directory is read.
+    fn prescan(&mut self, dir: &Dir<'_>) -> (V, V) {
+        let (mut serial, mut count) = (V::Int(0), V::Undef);
+        let mut d = dir.data;
+        let mut start = size(dir.start);
+        let mut pos = dir.data_pos;
+        let mut n = if dir.start < 0 { 0 } else { self.size16(d, start) };
+        if n == 0 || exact(d, start, n.saturating_mul(12).saturating_add(2)).is_none() {
+            // It isn't all there, but it may be in the file.
+            let Some(raf) = dir.raf else { return (serial, count) };
+            let at = dir.start.wrapping_add(dir.data_pos).wrapping_add(dir.base);
+            if at < 0 {
+                return (serial, count);
+            }
+            n = self.size16(raf, size(at));
+            let Some(own) = exact(raf, size(at), n.saturating_mul(12).saturating_add(2)) else { return (serial, count) };
+            d = own;
+            start = 0;
+            pos = dir.data_pos.wrapping_add(dir.start);
+        }
+        for i in 0..n {
+            let e = part(d, start.saturating_add(2).saturating_add(i.saturating_mul(12)), 12);
+            let (id, format) = (self.n16(e, 0), self.n16(e, 2));
+            if (id != 0x1d && id != 0xa7) || !is_known_format(format) {
+                continue;
+            }
+            let format = format_name(format);
+            let items = self.place_at(e, 4);
+            let len = items.saturating_mul(format_size(format));
+            let mut from: &[u8] = tail(e, 8);
+            if len > 4 {
+                if len > 0x100_0000 {
+                    continue;
+                }
+                let offset = self.n32(e, 8);
+                let near = offset.wrapping_sub(pos);
+                let own = if near < 0 { None } else { exact(d, place(near), len) };
+                let far = match dir.raf {
+                    Some(raf) => if offset.wrapping_add(dir.base) < 0 { None } else { exact(raf, place(offset.wrapping_add(dir.base)), len) },
+                    None => None,
+                };
+                from = match own {
+                    Some(v) => v,
+                    None => match far {
+                        Some(v) => v,
+                        None => continue,
+                    },
+                };
+            }
+            let v = self.read_value(from, 0, format, Some(items), len);
+            if id == 0x1d { serial = v } else { count = v }
+        }
+        (serial, count)
+    }
+    pub(crate) fn process_nikon(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let (serial, count) = self.prescan(dir);
+        let mut serial = serial;
+        if serial.is_def() && !is_key(&self.s.text_of(serial)) {
+            // These have a text there, and use a fixed number instead.
+            let model = self.text(b"Model");
+            serial = V::Int(if self.matches_text(b"\\bD50$", &model) { 0x22 } else { 0x60 });
+        }
+        if serial.is_def() {
+            self.set(b"NikonSerialKey", serial);
+        } else {
+            self.unset(b"NikonSerialKey");
+        }
+        if count.is_def() {
+            self.set(b"NikonCountKey", count);
+        } else {
+            self.unset(b"NikonCountKey");
+        }
+        let ok = self.process_exif(dir, t, depth - 1);
+        self.unset(b"NikonSerialKey");
+        self.unset(b"NikonCountKey");
+        ok
+    }
+
+    pub(crate) fn process_nikon_encrypted(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let (serial, count) = (self.get(b"NikonSerialKey"), self.get(b"NikonCountKey"));
+        let (good_serial, good_count) = (is_key(&self.s.text_of(serial)), is_key(&self.s.text_of(count)));
+        if !good_serial || !good_count {
+            if serial.is_def() || count.is_def() {
+                let what: &[u8] = if !count.is_def() {
+                    b"no ShutterCount"
+                } else if !serial.is_def() {
+                    b"no SerialNumber"
+                } else if good_serial {
+                    b"invalid ShutterCount"
+                } else {
+                    b"invalid SerialNumber"
+                };
+                self.warn(&cat(&[b"Can't decrypt Nikon information (", what, b" key)"]), depth);
+            }
+            self.unset(b"NikonSerialKey");
+            self.unset(b"NikonCountKey");
+            return false;
+        }
+        let big = self.big;
+        let mut d = copy(dir.bytes());
+        let mut start = 0;
+        let mut offset = 0;
+        let mut own_offset = None;
+        let mut has_rules = false;
+        if let Some(i) = dir.info {
+            if self.s.has(i, field::SubDirectory) {
+                has_rules = true;
+                start = self.s.field_int(i, field::DecryptStart).unwrap_or(0);
+                if let Some(n) = self.s.field_int(i, field::DirOffset) {
+                    offset = n.wrapping_add(start);
+                    own_offset = Some(offset);
+                }
+                self.set_dir_order(i, &d, 0);
+            }
+        }
+        let scramble = Scramble::new(self.s.int(serial).cast_unsigned(), self.s.int(count).cast_unsigned(), start);
+        let list = self.s.meta(t).nikon_offsets;
+        if !has_rules {
+            scramble.undo(&mut d, 0, i64::MAX);
+        } else if list > 0 {
+            self.unscramble_parts(&mut d, scramble, t, list, depth);
+        } else {
+            let (from, to) = self.known_range(t, start, own_offset);
+            let len = match to {
+                Some(to) => to.wrapping_sub(from),
+                None => 0,
+            };
+            scramble.undo(&mut d, from, if len > 0 { len } else { i64::MAX });
+        }
+        let mut sub = Dir::new(&d);
+        sub.start = offset;
+        sub.name = dir.name;
+        sub.data_pos = dir.data_pos.wrapping_add(dir.start);
+        sub.base = dir.base;
+        let ok = self.process_binary(&mut sub, t, depth);
+        self.unset(b"NikonSizes");
+        self.big = big;
+        ok
+    }
+    /// Where a value ends that has a fixed size.
+    fn value_end(&mut self, t: u32, id: Text, index: F) -> Option<i64> {
+        let id = self.s.copy(id);
+        let (first, count) = self.s.infos(t, &id);
+        if count == 0 || self.s.has(first, field::FormatCount) {
+            return None;
+        }
+        let format = match self.s.field_text(first, field::Format) {
+            Some(f) => self.s.copy(f),
+            None => {
+                let default = self.s.meta(t).format;
+                if default.len > 0 { self.s.copy(default) } else { copy(b"int8u") }
+            }
+        };
+        let (name, times) = match cut(&format, b'[') {
+            (f, Some(rest)) => (f, base::numbers::read_int(without_end(rest, b"]"))?),
+            (f, None) => (f, 1),
+        };
+        let len = format_size(name);
+        if len == 0 { None } else { Some(to_int(index.trunc()).wrapping_add(times.wrapping_mul(len as i64))) }
+    }
+    /// The part of a block that has the values that ExifTool knows. It leaves the rest scrambled.
+    fn known_range(&mut self, t: u32, start: i64, offset: Option<i64>) -> (i64, Option<i64>) {
+        let mut first = None;
+        let mut last = None;
+        for &(index, id) in &self.s.numbered(t) {
+            if offset.is_none() && index < base::floats::whole(start) {
+                continue;
+            }
+            if first.is_none() {
+                first = Some(index);
+            }
+            last = Some((index, id));
+        }
+        let (Some(first), Some((index, id))) = (first, last) else { return (start, Some(start)) };
+        let offset = offset.unwrap_or(0);
+        let from = if first + base::floats::whole(offset) > base::floats::whole(start) { to_int(first.trunc()).wrapping_add(offset) } else { start };
+        let to = match self.value_end(t, id, index) {
+            Some(n) => Some(n.wrapping_add(offset)),
+            None => None,
+        };
+        (from, to)
+    }
+    /// Some blocks start with a list of where their parts are. Each part ends where the next one starts, and only as much of
+    /// it is unscrambled as ExifTool knows the values of.
+    fn unscramble_parts(&mut self, d: &mut [u8], scramble: Scramble, t: u32, list: i64, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let len = crate::vm::length(d.len());
+        let first = list.wrapping_add(4);
+        if first > len || list < scramble.start {
+            return;
+        }
+        scramble.undo(d, scramble.start, first.wrapping_sub(scramble.start));
+        let n = self.n32(d, list) * 4;
+        if first.wrapping_add(n) > len {
+            return;
+        }
+        scramble.undo(d, first, n);
+        let mut parts: Vec<(usize, usize)> = Vec::new();
+        'offsets: for i in 0..size(n) / 4 {
+            let at = size(first).saturating_add(i.saturating_mul(4));
+            let offset = self.place_at(d, at);
+            if offset > 0 {
+                parts.push((offset, at));
+            }
+        }
+        parts.sort_unstable_by(|a, b| order(*a, *b));
+        let sizes = self.s.hash();
+        for i in 0..parts.len() {
+            let (from, id) = parts[i];
+            let end = match parts.get(i.saturating_add(1)) {
+                Some(&(next, _)) => crate::vm::length(next),
+                None => len,
+            };
+            let from = crate::vm::length(from);
+            let id = count_text(id);
+            let mut len = end.wrapping_sub(from);
+            let (info, count) = self.s.infos(t, &id);
+            if count == 0 {
+                continue;
+            }
+            if self.s.has(info, field::SubDirectory) {
+                if let V::Hash(h) = sizes {
+                    self.s.put(h, &id, V::Int(len));
+                }
+                if count == 1 {
+                    if let Some(known) = self.known_size(info) {
+                        if known > len {
+                            let name = self.s.info(info).name;
+                            self.minor(&cat(&[b"Data too short for ", self.s.bytes(name)]), depth);
+                        } else {
+                            len = known;
+                        }
+                    }
+                }
+            }
+            if self.s.unknown(info) == 0 {
+                scramble.undo(d, from, len);
+            }
+        }
+        self.set(b"NikonSizes", sizes);
+    }
+    /// Where the last known value of a part ends. None if that can't be told.
+    fn known_size(&mut self, info: u32) -> Option<i64> {
+        let sub = self.s.sub_table(info)?;
+        let mut last: Option<(F, Text)> = None;
+        for &(index, id) in &self.s.numbered(sub) {
+            let is_later = match last {
+                Some((x, _)) => index > x,
+                None => true,
+            };
+            if is_later {
+                last = Some((index, id));
+            }
+        }
+        let (index, id) = last?;
+        let name = self.s.copy(id);
+        let (first, _) = self.s.infos(sub, &name);
+        if self.s.has(first, field::SubDirectory) {
+            return None;
+        }
+        self.value_end(sub, id, index)
+    }
+
+    /// Records of an ID, a size and a value, as in films.
+    pub(crate) fn process_nikon_records(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        self.big = false;
+        let mut at: usize = 0;
+        // size: length .d - .at
+        'records: while at < d.len() && d.len() - at >= 4 {
+            let (id, len) = (self.n16(tail(d, at), 0), size(self.n16(tail(d, at), 2)));
+            at = at.saturating_add(4);
+            if exact(d, at, len).is_none() {
+                break;
+            }
+            self.handle_data(t, &int_text(id), piece(d, at, len), depth);
+            at = at.saturating_add(len);
+        }
+        true
+    }
+    pub(crate) fn process_nikon_settings(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 24 {
+            return false;
+        }
+        let n = self.place_at(d, 20);
+        let room = (d.len() - 24) / 8;
+        if room < n {
+            self.minor(&cat(&[b"Missing ", &count_text(n - room), b" NikonSettings entries"]), depth);
+        } else if room > n {
+            self.minor(b"Unused space in NikonSettings directory", depth);
+        }
+        for i in 0..if n < room { n } else { room } {
+            let e = part(d, i.saturating_mul(8).saturating_add(24), 8);
+            let (id, v) = (self.n16(e, 0), self.n32(e, 4));
+            if base::bytes::at(e, 3) != 4 {
+                // ExifTool forgets to fill in the format here.
+                let hex = hex_text(id.cast_unsigned(), 4);
+                self.warn(&cat(&[b"Unknown format $fmt for NikonSettings tag ", &hex]), depth);
+                break;
+            }
+            self.handle(t, &int_text(id), V::Int(v), depth);
+        }
+        true
+    }
+    pub(crate) fn process_nikon_capture_offsets(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let d = dir.bytes();
+        let n = size(self.n16(d, 0));
+        if n == 0 || n.saturating_mul(12).saturating_add(2) > d.len() {
+            return false;
+        }
+        for i in 0..n {
+            let e = part(d, i.saturating_mul(12).saturating_add(2), 12);
+            let (id, v) = (self.n32(e, 0), self.n32(e, 4));
+            self.handle(t, &int_text(id), V::Int(v), depth - 1);
+        }
+        true
+    }
+    /// What Nikon's own software did to a photo.
+    pub(crate) fn process_nikon_capture(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        self.big = false;
+        let mut ok = false;
+        let mut at: usize = 22;
+        // size: length .d - .at
+        'records: while at < d.len() && d.len() - at > 22 {
+            let id = self.n32(tail(d, at), 0);
+            let len = self.n32(tail(d, at), 18) - 4;
+            at = at.saturating_add(22);
+            if len < 0 || exact(d, at, place(len)).is_none() {
+                break;
+            }
+            let mut len = size(len);
+            if let Some(i) = self.info_for(t, &int_text(id), part(d, at, if len < 1024 { len } else { 1024 }), depth) {
+                // One kind says that it is shorter than it is.
+                let wide = tail(dir.data, size(dir.start));
+                len = self.read_edit(i, if self.s.has(i, field::AdjustSize) { wide } else { d }, at, len, t, depth);
+                ok = true;
+            }
+            at = at.saturating_add(len);
+        }
+        ok
+    }
+    /// Reads one value of these, and returns its size.
+    fn read_edit(&mut self, i: u32, d: &[u8], at: usize, len: usize, t: u32, depth: usize) -> usize {
+        if depth == 0 {
+            return len;
+        }
+        let depth = depth - 1;
+        let format = match self.s.field_text(i, field::Format) {
+            Some(f) => self.s.copy(f),
+            None => copy(match len {
+                1 => b"int8u",
+                2 => b"int16u",
+                4 => b"int32u",
+                _ => b"",
+            }),
+        };
+        if self.s.has(i, field::SubDirectory) || format.is_empty() {
+            self.handle_info(i, piece(d, at, len), t, depth);
+            return len;
+        }
+        let mut len = len;
+        let mut count = 1;
+        if format.as_slice() == b"string" || format.as_slice() == b"undef" {
+            if self.s.has(i, field::AdjustSize) {
+                // Nikon's software doesn't count the last four bytes of this one.
+                len = len.saturating_add(4);
+            }
+            count = len;
+        }
+        let v = self.read_value(d, at, &format, Some(count), len);
+        if v.is_def() {
+            self.found_tag(i, v, depth);
+        } else {
+            // Too short for a number, so it is shown as it is.
+            let v = self.s.text(part(d, at, len));
+            self.found_tag(i, v, depth);
+        }
+        len
+    }
+    /// All versions of the edits that the software keeps, each as a document of its own.
+    pub(crate) fn process_nikon_edit_versions(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        self.big = false;
+        let mut left = self.place_at(d, 0);
+        let mut at: usize = 4;
+        // size: length .d - .at
+        'versions: while left > 0 && at < d.len() && d.len() - at >= 4 {
+            left -= 1;
+            let len = self.place_at(d, at);
+            at = at.saturating_add(4);
+            if exact(d, at, len).is_none() {
+                break;
+            }
+            let mut sub = piece(d, at, len);
+            sub.name = self.s.keep(b"NikonCapture");
+            let doc = self.next_document();
+            self.doc_num = Some(doc);
+            self.process(&mut sub, t, None, depth);
+            at = at.saturating_add(len);
+        }
+        self.doc_num = None;
+        true
+    }
+}

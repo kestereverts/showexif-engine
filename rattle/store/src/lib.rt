@@ -1,0 +1,95 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Values as ExifTool's Perl sees them, and ExifTool's tables.
+//!
+//! Everything is in a few lists that are emptied at once after a file, and a value is a number in one of them. So values
+//! can be copied freely, and one that refers to itself is no problem.
+
+#![total]
+
+pub mod code;
+pub mod convert;
+mod heap;
+pub mod names;
+mod packed;
+mod tables;
+mod values;
+
+use base::floats::F;
+
+pub use convert::Notes;
+pub use tables::{Conv, Field, Info, Meta, Tag};
+
+/// A text: a part of the heap, or of the tables if its first bit is set.
+#[derive(Clone, Copy)]
+pub struct Text {
+    pub at: u32,
+    pub len: u32,
+}
+/// Texts from here on are in the tables.
+const PACKED: u32 = 0x8000_0000;
+pub const EMPTY: Text = Text { at: 0, len: 0 };
+
+/// A value. Those that are numbers of something are in the list of that name in `Store`.
+#[derive(Clone, Copy)]
+pub enum V {
+    Undef,
+    Int(i64),
+    Num(F),
+    Str(Text),
+    /// Reference to a scalar. ExifTool uses these for binary data.
+    Ref(u32),
+    Arr(u32),
+    Hash(u32),
+    Code(u32),
+    /// The ExifTool object itself, or one of its internal hashes.
+    Host(u8),
+    Info(u32),
+    Table(u32),
+}
+
+/// A function: translated code, one that is written here, or a piece of code with the variables that it uses.
+#[derive(Clone, Copy)]
+pub enum Function {
+    Compiled(u32),
+    Native(u32),
+    /// The code, and the first and the number of its variables in `captured`.
+    Local { slots: u32, body: u32, first: u32, count: u32 },
+}
+
+/// The limits for one file. A file can point at the same bytes over and over, so its size is no limit by itself.
+const MOST_TEXT: usize = 0x3000_0000;
+const MOST_ITEMS: usize = 20_000_000;
+
+#[derive(Drop)]
+pub struct Store {
+    // The tables, as they are packed, and where the parts are. These stay.
+    blob: &'static [u8],
+    strings: Vec<u32>,
+    table_names: Vec<u32>,
+    table_starts: Vec<u32>,
+    value_starts: Vec<u32>,
+    struct_starts: Vec<u32>,
+    global_starts: Vec<u32>,
+    code_starts: Vec<u32>,
+    codes: Vec<code::Code>,
+    pub nodes: Vec<code::Node>,
+
+    // What a file brings. These go.
+    pub heap: Vec<u8>,
+    pub cells: Vec<V>,
+    pub lists: Vec<Vec<V>>,
+    pub hashes: Vec<Vec<(Text, V)>>,
+    pub functions: Vec<Function>,
+    pub captured: Vec<(u32, V)>,
+    pub items: usize,
+    shared: Vec<V>,
+    globals: Vec<V>,
+    tables: Vec<tables::Table>,
+    structs: Vec<tables::Struct>,
+    infos: Vec<Info>,
+    fields: Vec<(u8, Field)>,
+    convs: Vec<Conv>,
+    /// Whether there was no room for something.
+    pub full: bool,
+}

@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "engine",
+    deps = [
+        "//base",
+        "//cities",
+        "//copies",
+        "//regex",
+        "//store",
+        "@rattle//library/std",
+    ],
+)

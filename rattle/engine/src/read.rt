@@ -1,0 +1,408 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Recognises files, and sends each kind of directory to the code that reads it.
+
+use crate::{Dir, Et};
+use base::bytes::{be32, cat, copy, find, is_digit, is_letter, part, rcut, tail, upper};
+use base::floats::whole;
+use base::numbers::{count_text, hex_text};
+use store::names::{VERSION, lookup, table};
+use store::{Text, V};
+
+impl<'f> Et<'f> {
+    pub(crate) fn set_file_type(&mut self, kind: Option<&[u8]>, mime: Option<&[u8]>, depth: usize) {
+        if depth == 0 || (self.doc_num.is_none() && self.s.truthy(self.get(b"FileType"))) {
+            return;
+        }
+        let depth = depth - 1;
+        let base = self.text(b"FILE_TYPE");
+        let mut kind = copy(kind.unwrap_or(&base));
+        let ext = self.text(b"FILE_EXT");
+        if !ext.is_empty() && ext != kind && self.doc_num.is_none() {
+            // The extension often says more: NEF for a TIFF.
+            let (a, b) = (self.root_type(&kind), self.root_type(&ext));
+            if let (Some(a), Some(b)) = (a, b) {
+                if a == b {
+                    let own = self.s.shared_member(lookup::fileTypeLookup, &a);
+                    if a == kind || !self.s.truthy(own) {
+                        kind = ext;
+                    }
+                }
+            }
+        }
+        let mut found = match mime {
+            Some(m) => copy(m),
+            None => self.mime_type(&kind),
+        };
+        if found.is_empty() && base.as_slice() != b"TIFF" {
+            found = self.mime_type(&base);
+        }
+        if found.is_empty() {
+            found = copy(b"application/unknown");
+        }
+        if self.doc_num.is_none() {
+            self.set_text(b"FileType", &kind);
+        }
+        let ext = self.extension(&kind);
+        self.found_text(b"FileType", &kind, depth);
+        self.found_text(b"FileTypeExtension", &ext, depth);
+        self.found_text(b"MIMEType", &found, depth);
+    }
+    pub(crate) fn mime_type(&mut self, kind: &[u8]) -> Vec<u8> {
+        let v = self.s.shared_member(lookup::mimeType, kind);
+        self.s.text_of(v)
+    }
+    fn extension(&mut self, kind: &[u8]) -> Vec<u8> {
+        let v = self.s.shared_member(lookup::fileTypeExt, kind);
+        if v.is_def() { upper(&self.s.text_of(v)) } else { upper(kind) }
+    }
+    /// The first type that a kind of file is based on, such as TIFF for NEF. None if it is another name of one.
+    fn root_type(&mut self, kind: &[u8]) -> Option<Vec<u8>> {
+        match self.s.shared_member(lookup::fileTypeLookup, kind) {
+            V::Arr(a) => {
+                let first = self.s.item(a, 0);
+                if first.is_def() { Some(self.s.text_of(first)) } else { None }
+            }
+            _ => None,
+        }
+    }
+    /// The types that a kind of file is based on, following other names.
+    pub(crate) fn base_types(&mut self, kind: &[u8]) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut v = self.s.shared_member(lookup::fileTypeLookup, kind);
+        for _i in 0..10u32 {
+            let V::Str(alias) = v else { break };
+            let alias = self.s.copy(alias);
+            v = self.s.shared_member(lookup::fileTypeLookup, &alias);
+        }
+        let V::Arr(a) = v else { return out };
+        match self.s.item(a, 0) {
+            V::Arr(b) => {
+                'types: for &v in self.s.list(b) {
+                    out.push(self.s.text_of(v));
+                }
+            }
+            V::Undef => {}
+            v => out.push(self.s.text_of(v)),
+        }
+        out
+    }
+    /// Returns whether it was of another type before.
+    pub(crate) fn override_type(&mut self, kind: &[u8], mime: Option<&[u8]>) -> bool {
+        let Some(tag) = self.find_tag(b"FileType") else { return false };
+        let Some(t) = self.tag(tag) else { return false };
+        if self.s.equals(t.value, kind) {
+            return false;
+        }
+        self.set_text(b"FileType", kind);
+        let mime = match mime {
+            Some(m) => copy(m),
+            None => self.mime_type(kind),
+        };
+        let ext = self.extension(kind);
+        self.replace_value(b"FileType", kind);
+        self.replace_value(b"FileTypeExtension", &ext);
+        self.replace_value(b"MIMEType", &mime);
+        true
+    }
+    pub(crate) fn replace_value(&mut self, name: &[u8], t: &[u8]) {
+        if t.is_empty() {
+            return;
+        }
+        if let Some(tag) = self.find_tag(name) {
+            let v = self.s.text(t);
+            self.set_value(tag, v);
+        }
+    }
+
+    /// Reads the file. False if it is of no known type.
+    pub(crate) fn read(&mut self, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let file = self.file;
+        self.found_text(b"ExifToolVersion", VERSION, depth);
+        self.found(b"FileName", V::Str(self.file_name), depth);
+        self.found(b"FileSize", V::size(file.len()), depth);
+        let name = self.s.copy(self.file_name);
+        let ext = match rcut(&name, b'.') {
+            Some((_, e)) => if e.eq_ignore_ascii_case(b"tif") { copy(b"TIFF") } else { upper(e) },
+            None => Vec::new(),
+        };
+        self.set_text(b"FILE_EXT", &ext);
+        let known = !file.is_empty() && self.identify(file, &ext, depth);
+        if !known {
+            let t = self.trouble(file, &ext);
+            self.fail(&t, depth);
+        }
+        self.path.clear();
+        self.geolocate(depth);
+        self.build_composites(depth);
+        known
+    }
+    /// What is wrong with a file that nothing here can read.
+    fn trouble(&mut self, file: &[u8], ext: &[u8]) -> Vec<u8> {
+        let Some(&first) = file.first() else { return copy(b"File is empty") };
+        let mut same = 0;
+        // size: length .file - .same
+        'same: while same < file.len() && file[same] == first {
+            same += 1;
+        }
+        if file.len() < 16 || (same < file.len() && same < 1024) {
+            let known = !self.base_types(ext).is_empty();
+            let t: &[u8] = if ext == b"RAW" {
+                b"Unsupported RAW file type"
+            } else if known {
+                b"File format error"
+            } else {
+                b"Unknown file type"
+            };
+            return copy(t);
+        }
+        // Files that were damaged or never finished often start with one byte over and over.
+        let mut t = copy(b"Entire file is");
+        if same < file.len() {
+            t = cat(&[b"First ", &self.size_text(same), b" of file is"]);
+        }
+        if first == 0 {
+            t.extend_from_slice(b" binary zeros");
+        } else if first == b' ' {
+            t.extend_from_slice(b" ASCII spaces");
+        } else if is_letter(first) || is_digit(first) {
+            t.extend_from_slice(&cat(&[b" ASCII '", &[first], b"' characters"]));
+        } else {
+            t.extend_from_slice(&cat(&[b" binary ", &hex_text(first as u64, 2), b"'s"]));
+        }
+        t
+    }
+    /// Such as `4.8 MB`.
+    fn size_text(&self, n: usize) -> Vec<u8> {
+        if n < 2000 {
+            return cat(&[&count_text(n), b" bytes"]);
+        }
+        let units: [(&[u8], u32); 3] = [(b" kB", 1), (b" MB", 2), (b" GB", 3)];
+        let mut size = whole(crate::vm::length(n));
+        let mut out = Vec::new();
+        for &(unit, k) in &units {
+            size /= 1000.0;
+            if size < 2000.0 || k == 3 {
+                base::floats::push_fixed(&mut out, size, if size < 10.0 { 1 } else { 0 });
+                out.extend_from_slice(unit);
+                break;
+            }
+        }
+        out
+    }
+    fn identify(&mut self, file: &[u8], ext: &[u8], depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let own = self.base_types(ext);
+        let tiff_kind: &[u8] = if own.is_empty() { b"TIFF" } else { ext };
+        let head = part(file, 0, 1024);
+        let mut order = Vec::new();
+        for t in &own {
+            order.push(copy(t));
+        }
+        if let V::Arr(all) = self.s.shared(lookup::fileTypes) {
+            'others: for &v in &self.s.copy_list(all) {
+                let t = self.s.text_of(v);
+                let mut listed = false;
+                'own: for o in &own {
+                    if o.as_slice() == t.as_slice() {
+                        listed = true;
+                    }
+                }
+                if !listed {
+                    order.push(t);
+                }
+            }
+        }
+        let head = self.s.keep(head);
+        'kinds: for kind in &order {
+            let magic = self.s.shared_member(lookup::magicNumber, kind);
+            if magic.is_def() {
+                let p = self.s.text_of(magic);
+                let re = self.regex(&cat(&[b"^(?:", &p, b")"]), regex::DOTALL);
+                if !self.find(re, head, 0) {
+                    continue;
+                }
+            }
+            self.set_text(b"FILE_TYPE", kind);
+            let name = self.s.keep(kind);
+            self.path.push(name);
+            let ok = self.read_kind(kind, file, tiff_kind, depth);
+            let _kind = self.path.pop();
+            match ok {
+                Some(true) => return true,
+                Some(false) => {}
+                // A type that isn't read here: name it, so that the page can say what it is. The pattern for MP3 fits
+                // too much to go by.
+                None => if magic.is_def() && (kind.as_slice() != b"MP3" || ext == b"MP3") {
+                    // The extension often says more: RA instead of Real, MP3 instead of the container it shares.
+                    let mime = self.mime_type(ext);
+                    let better = !own.is_empty() && !mime.is_empty() && !mime.starts_with(b"image/");
+                    self.set_file_type(Some(if better { ext } else { kind }), None, depth);
+                    return true;
+                },
+            }
+        }
+        self.look_behind(file, tiff_kind, depth)
+    }
+    /// Looks for a photo behind an unknown header.
+    fn look_behind(&mut self, file: &[u8], tiff_kind: &[u8], depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let head = part(file, 0, 1024);
+        let mut at = head.len();
+        let marks: [&[u8]; 3] = [b"\xff\xd8\xff", b"MM\0\x2a", b"II\x2a\0"];
+        for &mark in &marks {
+            if let Some(i) = find(head, mark) {
+                if i < at {
+                    at = i;
+                }
+            }
+        }
+        if at >= head.len() {
+            return false;
+        }
+        let rest = tail(file, at);
+        let is_jpeg = rest.starts_with(b"\xff");
+        let kind: &[u8] = if is_jpeg { b"JPEG" } else { b"TIFF" };
+        self.warn(&cat(&[b"Processing ", kind, b"-like data after unknown ", &count_text(at), b"-byte header"]), depth);
+        self.set_text(b"FILE_TYPE", kind);
+        let name = self.s.keep(kind);
+        self.path.push(name);
+        let ok = if is_jpeg {
+            self.process_jpeg(rest, at, depth)
+        } else {
+            self.process_tiff_file(file, at, tiff_kind, depth)
+        };
+        let _kind = self.path.pop();
+        if ok && self.doc_num.is_none() {
+            // What the file as a whole is remains unknown.
+            self.delete(b"FileType");
+            self.delete(b"FileTypeExtension");
+            self.delete(b"MIMEType");
+        }
+        ok
+    }
+    /// None for types that are recognised but not read.
+    fn read_kind(&mut self, kind: &[u8], file: &[u8], tiff_kind: &[u8], depth: usize) -> Option<bool> {
+        if depth == 0 {
+            return Some(false);
+        }
+        let depth = depth - 1;
+        match kind {
+            b"JPEG" => Some(self.process_jpeg(file, 0, depth)),
+            b"TIFF" => Some(self.process_tiff_file(file, 0, tiff_kind, depth)),
+            b"ORF" => Some(self.process_tiff_file(file, 0, kind, depth)),
+            b"XMP" => Some(self.process_xmp_file(file, depth)),
+            b"PNG" => Some(self.process_png(file, depth)),
+            b"GIF" => Some(self.process_gif(file, depth)),
+            b"PSD" => Some(self.process_psd(file, depth)),
+            b"RIFF" => Some(self.process_riff(file, depth)),
+            b"BMP" => Some(self.process_bmp(file, depth)),
+            b"ICO" => Some(self.process_ico(file, depth)),
+            b"CRW" => Some(self.process_crw(file, depth)),
+            b"MRW" => Some(self.process_mrw(file, depth)),
+            b"RAF" => Some(self.process_raf(file, depth)),
+            b"X3F" => Some(self.process_x3f(file, depth)),
+            b"RAW" => Some(self.process_kyocera_raw(file, depth)),
+            b"BTF" => Some(self.process_big_tiff(file, depth)),
+            b"MOV" => Some(self.process_mov_file(file, depth)),
+            b"JP2" => Some(self.process_jp2(file, false, depth)),
+            b"JXL" => Some(self.process_jp2(file, true, depth)),
+            b"RSRC" => if is_resource_file(file) { None } else { Some(false) },
+            _ => None,
+        }
+    }
+
+    /// Runs the reader with this name, as the tag tables call it.
+    pub(crate) fn run(&mut self, name: &[u8], dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        match name {
+            b"" | b"Exif::ProcessExif" | b"MakerNotes::ProcessCanon" => self.process_exif(dir, t, depth),
+            b"Exif::ProcessTiffIFD" => self.process_profile(dir, t, depth),
+            b"ProcessBinaryData" => self.process_binary(dir, t, depth),
+            b"ProcessTIFF" => self.tiff_in(dir, if t == table::Exif_Main { None } else { Some(t) }, depth),
+            b"ProcessSubTIFF" => {
+                let doc = self.next_document();
+                self.doc_num = Some(doc);
+                let ok = self.tiff_in(dir, None, depth);
+                self.doc_num = None;
+                ok
+            }
+            b"Canon::ProcessCMT3" => self.tiff_in(dir, Some(t), depth),
+            b"MakerNotes::ProcessUnknown" => self.process_unknown(dir, t, depth),
+            b"MakerNotes::ProcessUnknownOrPreview" => self.process_unknown_or_preview(dir, t, depth),
+            b"MakerNotes::ProcessKodakPatch" => self.process_kodak_patch(dir, t, depth),
+            b"MakerNotes::ProcessGE2" => self.process_ge2(dir, t, depth),
+            b"MakerNotes::FixLeicaBase" => self.fix_leica_base(dir, t, depth),
+            _ => self.run_other(name, dir, t, depth),
+        }
+    }
+    /// Asks each group of readers whether it has the one with this name. They return None for a name that isn't theirs.
+    fn run_other(&mut self, name: &[u8], dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        if let Some(ok) = self.run_xmp(name, dir, t, depth) {
+            return ok;
+        }
+        if let Some(ok) = self.run_jpeg(name, dir, t, depth) {
+            return ok;
+        }
+        if let Some(ok) = self.run_makers(name, dir, t, depth) {
+            return ok;
+        }
+        if let Some(ok) = self.run_boxes(name, dir, t, depth) {
+            return ok;
+        }
+        self.run_raw(name, dir, t, depth).unwrap_or(false)
+    }
+    fn run_jpeg(&mut self, name: &[u8], dir: &mut Dir<'_>, t: u32, depth: usize) -> Option<bool> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        match name {
+            b"Photoshop::ProcessPhotoshop" => Some(self.process_photoshop(dir, t, depth)),
+            b"Photoshop::ProcessDocumentData" => Some(self.process_document_data(dir, t, depth)),
+            b"Photoshop::ProcessChannelOptions" => Some(self.process_channel_options(dir, t, depth)),
+            b"IPTC::ProcessIPTC" => Some(self.process_iptc(dir, t, depth)),
+            b"MPF::ProcessMPImageList" => Some(self.process_mp_images(dir, t, depth)),
+            b"PrintIM::ProcessPrintIM" => Some(self.process_print_im(dir, t, depth)),
+            b"APP12::ProcessAPP12" => Some(self.process_app12(dir, t, depth)),
+            b"APP12::ProcessDucky" => Some(self.process_ducky(dir, t, depth)),
+            b"Scalado::ProcessScalado" => Some(self.process_scalado(dir, t, depth)),
+            b"JPEG::ProcessOcad" => Some(self.process_ocad(dir, t, depth)),
+            b"JPEG::ProcessJPEG_HDR" => Some(self.process_jpeg_hdr(dir, t, depth)),
+            b"JVC::ProcessJVCText" => Some(self.process_jvc_text(dir, t, depth)),
+            b"FlashPix::ProcessFPXR" => Some(self.process_fpxr(dir, t, depth)),
+            b"FlashPix::ProcessProperties" => Some(self.process_properties(dir, t, depth)),
+            b"HP::ProcessTDHD" => Some(self.process_tdhd(dir, t, depth)),
+            _ => self.run_png(name, dir, t, depth),
+        }
+    }
+    /// The number of one more document in the file, as a text.
+    pub(crate) fn next_document(&mut self) -> Text {
+        self.doc_count = self.doc_count.saturating_add(1);
+        let n = base::numbers::int_text(self.doc_count);
+        self.s.keep(&n)
+    }
+}
+/// Whether the two parts of a file with resources of a Mac fit in it. Some icons start in the same way.
+fn is_resource_file(d: &[u8]) -> bool {
+    let (Some(data), Some(map), Some(data_len), Some(map_len)) = (be32(d, 0), be32(d, 4), be32(d, 8), be32(d, 12)) else { return false };
+    let (data_end, map_end) = (data.saturating_add(data_len), map.saturating_add(map_len));
+    data >= 16 && map >= 16 && map_len >= 30 && data_end <= d.len() && map_end <= d.len() && (data_end <= map || map_end <= data)
+}

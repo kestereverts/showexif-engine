@@ -1,0 +1,15 @@
+-- What a copy says about its picture, besides the picture itself.
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ⊤, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.copies.types use about-About as About, about-COUNT as COUNT, about-Source as Source
+
+-- One of the words of the IPTC, alone or as an address.
+abbrev pub IsSource : Option Source → Type 0
+IsSource None = ⊤
+IsSource (Some it) = (it.word < COUNT) × (it.style ≤ 2)
+
+abbrev pub IsSound : About → Type 0
+IsSound it =
+    (it.orientation ≤ 8)
+    × ((it.space ≡ 1) ⊎ ((it.space ≡ 2) ⊎ (it.space ≡ 65535)))
+    × (it.gamma.0 ≤ 1000000) × (it.gamma.1 ≤ 1000000)
+    × (it.rules ≤ 3) × IsSource it.picture × IsSource it.file

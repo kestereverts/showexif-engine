@@ -1,0 +1,313 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The readers of makers' own data, by the names that the tag tables call them.
+
+use crate::{Dir, Et};
+use base::bytes::{copy, part, starts_at, tail};
+use base::numbers::count_text;
+use store::V;
+use store::names::{field, table};
+
+/// A part of a block that is a directory by itself.
+pub(crate) fn piece(d: &[u8], start: usize, len: usize) -> Dir<'_> {
+    let mut dir = Dir::new(d);
+    dir.start = crate::vm::length(start);
+    dir.len = Some(crate::vm::length(len));
+    dir.relative = true;
+    dir
+}
+
+impl<'f> Et<'f> {
+    /// Runs the reader with this name. None if it isn't one of these.
+    pub(crate) fn run_makers(&mut self, name: &[u8], dir: &mut Dir<'_>, t: u32, depth: usize) -> Option<bool> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        match name {
+            b"Nikon::ProcessNikon" => Some(self.process_nikon(dir, t, depth)),
+            b"Nikon::ProcessNikonEncrypted" => Some(self.process_nikon_encrypted(dir, t, depth)),
+            b"Nikon::ProcessNikonAVI" => Some(self.process_nikon_records(dir, t, depth)),
+            b"Nikon::ProcessNikonCaptureOffsets" => Some(self.process_nikon_capture_offsets(dir, t, depth)),
+            b"Nikon::ProcessNikonCaptureEditVersions" => Some(self.process_nikon_edit_versions(dir, t, depth)),
+            b"NikonCapture::ProcessNikonCapture" => Some(self.process_nikon_capture(dir, t, depth)),
+            b"NikonSettings::ProcessNikonSettings" => Some(self.process_nikon_settings(dir, t, depth)),
+            b"FujiFilm::ProcessFaceRec" => Some(self.process_fuji_faces(dir, t, depth)),
+            b"PanasonicRaw::ProcessDistortionInfo" => Some(self.process_distortion_info(dir, t, depth)),
+            b"Kodak::ProcessKodakIFD" => Some(self.process_kodak_ifd(dir, t, depth)),
+            b"Kodak::ProcessKodakText" => Some(self.process_kodak_text(dir, t, depth)),
+            b"Ricoh::ProcessRicohText" => Some(self.process_ricoh_text(dir, t, depth)),
+            b"Ricoh::ProcessRicohRMETA" => Some(self.process_ricoh_rmeta(dir, t, depth)),
+            b"HP::ProcessHP" => Some(self.process_hp(dir, t, depth)),
+            b"FLIR::ProcessFLIR" => Some(self.process_flir(dir, t, depth)),
+            b"FLIR::ProcessFLIRText" => Some(self.process_flir_text(dir, t, depth)),
+            b"FLIR::ProcessMeasInfo" => Some(self.process_flir_measurements(dir, t, depth)),
+            b"DJI::ProcessDJIInfo" => Some(self.process_dji_info(dir, t, depth)),
+            b"Leaf::ProcessLeaf" => Some(self.process_leaf(dir, t, depth)),
+            b"Google::ProcessHDRP" => Some(self.process_hdrp(dir, t, depth)),
+            b"GoPro::ProcessGoPro" => Some(self.process_gopro(dir, t, depth)),
+            b"ICC_Profile::ProcessICC_Profile" => Some(self.process_icc(dir, t, depth)),
+            b"ICC_Profile::ProcessMetadata" => Some(self.process_icc_metadata(dir, t, depth)),
+            _ => None,
+        }
+    }
+
+    /// The people that a FujiFilm camera was taught to recognise.
+    fn process_fuji_faces(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        for i in 0..d.len() / 8 {
+            let at = i.saturating_mul(8);
+            let (off, len) = (self.place_at(d, at), self.place_at(d, at.saturating_add(4)));
+            if len < 62 {
+                break;
+            }
+            let Some(face) = base::bytes::exact(d, off, len) else { break };
+            let Some(name) = base::bytes::exact(d, self.place_at(face, 34), self.place_at(face, 30)) else { break };
+            let id = base::bytes::cat(&[b"Face", &count_text(i.saturating_add(1))]);
+            if !self.spend(name.len(), depth) {
+                break;
+            }
+            self.handle_text(t, &base::bytes::cat(&[&id, b"Name"]), name, depth);
+            let Some(born) = base::bytes::exact(d, self.place_at(face, 58), self.place_at(face, 54)) else { break };
+            if !self.spend(born.len(), depth) {
+                break;
+            }
+            self.handle_text(t, &base::bytes::cat(&[&id, b"Birthday"]), &birthday(born), depth);
+            self.handle_data(t, &base::bytes::cat(&[&id, b"Category"]), piece(d, off.saturating_add(46), 1), depth);
+        }
+        true
+    }
+    /// A number of 32 bits as a position or a size. 0 if it isn't there.
+    pub(crate) fn place_at(&self, d: &[u8], at: usize) -> usize {
+        match self.u32(d, at) {
+            Some(n) => n as usize,
+            None => 0,
+        }
+    }
+
+    fn process_distortion_info(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() != 32 {
+            self.minor(b"Invalid DistortionInfo", depth);
+        } else {
+            let sums = lens_sum(d, 4, 12, 1) ^ lens_sum(d, 16, 12, 1) ^ lens_sum(d, 2, 14, 2) ^ lens_sum(d, 3, 14, 2);
+            let stored = self.n16(d, 2) ^ self.n16(d, 28) ^ self.n16(d, 0) ^ self.n16(d, 30);
+            if sums as i64 != stored {
+                self.minor(b"Invalid DistortionInfo checksum", depth);
+            }
+        }
+        self.process_binary(dir, t, depth)
+    }
+
+    /// Names with values in square brackets: `[ae_dbg_info:..][ae_dbg_ext:..]`.
+    fn process_dji_info(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        let mut at = 0;
+        // size: length .d - .at
+        'entries: while at < d.len() && d[at] == b'[' {
+            // An entry ends at a bracket that is followed by the next entry or the end.
+            let mut end = at + 1;
+            // inv: .at < .end
+            // size: length .d - .end
+            'bytes: while end < d.len() && !(d[end] == b']' && ends_entry(tail(d, end + 1))) {
+                end += 1;
+            }
+            if end >= d.len() {
+                break;
+            }
+            let entry = part(d, at + 1, end - at - 1);
+            at = end + 1;
+            let (id, Some(v)) = base::bytes::cut(entry, b':') else { continue };
+            let shown = without_zeros(base::bytes::without_end(v, b"\n"));
+            let value = if !shown.is_empty() && is_printable(shown) {
+                self.s.text(shown)
+            } else {
+                let v = self.s.text(v);
+                self.s.cell(v)
+            };
+            // A number as a name is an unknown tag like in other tables.
+            if !self.is_in_table(t, id) && !base::bytes::all_digits(id) {
+                self.new_tag(t, id, &crate::named::made_name(id), &[]);
+            }
+            self.handle(t, id, value, depth);
+        }
+        true
+    }
+
+    /// Names with values, somewhere in the notes.
+    fn process_hp(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let mut d = dir.bytes();
+        if self.is_in_table(t, b"PreviewImage") {
+            if let (Some(from), Some(last)) = (base::bytes::find(d, b"\xff\xd8\xff\xdb"), base::bytes::rfind(d, b"\xff\xd9")) {
+                if last >= from.saturating_add(4) {
+                    self.handle_text(t, b"PreviewImage", part(d, from, last.saturating_add(2).saturating_sub(from)), depth);
+                    d = part(d, 0, from);
+                }
+            }
+        }
+        let notes = self.s.keep(d);
+        for &id in &self.s.tag_ids(t) {
+            if self.s.is(id, b"PreviewImage") {
+                continue;
+            }
+            let id = self.s.copy(id);
+            let re = self.regex(&base::bytes::cat(&[&id, b":\\s*([\\x20-\\x7e]+)"]), regex::ICASE);
+            if self.find(re, notes, 0) {
+                if let Some((from, to)) = self.matched.group(1) {
+                    let v = V::Str(self.s.slice(notes, from, to.saturating_sub(from)));
+                    self.handle(t, &id, v, depth);
+                }
+            }
+        }
+        true
+    }
+
+    /// Packets with a name, a size and a value, which may be more packets.
+    fn process_leaf(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        let mut at: usize = 0;
+        let mut ok = false;
+        // size: length .d - .at
+        'packets: while at < d.len() && d.len() - at >= 52 && starts_at(d, at, b"PKTS") {
+            let len = self.place_at(d, at.saturating_add(48));
+            let id = base::bytes::text(part(d, at.saturating_add(8), 40));
+            at = at.saturating_add(52);
+            ok = true;
+            let Some(v) = base::bytes::exact(d, at, len) else {
+                self.warn(b"Truncated Leaf data", depth);
+                break;
+            };
+            if id.is_empty() || id == b"0" {
+                // ExifTool forgets to pass over the data of a packet without a name.
+                continue;
+            }
+            at = at.saturating_add(len);
+            self.read_packet(t, id, v, depth);
+        }
+        if !ok {
+            self.warn(b"Bad format Leaf data", depth);
+        }
+        ok
+    }
+    fn read_packet(&mut self, t: u32, id: &[u8], v: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let i = match self.info_for(t, id, part(v, 0, 1024), depth) {
+            Some(i) => i,
+            None => self.define_packet(t, id, v.starts_with(b"PKTS\0\0\0\x01")),
+        };
+        let is_dir = self.s.has(i, field::SubDirectory);
+        if is_dir || (self.s.has(i, field::Binary) && !self.s.has(i, field::Format)) {
+            // ExifTool also makes spaces of line ends in pictures, which spoils them. That isn't done here.
+            let n = if is_dir { v.len() } else { without_zeros(v).len() };
+            self.handle_info(i, piece(v, 0, n), t, depth);
+            return;
+        }
+        let mut value = copy(v);
+        if let Some(f) = self.s.field_text(i, field::Format) {
+            let f = self.s.copy(f);
+            let v = self.read_value(v, 0, &f, None, v.len());
+            if !v.is_def() {
+                return;
+            }
+            value = self.s.text_of(v);
+        }
+        // A text may span lines, and numbers come one per line.
+        let mut text = Vec::new();
+        for &b in without_zeros(&value) {
+            text.push(if b == b'\n' { b' ' } else { b });
+        }
+        let v = self.s.text(&text);
+        self.found_tag(i, v, depth);
+    }
+    /// A packet that ExifTool has no name for. More packets in it have no names either.
+    fn define_packet(&mut self, t: u32, id: &[u8], is_dir: bool) -> u32 {
+        let id_text = crate::tags::capitalised(id);
+        let id_bytes = id_text.as_slice();
+        let mut name = Vec::with_capacity(id.len());
+        let mut capital = false;
+        'letters: for i in 0..id_bytes.len() {
+            if id_bytes[i] == b'_' && i + 1 < id_bytes.len() && !capital {
+                capital = true;
+                continue;
+            }
+            name.push(if capital { id_bytes[i].to_ascii_uppercase() } else { id_bytes[i] });
+            capital = false;
+        }
+        let name = crate::small::tag_name(&name);
+        if !is_dir {
+            if t == table::Leaf_Main {
+                return self.limited_tag(t, id, &name);
+            }
+            let print = self.limit_conv();
+            return self.new_tag(t, id, &name, &[(field::PrintConv, print)]);
+        }
+        let own = self.s.table_named(b"Leaf::Unknown").unwrap_or(t);
+        self.new_tag(t, id, &name, &[(field::SubDirectory, store::Field::Flag), (field::TagTable, store::Field::I(own as i64))])
+    }
+}
+/// Without the zeros that it ends with.
+fn without_zeros(d: &[u8]) -> &[u8] {
+    let mut n = d.len();
+    // size: .n
+    'zeros: while n > 0 && base::bytes::at(d, n - 1) == 0 {
+        n -= 1;
+    }
+    part(d, 0, n)
+}
+fn is_printable(d: &[u8]) -> bool {
+    for &b in d {
+        if b < 0x20 || b >= 0x7f {
+            return false;
+        }
+    }
+    true
+}
+/// Whether what follows a bracket is the next entry or the end.
+fn ends_entry(rest: &[u8]) -> bool {
+    rest.is_empty() || rest.starts_with(b"[") || rest == b"\n"
+}
+/// Puts colons in the first date without them.
+fn birthday(t: &[u8]) -> Vec<u8> {
+    let mut run: usize = 0;
+    for i in 0..t.len() {
+        run = if base::bytes::is_digit(t[i]) { run.saturating_add(1) } else { 0 };
+        if run == 8 {
+            let from = i.saturating_sub(7);
+            let (year, month) = (part(t, from, 4), part(t, from.saturating_add(4), 2));
+            // ExifTool writes the month twice, and the output here is meant to be the same.
+            return base::bytes::cat(&[part(t, 0, from), year, b":", month, b":", month, tail(t, from.saturating_add(8))]);
+        }
+    }
+    base::bytes::copy(t)
+}
+/// Panasonic's checksum, over some of the bytes.
+fn lens_sum(d: &[u8], start: usize, count: usize, step: usize) -> u32 {
+    let mut sum: u32 = 0;
+    for i in 0..count {
+        sum = (73 * (sum & 0xffff) + base::bytes::at(d, start.saturating_add(i.saturating_mul(step))) as u32) % 0xffef;
+    }
+    sum
+}

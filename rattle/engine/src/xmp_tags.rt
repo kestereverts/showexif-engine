@@ -1,0 +1,687 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Which tag a value in XMP is, and how it is stored. ExifTool knows most properties, and makes a tag for any other from
+//! the names on the path to it.
+
+use crate::xmp::{Parser, Part, Prop, PathStep};
+use crate::xmp_names::About;
+use crate::xmp_text::{Fraction, camel, fraction, has_lower, is_frame, is_own, is_prefix, long, short, standard_language, tag_name};
+use crate::xmp_text::{unescape_all, xmp_date};
+use crate::services::base64;
+use crate::tags::{capitalised, describe};
+use crate::{Dir, Et, Lookup};
+use base::bytes::{after, all_digits, cat, copy, cut, has, is_digit, is_word};
+use store::names::{field, table};
+use store::{EMPTY, Field, Info, Text, V};
+
+/// A definition while it is made.
+#[derive(Drop)]
+pub(crate) struct Draft {
+    pub info: Info,
+    pub fields: Vec<(u8, Field)>,
+}
+impl Draft {
+    pub fn has(&self, f: u8) -> bool {
+        for &(g, _) in &self.fields {
+            if g == f {
+                return true;
+            }
+        }
+        false
+    }
+    pub fn remove(&mut self, f: u8) {
+        let mut kept = Vec::new();
+        for &(g, x) in &self.fields {
+            if g != f {
+                kept.push((g, x));
+            }
+        }
+        self.fields = kept;
+    }
+    pub fn set(&mut self, f: u8, x: Field) {
+        self.remove(f);
+        self.fields.push((f, x));
+    }
+}
+/// Where the definition of a property belongs.
+#[derive(Drop)]
+struct Place {
+    table: u32,
+    id: Vec<u8>,
+    /// The name of the tag, with those of all properties around it.
+    name: Vec<u8>,
+    /// Its namespace, as ExifTool calls it for short.
+    space: Vec<u8>,
+    /// The namespace in the ID, for tables that have those of many.
+    own_space: Option<Text>,
+    /// Whether this is known XMP in other XML.
+    xml: bool,
+}
+
+impl<'f> Et<'f> {
+    /// The first definition with this ID.
+    pub(crate) fn first_info(&mut self, t: u32, id: &[u8]) -> Option<u32> {
+        let (first, count) = self.s.infos(t, id);
+        if count > 0 { Some(first) } else { None }
+    }
+    pub(crate) fn draft_of(&self, i: u32) -> Draft {
+        Draft { info: self.s.info(i), fields: self.s.copy_fields(i) }
+    }
+    /// Puts a definition in a table, under the ID that it has.
+    pub(crate) fn add_draft(&mut self, t: u32, d: &Draft, depth: usize) -> u32 {
+        // The table is kept in order, so that each new one moves the rest.
+        let made = self.xmp.made;
+        if depth > 0 {
+            self.work(made, depth - 1);
+        }
+        self.store_draft(t, d)
+    }
+    fn store_draft(&mut self, t: u32, d: &Draft) -> u32 {
+        self.xmp.made = self.xmp.made.saturating_add(1);
+        let i = self.s.new_info(d.info, &d.fields);
+        self.s.add_info(t, i);
+        i
+    }
+
+    // ---- Names
+
+    /// What a property adds to the name of a tag.
+    pub(crate) fn prop(&mut self, p: &Parser, full: Text) -> Prop {
+        let t = self.s.copy(full);
+        let (space, name) = match cut(&t, b':') {
+            (space, Some(name)) => (space, name),
+            _ => (&t[..0], t.as_slice()),
+        };
+        let size = t.len();
+        let own_space = self.s.slice(full, 0, space.len());
+        let mut prop = Prop { full, space: own_space, part: Part::Nothing };
+        let is_outer = p.seal && p.props.is_empty() && t.as_slice() == b"seal";
+        if is_outer || is_frame(space) || is_own(&t) || self.is_ignored(p, &t) {
+            if let Some(n) = after(&t, b"rdf:_") {
+                if n.is_empty() || all_digits(n) {
+                    prop.part = Part::Digits(self.s.slice(full, 5, size));
+                }
+            } else if is_item(&t) {
+                // After the number of its digits.
+                prop.part = Part::Entry(self.s.count(V::Str(self.s.slice(full, 8, size))));
+            }
+            return prop;
+        }
+        let (word, _) = cut(name, b' ');
+        let from = size.saturating_sub(name.len());
+        let mut own = self.s.slice(full, from, word.len());
+        if !has_lower(word) && !self.is_known(space, word) {
+            own = self.s.keep(&camel(word));
+        }
+        prop.part = Part::Name(own);
+        prop
+    }
+    /// Whether the table of a namespace has this ID.
+    fn is_known(&mut self, space: &[u8], id: &[u8]) -> bool {
+        match self.space_table(short(space)) {
+            Some(t) => self.first_info(t, id).is_some(),
+            None => false,
+        }
+    }
+    /// The table of a namespace.
+    fn space_table(&mut self, space: &[u8]) -> Option<u32> {
+        let i = self.first_info(table::XMP_Main, space)?;
+        self.s.sub_table(i)
+    }
+    /// The name of the tag for the current place, and its namespace.
+    pub(crate) fn tag_id(&self, p: &Parser) -> (Option<Vec<u8>>, Text) {
+        let mut id = Vec::new();
+        let mut named = false;
+        let mut space = EMPTY;
+        for &x in &p.props {
+            match x.part {
+                Part::Nothing | Part::Entry(_) => continue,
+                Part::Digits(n) => if named {
+                    id.push(b'_');
+                    id.extend_from_slice(self.s.bytes(n));
+                },
+                Part::Name(name) => {
+                    if named {
+                        id.extend_from_slice(&capitalised(self.s.bytes(name)));
+                    } else {
+                        id = self.s.copy(name);
+                    }
+                    named = true;
+                }
+            }
+            if space.len == 0 {
+                space = x.space;
+            }
+        }
+        (if named { Some(id) } else { None }, space)
+    }
+    /// The full name of an element around the current one, 0 for the current one itself.
+    fn outer_name(&self, p: &Parser, up: usize) -> &[u8] {
+        if up >= p.props.len() {
+            return b"";
+        }
+        match p.props.get(p.props.len() - 1 - up) {
+            Some(x) => self.s.bytes(x.full),
+            None => b"",
+        }
+    }
+
+    // ---- Definitions
+
+    /// The structure that a definition has the fields of.
+    pub(crate) fn struct_of(&self, i: u32) -> Option<u32> {
+        let n = self.s.field_int(i, field::Struct)?;
+        if n >= 0 && n < 0xffff_ffff { Some(n as u32) } else { None }
+    }
+    pub(crate) fn flat_name(&self, i: u32) -> Text {
+        self.s.field_text(i, field::FlatName).unwrap_or(self.s.info(i).name)
+    }
+    /// Gives a definition the table that it goes into, and the groups of that.
+    pub(crate) fn move_to(&mut self, d: &mut Draft, t: u32) {
+        let meta = self.s.meta(t);
+        d.info.table = t;
+        d.info.g0 = meta.g0;
+        d.info.g1 = meta.g1;
+    }
+    /// A copy of a tag for one language, such as Title-nl.
+    pub(crate) fn lang_info(&mut self, t: u32, i: u32, language: &[u8]) -> u32 {
+        let mut d = self.draft_of(i);
+        let id = cat(&[self.s.bytes(d.info.id), b"-", language]);
+        if let Some(known) = self.first_info(t, &id) {
+            return known;
+        }
+        let name = self.s.copy(d.info.name);
+        d.info.id = self.s.keep(&id);
+        d.info.name = self.s.keep(&tag_name(&cat(&[&name, b"-", language])));
+        d.set(field::Description, Field::S(self.s.keep(&cat(&[&describe(&name), b" (", language, b")"]))));
+        if !language.is_empty() {
+            d.set(field::LangCode, Field::S(self.s.keep(language)));
+        }
+        self.store_draft(t, &d)
+    }
+
+    /// Finds the table for the current place, and the ID in it.
+    fn place_of(&mut self, p: &Parser, main: u32, name: Vec<u8>, space: Text, depth: usize) -> Place {
+        let own = self.s.copy(space);
+        let mut place = Place { table: main, id: Vec::new(), name, space: self.short_space(&own), own_space: None, xml: false };
+        let mut found = None;
+        if let Some(i) = self.first_info(main, &place.space) {
+            found = self.s.sub_table(i);
+        } else if self.name_at(p, 0) == b"svg:svg" {
+            if place.space.is_empty() {
+                if place.name.as_slice() == b"id" && self.name_at(p, 1) == b"svg:metadata" {
+                    place.name = copy(b"metadataId");
+                }
+                found = Some(table::XMP_SVG);
+            } else {
+                found = Some(table::XMP_otherSVG);
+                for &x in &p.props {
+                    if self.s.bytes(x.full).starts_with(b"rdf:") {
+                        found = None;
+                    }
+                }
+            }
+        }
+        let g0 = self.s.meta(main).g0;
+        if place.space.is_empty() && !self.s.is(g0, b"XMP") {
+            place.id = copy(&place.name);
+            return place;
+        }
+        let xml = self.s.is(g0, b"XML");
+        if xml && found.is_none() {
+            place.id = cat(&[&place.space, b":", &place.name]);
+            return place;
+        }
+        place.xml = xml;
+        place.table = found.unwrap_or(table::XMP_other);
+        if self.s.meta(place.table).has_namespace {
+            place.id = copy(&place.name);
+            return place;
+        }
+        let own = self.long_space(&place.space);
+        if own == place.space && !is_prefix(&own) {
+            if depth > 0 {
+                self.warn(&cat(&[b"Invalid XMP namespace prefix '", &own, b"'"]), depth - 1);
+            }
+            let mut allowed = Vec::new();
+            'allowed: for &b in &own {
+                if is_word(b) || b == b'-' || b == b'.' || b >= 128 {
+                    allowed.push(b);
+                }
+            }
+            if !is_prefix(&allowed) || allowed.is_empty() {
+                allowed = cat(&[b"ns_", &allowed]);
+            }
+            // From here on, this is what ExifTool calls it.
+            let pair = (self.s.keep(&own), self.s.keep(&allowed));
+            self.xmp.odd.push(pair);
+            place.space = allowed;
+        }
+        place.id = cat(&[&own, b":", &place.name]);
+        place.own_space = Some(self.s.keep(&own));
+        place
+    }
+    /// ExifTool's name for a namespace prefix.
+    pub(crate) fn short_space(&self, space: &[u8]) -> Vec<u8> {
+        for &(own, allowed) in &self.xmp.odd {
+            if self.s.is(own, space) {
+                return self.s.copy(allowed);
+            }
+        }
+        copy(short(space))
+    }
+    /// The other way around.
+    fn long_space(&self, space: &[u8]) -> Vec<u8> {
+        for &(own, allowed) in &self.xmp.odd {
+            if self.s.is(allowed, space) {
+                return self.s.copy(own);
+            }
+        }
+        copy(long(space))
+    }
+    /// The full name of an element around the current place, from the outside in.
+    fn name_at(&self, p: &Parser, i: usize) -> &[u8] {
+        match p.props.get(i) {
+            Some(x) => self.s.bytes(x.full),
+            None => b"",
+        }
+    }
+    /// The definition for a place. Makes one if ExifTool has none. `path` leads to it, and gets the prefixes that the
+    /// table needs.
+    fn definition(&mut self, p: &Parser, place: &mut Place, path: &mut Vec<PathStep>, about: About<'_>, empty: bool, depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let t = place.table;
+        let mut info = None;
+        if let Lookup::Definition(i) = self.tag_info(t, &place.id, None, b"", 0, depth) {
+            if !self.s.has(i, field::Flat) {
+                return Some(i);
+            }
+        }
+        // It may be a field of a structure that is known.
+        let mut names: Vec<(Text, Text)> = Vec::new();
+        'names: for &x in &p.props {
+            if let Part::Name(name) = x.part {
+                names.push((name, x.space));
+            }
+        }
+        let mut starts: Vec<Vec<u8>> = Vec::new();
+        let mut known = false;
+        let mut start = Vec::new();
+        'starts: for &(name, _) in &names {
+            start = if starts.is_empty() { self.s.copy(name) } else { cat(&[&start, &capitalised(self.s.bytes(name))]) };
+            starts.push(copy(&start));
+            if known || !self.is_struct(t, &start) {
+                continue;
+            }
+            known = true;
+            if self.flatten(t, &start, depth) > 0 {
+                info = self.first_info(t, &place.id);
+                if info.is_some() {
+                    break;
+                }
+            }
+        }
+        if let Some(i) = info {
+            if !self.s.has(i, field::Flat) {
+                return Some(i);
+            }
+        }
+        let mut name = capitalised(&place.name);
+        let mut draft = None;
+        if known {
+            // ExifTool may have a name for every field of the structure already.
+            if let Some(i) = self.first_info(t, &place.id) {
+                if !self.s.has(i, field::Flat) {
+                    draft = Some(self.draft_of(i));
+                }
+            }
+            if draft.is_none() {
+                draft = self.field_draft(place, path, &names, &starts, &mut name, depth);
+            }
+        }
+        let mut d = match draft {
+            Some(d) => d,
+            None => {
+                let name = self.s.keep(&name);
+                let mut d = Draft { info: self.s.draft(t, EMPTY, name), fields: Vec::new() };
+                d.set(field::IsDefault, Field::Flag);
+                d.set(field::Priority, Field::I(0));
+                d
+            }
+        };
+        if let Some(own) = place.own_space {
+            d.set(field::Namespace, Field::S(own));
+        }
+        self.own_groups(p, place, &mut d);
+        if p.props.len() > 2 && is_item(self.outer_name(p, 0)) {
+            let kind = match self.outer_name(p, 1) {
+                b"rdf:Bag" => 3,
+                b"rdf:Seq" => 2,
+                b"rdf:Alt" => 1,
+                _ => 0,
+            };
+            if kind == 1 && about.language.is_some() {
+                d.set(field::Writable, Field::Flag);
+                d.set(field::LangAlt, Field::Flag);
+            } else if kind > 0 {
+                let kind: &[u8] = if kind == 3 { b"Bag" } else if kind == 2 { b"Seq" } else { b"Alt" };
+                d.set(field::List, Field::Value(self.s.text(kind)));
+            }
+        }
+        if let (Some(b"Resource"), true, false) = (about.kind, empty, d.has(field::Struct)) {
+            d.set(field::Struct, Field::I(-1));
+        }
+        let name = tag_name(self.s.bytes(d.info.name));
+        d.info.name = self.s.keep(&name);
+        d.info.id = self.s.keep(&place.id);
+        Some(self.add_draft(t, &d, depth))
+    }
+    fn is_struct(&mut self, t: u32, id: &[u8]) -> bool {
+        match self.first_info(t, id) {
+            Some(i) => self.s.has(i, field::Struct),
+            None => false,
+        }
+    }
+    /// The groups in a file that ExifTool wrote, which are in the URIs of its namespaces.
+    fn own_groups(&mut self, p: &Parser, place: &Place, d: &mut Draft) {
+        let mut uri = Vec::new();
+        for &(own, known) in &p.spaces {
+            if self.s.is(own, &place.space) {
+                uri = self.s.copy(known);
+            }
+        }
+        let rest = match after(&uri, b"http://ns.exiftool.org/") {
+            Some(rest) => rest,
+            None => match after(&uri, b"http://ns.exiftool.ca/") {
+                Some(rest) => rest,
+                None => return,
+            },
+        };
+        let (a, Some(rest)) = cut(rest, b'/') else { return };
+        let (b, Some(_)) = cut(rest, b'/') else { return };
+        let xml: &[u8] = b"XML";
+        let (g0, g1) = if b == b"System" {
+            (copy(xml), copy(b"XML-System"))
+        } else if is_digit(base::bytes::at(b, 0)) {
+            (copy(xml), cat(&[b"XML-", a]))
+        } else {
+            (copy(a), copy(b))
+        };
+        d.info.g0 = self.s.keep(&g0);
+        d.info.g1 = self.s.keep(&g1);
+        d.set(field::StaticGroup1, Field::Flag);
+    }
+    /// The definition of a field from another namespace in a structure that is known, and a better name for the tag.
+    fn field_draft(
+        &mut self,
+        place: &mut Place,
+        path: &mut Vec<PathStep>,
+        names: &[(Text, Text)],
+        starts: &[Vec<u8>],
+        name: &mut Vec<u8>,
+        depth: usize,
+    ) -> Option<Draft> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let t = place.table;
+        let mut rest = Vec::new();
+        let mut i = names.len().saturating_sub(1);
+        // inv: .i ≤ length .names.now - 1
+        // size: .i
+        'outer: while i > 0 {
+            i -= 1;
+            let (field_name, field_space) = names[i + 1];
+            rest = cat(&[self.s.bytes(field_name), &capitalised(&rest)]);
+            let Some(start) = starts.get(i) else { continue };
+            let Some(around) = self.first_info(t, start) else { continue };
+            let Some(structure) = self.struct_of(around) else { continue };
+            let flat = self.s.copy(self.flat_name(around));
+            *name = cat(&[&flat, &capitalised(&rest)]);
+            match self.s.struct_namespace(structure) {
+                Some(space) => if space.len > 0 {
+                    return None;
+                },
+                None => return None,
+            }
+            // Its fields may come from any namespace: look there for the definition.
+            let space = self.short_space(self.s.bytes(field_space));
+            let own = self.long_space(&space);
+            let main = self.s.meta(t).namespace;
+            if own.as_slice() == self.s.bytes(main) {
+                return None;
+            }
+            place.id = cat(&[&own, b":", &place.name]);
+            self.name_step(path, i + 1, &own);
+            let other = self.space_table(&space)?;
+            let mut found = self.first_info(other, &rest);
+            let good = match found {
+                Some(f) => !self.s.has(f, field::Flat),
+                None => false,
+            };
+            if !good {
+                let mut inner = Vec::new();
+                'inner: for k in i + 1..names.len() {
+                    let Some(&(name, _)) = names.get(k) else { break };
+                    inner = if inner.is_empty() { self.s.copy(name) } else { cat(&[&inner, &capitalised(self.s.bytes(name))]) };
+                    if self.is_struct(other, &inner) {
+                        self.flatten(other, &inner, depth);
+                        found = self.first_info(other, &rest);
+                        break;
+                    }
+                }
+            }
+            let found = found?;
+            if let Some(known) = self.first_info(t, &place.id) {
+                return Some(self.draft_of(known));
+            }
+            let mut d = self.draft_of(found);
+            d.info.name = self.s.keep(&cat(&[&flat, self.s.bytes(d.info.name)]));
+            d.remove(field::Description);
+            self.move_to(&mut d, t);
+            return Some(d);
+        }
+        None
+    }
+    /// Puts a prefix before one of the names in a path.
+    fn name_step(&mut self, path: &mut Vec<PathStep>, which: usize, space: &[u8]) {
+        let mut n: usize = 0;
+        let mut i = 0;
+        // inv: .n ≤ .i
+        // size: length .path - .i
+        'steps: while i < path.len() {
+            if let PathStep::Name(name) = path[i] {
+                if n == which {
+                    path[i] = PathStep::Name(self.s.keep(&cat(&[space, b":", self.s.bytes(name)])));
+                    return;
+                }
+                n += 1;
+            }
+            i += 1;
+        }
+    }
+
+    // ---- Values
+
+    /// Stores a value under the tag for the current place.
+    pub(crate) fn found_xmp(&mut self, p: &Parser, main: u32, value: &[u8], about: Option<About<'_>>, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let about = about.unwrap_or(About { language: None, datatype: None, encoding: None, kind: None });
+        let (Some(name), space) = self.tag_id(p) else { return };
+        if name.is_empty() || name.as_slice() == b"0" {
+            return;
+        }
+        let place = p.props.len().saturating_mul(name.len().saturating_add(256));
+        if !self.work(place.saturating_add(value.len()), depth) || !self.work_on_name(name.len(), depth) {
+            return;
+        }
+        let mut path = Vec::new();
+        for &x in &p.props {
+            match x.part {
+                Part::Name(name) => path.push(PathStep::Name(name)),
+                Part::Entry(n) => if !path.is_empty() {
+                    path.push(PathStep::Item(n));
+                },
+                _ => {}
+            }
+        }
+        let mut place = self.place_of(p, main, name, space, depth);
+        if let Some(own) = place.own_space {
+            let own = self.s.copy(own);
+            self.name_step(&mut path, 0, &own);
+        }
+        let Some(i) = self.definition(p, &mut place, &mut path, about, value.is_empty(), depth) else { return };
+        let mut i = i;
+        if let Some(language) = about.language {
+            if !language.eq_ignore_ascii_case(b"x-default") && self.s.has(i, field::LangAlt) {
+                let language = standard_language(language);
+                self.work(self.xmp.made, depth);
+                i = self.lang_info(place.table, i, &language);
+            }
+        }
+        self.xmp.fraction = None;
+        let v = self.xmp_value(&mut i, value, about);
+        let Some(n) = self.found_tag(i, v, depth) else { return };
+        if let (Some(t), Some(found)) = (self.xmp.fraction, self.tag(n)) {
+            self.set_tag(n, crate::Found { rational: Some(t), ..found });
+        }
+        if path.len() > 1 && !p.no_struct {
+            let from = self.xmp.steps.len();
+            self.xmp.steps.extend_from_slice(&path);
+            self.xmp.parts.push((n, from, path.len()));
+            self.xmp.nested = true;
+        }
+        self.set_xmp_groups(n, i, &place);
+        if self.s.has(i, field::SubDirectory) && !self.s.has(i, field::Pruned) {
+            self.open_xmp(n, i, depth);
+        }
+    }
+    /// The value as the tag has it. A long one of a tag that ExifTool doesn't know becomes binary, by another definition.
+    fn xmp_value(&mut self, i: &mut u32, value: &[u8], about: About<'_>) -> V {
+        let encoding = match about.datatype {
+            Some(e) => Some(e),
+            None => about.encoding,
+        };
+        let mut plain = Vec::new();
+        let mut is_plain = false;
+        if let Some(e) = encoding {
+            if has(e, b"base64") {
+                plain = base64(value);
+                is_plain = true;
+                let mut binary = plain.len() > 100;
+                'odd: for &b in &plain {
+                    // The three letters are from a slip in ExifTool's pattern.
+                    if b < 9 || b == 11 || (b >= 14 && b < 32) || b == b'0' || b == b'x' || b == b'c' {
+                        binary = true;
+                        break;
+                    }
+                }
+                if binary {
+                    let v = self.s.text(&plain);
+                    return self.s.cell(v);
+                }
+            }
+        }
+        let t = unescape_all(if is_plain { &plain } else { value });
+        let new = self.s.has(*i, field::IsDefault);
+        let kind = match self.s.field_text(*i, field::WriteType) {
+            Some(kind) => self.s.copy(kind),
+            None => Vec::new(),
+        };
+        if new || kind.as_slice() == b"rational" {
+            match fraction(&t) {
+                Fraction::Value(v) => {
+                    self.xmp.fraction = Some(self.s.keep(&t));
+                    return v;
+                }
+                Fraction::Word(w) => {
+                    self.xmp.fraction = Some(self.s.keep(&t));
+                    return self.s.text(w);
+                }
+                Fraction::Other => {}
+            }
+        }
+        let t = if new || kind.as_slice() == b"date" { xmp_date(&t, new) } else { t };
+        if new && t.len() > 65536 && !self.s.has(*i, field::Binary) {
+            self.set_binary(i);
+        }
+        self.s.text(&t)
+    }
+    /// Shows only the size of all values of a tag, also of those that were found before.
+    fn set_binary(&mut self, i: &mut u32) {
+        let old = *i;
+        let new = self.s.with_field(old, field::Binary, Field::Flag);
+        let t = self.s.info(new).table;
+        self.s.add_info(t, new);
+        let mut n: u32 = 0;
+        // size: 4294967295 - .n
+        'tags: while (n as usize) < self.tags.len() && n < 0xffff_ffff {
+            if let Some(found) = self.tag(n) {
+                if found.info == old {
+                    self.set_tag(n, crate::Found { info: new, ..found });
+                }
+            }
+            n += 1;
+        }
+        let mut k = 0;
+        // size: length .self.list_tags - .k
+        'lists: while k < self.list_tags.len() {
+            if self.list_tags[k].0 == old {
+                self.list_tags[k].0 = new;
+            }
+            k += 1;
+        }
+        *i = new;
+    }
+    /// Gives a tag the group of its namespace.
+    fn set_xmp_groups(&mut self, n: u32, i: u32, place: &Place) {
+        let Some(mut found) = self.tag(n) else { return };
+        if place.xml {
+            found.g0 = Some(self.s.keep(b"XML"));
+            found.g1 = Some(self.s.keep(&cat(&[b"XML-", &place.space])));
+        } else if !place.space.is_empty() && !self.s.has(i, field::StaticGroup1) {
+            let g0 = self.s.meta(place.table).g0;
+            found.g1 = Some(self.s.keep(&cat(&[self.s.bytes(g0), b"-", &place.space])));
+        }
+        self.set_tag(n, found);
+    }
+    /// Reads the directory that a value holds, such as Exif in a file that Google's camera wrote.
+    fn open_xmp(&mut self, n: u32, i: u32, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let Some(found) = self.tag(n) else { return };
+        let mut bytes = self.s.text_of(self.s.deref(found.value));
+        if self.s.has(i, field::Encoding) {
+            bytes = base64(&bytes);
+        }
+        let mut dir = Dir::new(&bytes);
+        dir.relative = true;
+        dir.info = Some(i);
+        dir.ignore_prop = self.s.field_value(i, field::IgnoreProp);
+        dir.name = self.s.field_text(i, field::DirName).unwrap_or(self.s.info(i).name);
+        dir.no_struct = true;
+        let order = self.big;
+        self.set_dir_order(i, &bytes, 0);
+        if let Some(t) = self.s.sub_table(i) {
+            let process = self.s.field_text(i, field::ProcessProc);
+            self.process(&mut dir, t, process, depth);
+        }
+        self.big = order;
+    }
+}
+/// Whether this is an item of a list, with its number.
+fn is_item(name: &[u8]) -> bool {
+    match after(name, b"rdf:li ") {
+        Some(n) => all_digits(n),
+        None => false,
+    }
+}

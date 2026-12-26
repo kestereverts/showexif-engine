@@ -1,0 +1,588 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! ISO base media files: HEIC, AVIF and Canon's CR3. Videos are named, not read.
+
+use crate::items::Items;
+use crate::samples::Samples;
+use crate::vm::length;
+use crate::{Dir, Et, Lookup};
+use base::bytes::{cat, copy, exact, is_digit, is_letter, part, place, size, tail, u32_at, u64_at};
+use base::numbers::{hex_text, int_text, push_based, push_unsigned};
+use store::names::{field, table};
+use store::{Field, Text, V};
+
+/// Boxes with an unknown name get a definition. This many are kept, so that the next box by that name finds its own. More
+/// than that is no real file, and sorting them in would take too long.
+const MOST_ADDED: u32 = 10_000;
+/// How many boxes of a file are read. A box of 8 bytes takes some hundreds in memory once it is a tag, and the largest
+/// real pictures have some ten thousands of them.
+const MOST_BOXES: u32 = 200_000;
+
+/// What is known of the file that is being read.
+#[derive(Drop)]
+pub(crate) struct Heif {
+    pub(crate) items: Items,
+    pub(crate) last_id: i64,
+    /// Whether this is in a box, and not among those of the file itself.
+    inside: bool,
+    /// Where the data box of the items is in the file.
+    pub(crate) idat: Option<u64>,
+    /// The properties of the pictures. They are read last, when it is known which picture has which.
+    pub(crate) container: Option<Container>,
+    pub(crate) in_properties: bool,
+    /// The numbers of the items that have each property, by ID.
+    pub(crate) users: Vec<Vec<usize>>,
+    /// Whether the samples of tracks are read.
+    pub(crate) timed: bool,
+    pub(crate) samples: Option<Samples>,
+    /// How many definitions of unknown tags were added to tables.
+    added: u32,
+    /// The table, ID and number of the last definition that wasn't.
+    latest: Option<(u32, Text, u32)>,
+    /// How many boxes were read, and how many values of JSON and CBOR.
+    boxes: u32,
+    pub(crate) values: u32,
+    /// The table of the last JSON, and the number of its first definition. Those from before that don't count.
+    pub(crate) json: Option<(u32, u32)>,
+}
+impl Heif {
+    pub(crate) fn new() -> Heif {
+        Heif {
+            items: Items::new(),
+            last_id: -1,
+            inside: false,
+            idat: None,
+            container: None,
+            in_properties: false,
+            users: Vec::new(),
+            timed: false,
+            samples: None,
+            added: 0,
+            latest: None,
+            boxes: 0,
+            values: 0,
+            json: None,
+        }
+    }
+}
+/// A box that is read later.
+#[derive(Drop)]
+pub(crate) struct Container {
+    pub(crate) data: Vec<u8>,
+    base: i64,
+    skip: i64,
+    info: u32,
+    table: u32,
+}
+/// A box, and where it is.
+#[derive(Clone, Copy)]
+struct Contents<'a> {
+    id: &'a [u8],
+    data: &'a [u8],
+    /// Position in the file.
+    at: i64,
+    /// Its number among the boxes around it, from 1.
+    index: usize,
+}
+/// What the header of a box says of its contents.
+#[derive(Clone, Copy)]
+enum Header {
+    /// They go on until the end.
+    Rest,
+    /// Where they start, and their size.
+    Sized(usize, u64),
+    Wrong(&'static [u8]),
+}
+fn header(d: &[u8], at: usize) -> Header {
+    let n = u32_at(d, at, true).unwrap_or(0);
+    let from = at.saturating_add(8);
+    if n >= 8 {
+        return Header::Sized(from, (n - 8) as u64);
+    }
+    if n == 0 {
+        return Header::Rest;
+    }
+    if n != 1 {
+        return Header::Wrong(b"Invalid atom size");
+    }
+    match u64_at(d, from, true) {
+        None => Header::Wrong(b"Truncated atom header"),
+        Some(n) => {
+            if n >= 0x8000_0000_0000_0000 {
+                Header::Wrong(b"Invalid atom size")
+            } else if n < 16 {
+                Header::Wrong(b"Invalid extended size")
+            } else {
+                Header::Sized(from.saturating_add(8), n - 16)
+            }
+        }
+    }
+}
+
+fn kind_of(brand: &[u8]) -> Option<&'static [u8]> {
+    Some(match brand {
+        b"heic" => b"HEIC",
+        b"hevc" => b"HEICS",
+        b"mif1" | b"heix" => b"HEIF",
+        b"msf1" => b"HEIFS",
+        b"avif" | b"avis" | b"avio" | b"miaf" => b"AVIF",
+        b"crx " => b"CRX",
+        b"qt  " => b"MOV",
+        b"M4A " => b"M4A",
+        b"M4B " => b"M4B",
+        b"M4V " | b"M4VH" | b"M4VP" => b"M4V",
+        b"3g2a" | b"3g2b" | b"3g2c" => b"3G2",
+        [b'3', b'g', ..] => b"3GP",
+        b"JP2 " => b"JP2",
+        b"jpm " => b"JPM",
+        b"jpx " => b"JPX",
+        _ => return None,
+    })
+}
+/// The type of a file that its main brand doesn't tell. The others start after the main brand and its version.
+fn kind_of_others(brands: &[u8]) -> &'static [u8] {
+    let mut is_mov = false;
+    let mut at = 8;
+    // size: length .brands - .at
+    'brands: while at < brands.len() {
+        match exact(brands, at, 4) {
+            Some(b"mp41" | b"mp42" | b"avc1") => return b"MP4",
+            Some(b"qt  ") => is_mov = true,
+            _ => {}
+        }
+        at = at.saturating_add(4);
+    }
+    if is_mov { b"MOV" } else { b"MP4" }
+}
+/// Whether one of the brands of a file stands for pictures. ExifTool doesn't know all that can be the main brand, and then
+/// calls the file MP4. But it reads all there is.
+fn has_pictures(brands: &[u8]) -> bool {
+    let mut at = 0;
+    // size: length .brands - .at
+    'brands: while at < brands.len() {
+        match exact(brands, at, 4) {
+            Some(b"mif1" | b"mif2" | b"msf1" | b"miaf" | b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" | b"hevm" | b"hevs") => return true,
+            Some(b"avif" | b"avis" | b"avci" | b"avcs" | b"j2ki" | b"j2is" | b"jpeg" | b"jpgs" | b"vvic" | b"vvis" | b"evbi" | b"evbs") => return true,
+            _ => {}
+        }
+        at = at.saturating_add(4);
+    }
+    false
+}
+fn mime_of(kind: &[u8]) -> &'static [u8] {
+    match kind {
+        b"HEIC" => b"image/heic",
+        b"HEICS" => b"image/heic-sequence",
+        b"HEIF" => b"image/heif",
+        b"HEIFS" => b"image/heif-sequence",
+        b"AVIF" => b"image/avif",
+        b"CRX" => b"video/x-canon-crx",
+        b"MOV" => b"video/quicktime",
+        b"M4A" | b"M4B" => b"audio/mp4",
+        b"M4V" => b"video/x-m4v",
+        b"3GP" => b"video/3gpp",
+        b"3G2" => b"video/3gpp2",
+        b"JP2" => b"image/jp2",
+        b"JPM" => b"image/jpm",
+        b"JPX" => b"image/jpx",
+        _ => b"video/mp4",
+    }
+}
+fn is_word_of_letters(d: &[u8]) -> bool {
+    for &b in d {
+        if !is_letter(b) {
+            return false;
+        }
+    }
+    true
+}
+fn is_plain(b: u8) -> bool {
+    is_letter(b) || is_digit(b) || b == b'-' || b == b'_'
+}
+/// The name of a box, with other characters than letters and digits as `before` and their number.
+fn spelled(id: &[u8], before: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &b in id {
+        if is_plain(b) {
+            out.push(b);
+        } else {
+            out.extend_from_slice(before);
+            push_based(&mut out, b as u64, 16, 2, false);
+        }
+    }
+    out
+}
+fn escaped(id: &[u8]) -> Vec<u8> {
+    spelled(id, b"\\x")
+}
+fn printable(id: &[u8]) -> Vec<u8> {
+    let mut odd: u32 = 0;
+    for &b in id {
+        if !is_plain(b) {
+            odd = odd.saturating_add(1);
+        }
+    }
+    if odd <= 2 {
+        return spelled(id, b"x");
+    }
+    let id = if id.starts_with(b"\0\0") { tail(id, 2) } else { id };
+    let mut out = copy(b"0x");
+    'bytes: for &b in id {
+        push_based(&mut out, b as u64, 16, 2, false);
+    }
+    out
+}
+
+impl<'f> Et<'f> {
+    /// `file` starts with a box of a known type.
+    pub(crate) fn process_mov_file(&mut self, file: &[u8], depth: usize) -> bool {
+        if depth == 0 || file.len() < 8 {
+            return false;
+        }
+        let depth = depth - 1;
+        let first = part(file, 4, 4);
+        if self.s.infos(table::QuickTime_Main, first).1 == 0 {
+            return false;
+        }
+        self.big = true;
+        let length = base::bytes::be32(file, 0).unwrap_or(0);
+        let brands = if first == b"ftyp" && length >= 12 { exact(file, 8, length - 8) } else { None };
+        let Some(b) = brands else {
+            self.set_file_type(None, None, depth);
+            return true;
+        };
+        let main = part(b, 0, 4);
+        let mut known = kind_of(main);
+        if (main == b"mif3" || main == b"msf3") && b.len() >= 8 {
+            known = Some(kind_of(part(b, 4, 4)).unwrap_or(b"HEIF"));
+        }
+        let kind = known.unwrap_or(kind_of_others(b));
+        self.set_file_type(Some(kind), Some(mime_of(kind)), depth);
+        if !(kind.starts_with(b"HEI") || kind == b"AVIF" || kind == b"CRX" || (kind == b"MP4" && has_pictures(b))) {
+            return true;
+        }
+        if kind != b"HEIC" {
+            self.priority_dir = self.s.keep(b"XMP");
+        }
+        self.heif.timed = kind == b"CRX";
+        let mut dir = Dir::new(file);
+        dir.raf = Some(file);
+        self.process_mov(&dir, table::QuickTime_Main, depth)
+    }
+
+    /// Walks through boxes. `dir.base` plus a position in the data is one in the file.
+    pub(crate) fn process_mov(&mut self, dir: &Dir<'_>, t: u32, depth: usize) -> bool {
+        let d = dir.data;
+        let start = size(dir.start);
+        if depth == 0 || d.len() < 8 || start > d.len() - 8 {
+            return false;
+        }
+        let depth = depth - 1;
+        let top = !self.heif.inside;
+        self.heif.inside = true;
+        if top {
+            self.set_text(b"HandlerType", b"");
+            self.set_text(b"MetaFormat", b"");
+            self.set_text(b"MediaType", b"");
+        }
+        self.walk(dir, start, t, depth);
+        if (top || self.s.is(dir.label, b"meta")) && t != table::QuickTime_ItemPropCont {
+            self.read_items(depth);
+        }
+        if top {
+            self.heif.inside = false;
+        }
+        true
+    }
+    fn walk(&mut self, dir: &Dir<'_>, start: usize, t: u32, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        let end = match dir.len {
+            Some(n) => start.saturating_add(size(n)),
+            None => d.len(),
+        };
+        let mut left = if t == table::Canon_CNTH { 1 } else { d.len() };
+        let mut index: usize = 1;
+        let mut track: i64 = 0;
+        let mut at = start;
+        // What ExifTool's position of the contents of a box is behind the real one.
+        let mut behind = 0;
+        if dir.raf.is_none() && start == 0 && u32_at(d, 0, true) == Some(0) {
+            let len = u32_at(d, 4, true).unwrap_or(0) as usize;
+            if len >= 8 && len.saturating_add(4) <= d.len() && is_word_of_letters(part(d, 8, 4)) {
+                self.warn(&cat(&[self.s.bytes(dir.name), b" fullbox found when a simple box was expected"]), depth);
+                at = 4;
+                behind = 4;
+            }
+        }
+        let mut problem = Vec::new();
+        let mut id: &[u8] = b"";
+        // The box before this one: its name unless that says nothing, and where it ended.
+        let mut last_id: &[u8] = b"";
+        let mut last_at: i64 = 0;
+        // size: length .d - .at
+        'boxes: while at < d.len() && d.len() - at >= 8 && left > 0 {
+            left -= 1;
+            if !self.count_box(depth) {
+                break;
+            }
+            id = part(d, at.saturating_add(4), 4);
+            let (from, len) = match header(d, at) {
+                Header::Rest => {
+                    let from = at.saturating_add(8);
+                    if dir.raf.is_some() {
+                        self.note_place(t, id, d.len().saturating_sub(from) as u64, dir.base.wrapping_add(length(from)), depth);
+                    }
+                    break;
+                }
+                Header::Wrong(what) => {
+                    problem = copy(what);
+                    break;
+                }
+                Header::Sized(from, len) => (from, len),
+            };
+            let place = dir.base.wrapping_add(length(from));
+            let known = self.s.infos(t, id).1 > 0;
+            let mut own = None;
+            // ExifTool says nothing of a large box if it has to look into it to know what it is.
+            let mut is_open = false;
+            if known || base::bytes::all_digits(id) {
+                // It may be known only in other files.
+                match self.tag_info(t, id, None, b"", 0, depth) {
+                    Lookup::Nothing => own = Some(self.unknown_box(t, id)),
+                    Lookup::NeedsValue => is_open = true,
+                    _ => {}
+                }
+            } else if !id.starts_with(b"\xa9") {
+                own = Some(self.unknown_box(t, id));
+            }
+            self.note_place(t, id, len, place, depth);
+            if id == b"idat" {
+                self.heif.idat = Some(place.cast_unsigned());
+            }
+            let value = if len <= d.len() as u64 { exact(d, from, len as usize) } else { None };
+            let info = match own {
+                Some(i) => Some(i),
+                None => self.info_for(t, id, part(value.unwrap_or(b""), 0, 1024), depth),
+            };
+            let is_unknown = match info {
+                Some(i) => self.s.has(i, field::Unknown),
+                None => true,
+            };
+            let skip = len > 0x200_0000;
+            if skip && !is_unknown && !is_open {
+                if len > 0x800_0000 {
+                    self.minor(&cat(&[b"Skipping '", &escaped(id), b"' atom > 128 MiB"]), depth);
+                } else {
+                    self.warn_as(&cat(&[b"Skipping '", &escaped(id), b"' atom > 32 MiB"]), b"[Minor] ", depth);
+                }
+            }
+            let Some(value) = value else {
+                problem = cat(&[b"Truncated '", &escaped(id), b"' data "]);
+                if skip {
+                    // The start of a tag is a very large size.
+                    if len >> 8 == 0x3c_6272 || len >> 8 == 0x3c_623e {
+                        problem = copy(b"Extraneous HTML text appended to file ");
+                    }
+                    problem.extend_from_slice(b"at offset ");
+                    problem.extend_from_slice(&hex_text(last_at.cast_unsigned(), 1));
+                } else {
+                    problem.extend_from_slice(b"(missing ");
+                    push_unsigned(&mut problem, len.saturating_add(from as u64).saturating_sub(d.len() as u64));
+                    problem.extend_from_slice(b" bytes)");
+                }
+                break;
+            };
+            if let (Some(i), false) = (info, skip) {
+                self.read_box(Contents { id, data: value, at: place.wrapping_sub(behind), index }, i, t, &mut track, depth);
+            }
+            if id == b"trak" {
+                self.set_text(b"MediaType", b"");
+            }
+            let next = from.saturating_add(value.len());
+            if next <= at || (dir.raf.is_none() && next >= end) {
+                break;
+            }
+            at = next;
+            last_at = dir.base.wrapping_add(length(at));
+            if id != b"free" && (!id.starts_with(b"\xa9") || self.s.infos(t, id).1 > 0) {
+                last_id = id;
+            }
+            index = index.saturating_add(1);
+        }
+        if problem.is_empty() {
+            return;
+        }
+        let (first, found) = self.s.infos(t, id);
+        if (found == 0 || self.s.has(first, field::Unknown)) && (last_id == b"mdat" || last_id == b"moov") {
+            if let Some(b) = problem.first_mut() {
+                *b = b.to_ascii_lowercase();
+            }
+            problem = cat(&[b"Unknown trailer with ", &problem]);
+        }
+        self.warn(&problem, depth);
+    }
+    /// Counts a box. False once the file has far too many.
+    pub(crate) fn count_box(&mut self, depth: usize) -> bool {
+        if self.heif.boxes < MOST_BOXES {
+            self.heif.boxes += 1;
+            return true;
+        }
+        if self.heif.boxes == MOST_BOXES && depth > 0 {
+            self.heif.boxes = MOST_BOXES + 1;
+            self.warn(b"The file has too many boxes. Some of it was not read", depth - 1);
+        }
+        false
+    }
+    /// Stores the size and the position of a box, if its table has tags for them.
+    fn note_place(&mut self, t: u32, id: &[u8], len: u64, at: i64, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let name = cat(&[id, b"-size"]);
+        if self.s.infos(t, &name).1 == 0 {
+            return;
+        }
+        self.handle(t, &name, V::unsigned(len), depth);
+        let name = cat(&[id, b"-offset"]);
+        if self.s.infos(t, &name).1 > 0 {
+            self.handle(t, &name, V::Int(at), depth);
+        }
+    }
+    /// A definition for a box that ExifTool doesn't know.
+    fn unknown_box(&mut self, t: u32, id: &[u8]) -> u32 {
+        let name = printable(id);
+        let shown = self.s.keep(&cat(&[b"Unknown ", &name]));
+        let name = self.s.keep(&cat(&[b"Unknown_", &name]));
+        let mut fields = Vec::new();
+        fields.push((field::Description, Field::S(shown)));
+        fields.push((field::Unknown, Field::I(1)));
+        // It shows its contents as other boxes without a format do.
+        let (first, count) = self.s.infos(table::QuickTime_Movie, b"uuid");
+        if count > 0 {
+            if let Some(conv) = self.s.field(first.saturating_add(count - 1), field::ValueConv) {
+                fields.push((field::ValueConv, conv));
+            }
+        }
+        self.add_definition(t, id, name, &fields)
+    }
+    /// Makes a definition and puts it in its table, unless a file has far too many of them.
+    pub(crate) fn add_definition(&mut self, t: u32, id: &[u8], name: Text, fields: &[(u8, Field)]) -> u32 {
+        let id = self.s.keep(id);
+        let draft = self.s.draft(t, id, name);
+        let i = self.s.new_info(draft, fields);
+        if self.heif.added < MOST_ADDED {
+            self.heif.added += 1;
+            self.s.add_info(t, i);
+        } else {
+            self.heif.latest = Some((t, id, i));
+        }
+        i
+    }
+    /// The last definition that wasn't put in its table, if it is this one.
+    pub(crate) fn latest_definition(&self, t: u32, id: &[u8]) -> Option<u32> {
+        let (of, name, i) = self.heif.latest?;
+        if of == t && self.s.is(name, id) { Some(i) } else { None }
+    }
+
+    fn read_box(&mut self, b: Contents<'_>, i: u32, t: u32, track: &mut i64, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        if self.heif.in_properties {
+            self.choose_item(b.id, b.index);
+        }
+        self.note_samples(b.id, b.data);
+        if self.s.has(i, field::SubDirectory) {
+            if !self.s.has(i, field::Pruned) {
+                self.open_box(b, i, t, track, depth);
+            }
+            return;
+        }
+        let v = match self.s.field_text(i, field::Format) {
+            Some(f) => {
+                let count = match self.s.field_int(i, field::Count) {
+                    Some(n) => if n > 0 { Some(place(n)) } else { None },
+                    None => None,
+                };
+                let f = self.s.copy(f);
+                self.read_value(b.data, 0, &f, count, b.data.len())
+            }
+            None => self.s.text(b.data),
+        };
+        let outer = self.base;
+        if t == table::Canon_CNTH {
+            self.base = b.at;
+        }
+        self.found_tag(i, v, depth);
+        self.base = outer;
+    }
+    fn open_box(&mut self, b: Contents<'_>, i: u32, t: u32, track: &mut i64, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let group = self.set_group1;
+        let own = self.s.sub_table(i);
+        let sub = own.unwrap_or(t);
+        if own == Some(table::QuickTime_Track) {
+            *track = track.saturating_add(1);
+            self.set_group1 = Some(self.s.keep(&cat(&[b"Track", &int_text(*track)])));
+        }
+        let skip = self.s.field_int(i, field::StartAt).unwrap_or(0);
+        if b.id == b"iinf" {
+            self.heif.last_id = -1;
+        }
+        if length(b.data.len()) > skip {
+            if b.id == b"ipco" && !self.heif.in_properties {
+                self.heif.container = Some(Container { data: copy(b.data), base: b.at, skip, info: i, table: sub });
+            } else {
+                let mut process = self.s.field_text(i, field::ProcessProc);
+                if process.is_none() && self.s.meta(sub).process.len == 0 {
+                    process = Some(self.s.keep(b"QuickTime::ProcessMOV"));
+                }
+                let mut dir = self.box_dir(b.data, b.at, skip, i);
+                dir.label = self.s.keep(b.id);
+                self.set_dir_order(i, b.data, skip);
+                self.process(&mut dir, sub, process, depth);
+            }
+        }
+        if b.id == b"stbl" {
+            self.process_samples(depth);
+        } else if b.id == b"minf" {
+            self.set_text(b"HandlerType", b"");
+        }
+        self.set_group1 = group;
+        self.big = true;
+    }
+    fn box_dir<'a>(&mut self, d: &'a [u8], base: i64, skip: i64, i: u32) -> Dir<'a> {
+        let mut dir = Dir::new(d);
+        dir.base = base;
+        dir.start = skip;
+        dir.len = Some(length(d.len()).wrapping_sub(skip));
+        dir.info = Some(i);
+        dir.name = self.s.field_text(i, field::DirName).unwrap_or(self.s.info(i).name);
+        dir.no_struct = self.s.has(i, field::BlockExtract);
+        dir.ignore_prop = self.s.field_value(i, field::IgnoreProp);
+        dir.multi = if self.s.has(i, field::Multi) { Some(true) } else { None };
+        dir
+    }
+    /// Reads the properties of the pictures.
+    pub(crate) fn read_container(&mut self, c: Container, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut dir = self.box_dir(&c.data, c.base, c.skip, c.info);
+        dir.label = self.s.keep(b"ipco");
+        let process = self.s.keep(b"QuickTime::ProcessMOV");
+        self.heif.in_properties = true;
+        self.process(&mut dir, c.table, Some(process), depth);
+        self.heif.in_properties = false;
+    }
+}

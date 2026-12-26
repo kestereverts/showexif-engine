@@ -1,0 +1,410 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! RAW files that are not built on TIFF: those of Canon (CRW), Minolta (MRW), Kyocera and Panasonic. Also sends the names of all
+//! readers for RAW files, Canon, Sony and Samsung to where they are.
+
+use crate::exif::id_text;
+use crate::vm::length;
+use crate::{Dir, Et, Lookup};
+use base::bytes::{cat, exact, part, place, size, starts_at};
+use base::numbers::{count_text, hex_text, int_text};
+use store::names::{env, field, table};
+use store::{Conv, Field, Text, V};
+
+/// The most directories and entries that are read of files whose directories may point to any place, and so to
+/// themselves or to parts of each other.
+pub(crate) const MOST_DIRS: usize = 10_000;
+const MOST_BIG_ENTRIES: usize = 1_000_000;
+/// Canon's files have less than a hundred.
+const MOST_CRW_ENTRIES: usize = 50_000;
+
+/// What these readers count, to stop when a file asks for too much.
+#[derive(Clone, Copy)]
+pub(crate) struct Counts {
+    crw_entries: usize,
+    big_dirs: usize,
+    big_entries: usize,
+}
+impl Counts {
+    pub(crate) fn new() -> Counts {
+        Counts { crw_entries: 0, big_dirs: 0, big_entries: 0 }
+    }
+}
+
+/// A value of a CIFF block, or of Adobe's copy of one.
+#[derive(Clone, Copy)]
+pub(crate) struct Entry<'a> {
+    pub id: u16,
+    /// Whether the directory itself holds it.
+    pub inside: bool,
+    pub data: &'a [u8],
+    pub position: i64,
+    pub parent: Text,
+    /// Whether a directory in it is tested first, as in the files of the cameras but not in Adobe's copies.
+    pub is_tested: bool,
+}
+/// The upper bits of an ID tell how the value is stored.
+fn crw_format(id: u16) -> &'static [u8] {
+    match (id >> 8) & 0x38 {
+        0x00 => b"int8u",
+        0x08 => b"string",
+        0x10 => b"int16u",
+        0x18 => b"int32u",
+        _ => b"",
+    }
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn run_raw(&mut self, name: &[u8], dir: &mut Dir<'_>, t: u32, depth: usize) -> Option<bool> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        match name {
+            b"CanonRaw::ProcessCanonRaw" => Some(self.process_canon_raw(dir, t, depth)),
+            b"MinoltaRaw::ProcessMRW" => Some(self.process_mrw(dir.bytes(), depth)),
+            b"FujiFilm::ProcessFujiDir" => Some(self.process_fuji_dir(dir, t, depth)),
+            b"FujiFilm::ProcessMRAW" => Some(self.process_mraw(dir, t, depth)),
+            b"SigmaRaw::ProcessX3FHeader" => Some(self.process_x3f_header(dir, t, depth)),
+            b"SigmaRaw::ProcessX3FProperties" => Some(self.process_x3f_properties(dir, t, depth)),
+            b"PanasonicRaw::ProcessJpgFromRaw" => Some(self.process_jpg_from_raw(dir, depth)),
+            b"PhaseOne::ProcessPhaseOne" => Some(self.process_phase_one(dir, t, depth)),
+            b"BigTIFF::ProcessBigIFD" => Some(self.process_big_ifd(dir, t, depth)),
+            b"DNG::ProcessAdobeData" => Some(self.process_adobe_data(dir, t, depth)),
+            b"DNG::ProcessAdobeMakN" => Some(self.process_adobe_makn(dir, t, depth)),
+            b"DNG::ProcessAdobeCRW" => Some(self.process_adobe_crw(dir, t, depth)),
+            b"DNG::ProcessAdobeMRW" => Some(self.process_adobe_mrw(dir, depth)),
+            b"DNG::ProcessAdobeRAF" => Some(self.process_adobe_raf(dir, t, depth)),
+            b"DNG::ProcessAdobeSR2" => Some(self.process_adobe_sr2(dir, t, depth)),
+            b"DNG::ProcessAdobeIFD" => Some(self.process_adobe_ifd(dir, t, depth)),
+            b"DNG::ProcessOriginalRaw" => Some(self.process_original_raw(dir, t, depth)),
+            _ => self.run_maker(name, dir, t, depth),
+        }
+    }
+    fn run_maker(&mut self, name: &[u8], dir: &mut Dir<'_>, t: u32, depth: usize) -> Option<bool> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        match name {
+            b"Canon::ProcessSerialData" => Some(self.process_serial_data(dir, t, depth)),
+            b"Canon::ProcessFilters" => Some(self.process_canon_filters(dir, t, depth)),
+            b"Canon::ProcessVignettingCorr" => Some(self.process_vignetting(dir, t, depth)),
+            b"Canon::ProcessExifInfo" => Some(self.process_exif_info(dir, t, depth)),
+            b"CanonCustom::ProcessCanonCustom" => Some(self.process_canon_custom(dir, t, depth)),
+            b"CanonCustom::ProcessCanonCustom2" => Some(self.process_canon_custom2(dir, t, depth)),
+            b"Sony::ProcessEnciphered" => Some(self.process_enciphered(dir, t, depth)),
+            b"Sony::ProcessMoreInfo" => Some(self.process_more_info(dir, t, depth)),
+            b"Sony::ProcessSonyPIC" => Some(self.process_sony_pic(dir, t, depth)),
+            b"Sony::ProcessSRF" => Some(self.process_srf(dir, t, depth)),
+            b"Sony::ProcessSR2" => Some(self.process_sr2(dir, t, depth)),
+            b"Samsung::ProcessSamsungIFD" => Some(self.process_samsung_ifd(dir, t, depth)),
+            b"Samsung::ProcessSamsungMeta" => Some(self.process_samsung_meta(dir, t, depth)),
+            _ => None,
+        }
+    }
+
+    // ---- What the readers in these modules share
+
+    /// A number as a size or a place in the data, or 0 if it isn't there.
+    pub(crate) fn size16(&self, d: &[u8], at: usize) -> usize
+        ensures { result ≤ 65535 }
+    {
+        match self.u16(d, at) {
+            Some(n) => n as usize,
+            None => 0,
+        }
+    }
+    pub(crate) fn size32(&self, d: &[u8], at: usize) -> usize {
+        match self.u32(d, at) {
+            Some(n) => n as usize,
+            None => 0,
+        }
+    }
+    /// The definition of a tag, if that doesn't depend on its value.
+    pub(crate) fn plain_info(&mut self, t: u32, id: &[u8], depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        match self.tag_info(t, id, None, b"", 0, depth - 1) {
+            Lookup::Definition(i) => Some(i),
+            _ => None,
+        }
+    }
+    /// Adds a definition for something that ExifTool's tables don't know, unless it is there.
+    pub(crate) fn add_unknown(&mut self, t: u32, id: &[u8], name: &[u8], fields: &[(u8, Field)]) {
+        if self.s.infos(t, id).1 > 0 {
+            return;
+        }
+        let (id, name) = (self.s.keep(id), self.s.keep(name));
+        let draft = self.s.draft(t, id, name);
+        let i = self.s.new_info(draft, fields);
+        self.s.add_info(t, i);
+    }
+    /// Opens the directory that a tag holds, with the table and the reader that its definition names.
+    pub(crate) fn open_as(&mut self, dir: &mut Dir<'_>, i: u32, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let sub = self.s.sub_table(i).unwrap_or(t);
+        let process = self.s.field_text(i, field::ProcessProc);
+        self.process(dir, sub, process, depth - 1)
+    }
+    /// Counts a directory of a BigTIFF file. False if there were too many.
+    pub(crate) fn count_big_dir(&mut self) -> bool {
+        self.counts.big_dirs = self.counts.big_dirs.saturating_add(1);
+        self.counts.big_dirs <= MOST_DIRS
+    }
+    pub(crate) fn count_big_entries(&mut self, n: usize) -> bool {
+        self.counts.big_entries = self.counts.big_entries.saturating_add(n);
+        self.counts.big_entries <= MOST_BIG_ENTRIES
+    }
+    /// A note of the size of something that is too large to show.
+    pub(crate) fn note(&mut self, len: usize) -> V {
+        let t = self.s.text(&crate::tiff::data_note(b"Binary", len));
+        self.s.cell(t)
+    }
+
+    // ---- Canon CRW
+
+    pub(crate) fn process_crw(&mut self, d: &[u8], depth: usize) -> bool {
+        if depth == 0 || d.len() < 14 || !self.set_order(part(d, 0, 2)) {
+            return false;
+        }
+        let depth = depth - 1;
+        if !starts_at(d, 6, b"HEAPCCDR") && !starts_at(d, 6, b"HEAPJPGM") {
+            return false;
+        }
+        self.set_file_type(None, None, depth);
+        let mut dir = Dir::new(d);
+        dir.start = self.n32(d, 2);
+        dir.len = Some(dir.end().wrapping_sub(dir.start));
+        dir.raf = Some(d);
+        dir.parent = self.s.keep(b"CRW");
+        if !self.process_canon_raw(&mut dir, table::CanonRaw_Main, depth) {
+            self.warn(b"CRW file format error", depth);
+        }
+        if self.is(b"FILE_TYPE", b"CRW") {
+            self.process_trailers(d, None, depth);
+        }
+        true
+    }
+    /// A block of values with a directory at its end, whose place the last four bytes tell.
+    fn process_canon_raw(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        let start = size(dir.start);
+        let end = start.saturating_add(size(dir.size()));
+        if end < 4 {
+            return false;
+        }
+        let Some(offset) = self.u32(d, end - 4) else { return false };
+        let at = start.saturating_add(offset as usize);
+        'places: for &place in &self.crw_places {
+            if place == at {
+                self.warn(&cat(&[b"Not processing double-referenced ", self.s.bytes(dir.name), b" directory"]), depth);
+                return false;
+            }
+        }
+        self.crw_places.push(at);
+        let Some(n) = self.u16(d, at) else { return false };
+        let at = at.saturating_add(2);
+        let Some(list) = exact(d, at, 10 * n as usize) else { return false };
+        self.counts.crw_entries = self.counts.crw_entries.saturating_add(n as usize);
+        if self.counts.crw_entries > MOST_CRW_ENTRIES {
+            // Blocks may overlap.
+            self.warn(b"Too many CRW directories", depth);
+            return true;
+        }
+        for i in 0..n as usize {
+            let p = i.saturating_mul(10);
+            let e = part(list, p, 10);
+            let id = (self.n16(e, 0) & 0xffff) as u16;
+            if id & 0x8000 != 0 {
+                self.warn(b"Bad CRW directory entry", depth);
+                return true;
+            }
+            let position = length(at).wrapping_add(length(p)).wrapping_add(2);
+            self.crw_entry(dir, e, id, start, position, t, depth);
+        }
+        true
+    }
+    /// `e` is the entry. The place of its value counts from `start`, unless the value is in the entry, at `position`.
+    fn crw_entry(&mut self, dir: &Dir<'_>, e: &[u8], id: u16, start: usize, position: i64, t: u32, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let inside = id & 0x4000 != 0;
+        let len = self.size32(e, 2);
+        let from = start.saturating_add(self.size32(e, 6));
+        let info = self.plain_info(t, &int_text((id & 0x3fff) as i64), depth);
+        let kind = (id >> 8) & 0x38;
+        if (kind == 0x28 || kind == 0x30) && !inside {
+            let mut sub = Dir::new(dir.data);
+            sub.start = length(from);
+            sub.len = Some(length(len));
+            sub.raf = dir.raf;
+            sub.parent = dir.name;
+            sub.relative = true;
+            sub.name = match info {
+                Some(i) => self.s.info(i).name,
+                None => {
+                    let name = cat(&[b"CanonRaw_", &id_text(id as i64)]);
+                    self.s.keep(&name)
+                }
+            };
+            self.process(&mut sub, t, None, depth);
+            return;
+        }
+        let Some(i) = info else { return };
+        let mut value = Entry { id, inside, data: part(e, 2, 8), position, parent: dir.name, is_tested: true };
+        if !inside {
+            if len > 512 && !self.s.has(i, field::SubDirectory) && !self.is_requested(self.s.bytes(self.s.info(i).name)) {
+                // Too large to show. The check that RawConv does needs the data itself.
+                let i = self.s.with_field(i, field::RawConv, Field::C(Conv::None));
+                let v = self.note(len);
+                self.found_tag(i, v, depth);
+                return;
+            }
+            let Some(v) = exact(dir.data, from, len) else {
+                let t = cat(&[b"Error reading ", &count_text(len), b" bytes from ", &hex_text(from as u64, 1)]);
+                self.warn(&t, depth);
+                return;
+            };
+            if !self.spend(len, depth) {
+                return;
+            }
+            value.data = v;
+            value.position = length(from);
+        }
+        self.crw_value(i, t, &value, depth);
+    }
+    pub(crate) fn crw_value(&mut self, i: u32, t: u32, e: &Entry<'_>, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let d = e.data;
+        if self.s.has(i, field::SubDirectory) {
+            let start = self.s.field_int(i, field::StartAt).unwrap_or(0);
+            if e.is_tested && self.s.has(i, field::Valid) {
+                let f = self.frame();
+                let bytes = self.s.text(d);
+                let bytes = self.s.cell(bytes);
+                self.set_slot(f, env::s_dirData, bytes);
+                self.set_slot(f, env::s_subdirStart, V::Int(start));
+                self.set_slot(f, env::s_size, V::Int(length(d.len())));
+                let ok = self.eval_field(i, field::Valid, f, depth).unwrap_or(V::Undef);
+                self.release(f);
+                if !self.s.truthy(ok) {
+                    self.warn(&cat(&[b"Invalid ", self.s.bytes(self.s.info(i).name), b" data"]), depth);
+                    return;
+                }
+            }
+            let mut dir = Dir::new(d);
+            dir.data_pos = e.position;
+            dir.start = start;
+            dir.len = Some(length(d.len()).wrapping_sub(start));
+            dir.parent = e.parent;
+            dir.info = Some(i);
+            dir.name = self.s.info(i).name;
+            self.open_as(&mut dir, i, t, depth);
+            return;
+        }
+        let format = match self.s.field_text(i, field::Format) {
+            Some(f) => self.s.copy(f),
+            None => base::bytes::copy(crw_format(e.id)),
+        };
+        let mut count = match self.s.field_int(i, field::Count) {
+            Some(n) => Some(place(n)),
+            None => None,
+        };
+        if e.inside && count.is_none() && !format.is_empty() && format.as_slice() != b"string" {
+            count = Some(1);
+        }
+        let v = if format.is_empty() { self.s.text(d) } else { self.read_value(d, 0, &format, count, d.len()) };
+        self.found_tag(i, v, depth);
+    }
+
+    // ---- Minolta MRW and Kyocera RAW
+
+    pub(crate) fn process_mrw(&mut self, d: &[u8], depth: usize) -> bool {
+        if depth == 0 || d.len() < 8 || (!d.starts_with(b"\0MRM") && !d.starts_with(b"\0MRI")) {
+            return false;
+        }
+        let depth = depth - 1;
+        self.big = d.starts_with(b"\0MRM");
+        self.set_file_type(None, None, depth);
+        let t = table::MinoltaRaw_Main;
+        let end = self.size32(d, 4).saturating_add(8);
+        let mut at: usize = 8;
+        let mut cut_off = false;
+        // size: length .d - .at
+        'blocks: while at < end && at < d.len() {
+            let Some(head) = exact(d, at, 8) else { break };
+            at += 8;
+            let len = self.size32(head, 4);
+            let info = self.plain_info(t, part(head, 0, 4), depth);
+            let from = at;
+            at = at.saturating_add(len);
+            let Some(i) = info else { continue };
+            if !self.s.has(i, field::SubDirectory) {
+                continue;
+            }
+            self.set(b"MRW_WrongBase", V::Int(length(from).wrapping_neg()));
+            let Some(v) = exact(d, from, len) else {
+                cut_off = true;
+                break;
+            };
+            let mut dir = Dir::new(v);
+            dir.data_pos = length(from);
+            dir.len = Some(length(len));
+            dir.parent = self.s.keep(b"MRW");
+            dir.info = Some(i);
+            dir.name = self.s.info(i).name;
+            self.open_as(&mut dir, i, t, depth);
+        }
+        if at != end || cut_off {
+            self.warn(b"MRW format error", depth);
+        }
+        true
+    }
+    pub(crate) fn process_kyocera_raw(&mut self, d: &[u8], depth: usize) -> bool {
+        if depth == 0 || d.len() < 156 || !starts_at(d, 0x19, b"ARECOYK") {
+            return false;
+        }
+        let depth = depth - 1;
+        self.set_file_type(None, None, depth);
+        self.big = true;
+        self.process(&mut Dir::new(part(d, 0, 156)), table::KyoceraRaw_Main, None, depth)
+    }
+
+    // ---- Panasonic
+
+    /// The full JPEG that Panasonic RAW files carry has notes of its own.
+    fn process_jpg_from_raw(&mut self, dir: &mut Dir<'_>, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let order = self.big;
+        let kind = self.get(b"TIFF_TYPE");
+        self.base = dir.data_pos.wrapping_add(dir.start);
+        self.set_text(b"FILE_TYPE", b"JPEG");
+        self.set_text(b"TIFF_TYPE", b"JPEG");
+        self.doc_num = Some(self.s.keep(b"1"));
+        if self.doc_count < 1 {
+            self.doc_count = 1;
+        }
+        let ok = self.process_jpeg(dir.bytes(), 0, depth - 1);
+        self.base = 0;
+        self.set_text(b"FILE_TYPE", b"TIFF");
+        self.set(b"TIFF_TYPE", kind);
+        self.doc_num = None;
+        self.big = order;
+        ok
+    }
+}

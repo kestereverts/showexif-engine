@@ -1,0 +1,115 @@
+-- How a second picture makes the first one brighter: as an item of its own (tmap), and as XMP.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, length, ltb, ℕ, ⊤, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.base.specs use big32, text_of
+from Rattle.copies.types use
+    Decimal, Word, gain_map-Amount as Amount, gain_map-Channel as Channel, gain_map-END as END, gain_map-FIELDS as FIELDS,
+    gain_map-Fact as Fact, gain_map-START as START, gain_map-Tone as Tone, gain_map-WORDS as WORDS
+from native.List use get_or
+from text.TextBytes use bytes
+
+-- ---------------------------------------------------------------- what is sound
+
+-- From minus so many ten-thousandths to as many. Those below zero count from 2^32 downwards.
+abbrev pub IsSigned : (n most : ℕ) → Type 0
+IsSigned n most = (n ≤ most) ⊎ (4294967295 ≤ n + most)
+
+-- At most sixteen times twice as bright, and hardly any light more in the dark.
+abbrev pub IsChannel : Channel → Type 0
+IsChannel it =
+    IsSigned it.least 160000 × IsSigned it.most 160000 × (it.gamma ≤ 160000) × IsSigned it.base 10000 × IsSigned it.other 10000
+
+abbrev pub AreChannels : List Channel → Type 0
+AreChannels [] = ⊤
+AreChannels (it ∷ rest) = IsChannel it × AreChannels rest
+
+abbrev pub IsTone : Tone → Type 0
+IsTone it =
+    (it.least ≤ 160000) × (it.most ≤ 160000) × ((length it.channels ≡ 1) ⊎ (length it.channels ≡ 3)) × AreChannels it.channels
+
+-- What kind of value each field has: a version, yes or no, a power of two, an exponent, a little light, a way to store a
+-- picture, what that is for, a whole number, and how far something is.
+abbrev pub kind : (field : ℕ) → ℕ
+kind field = get_or [ 0, 1, 2, 2, 3, 4, 4, 3, 3, 0, 3, 3, 3, 2, 2, 3, 4, 4, 0, 5, 5, 6, 7, 7 ] field 8
+
+-- Which of the words each kind can be, from the first up to the last, and the largest amount.
+abbrev pub first_word : (kind : ℕ) → ℕ
+first_word kind = get_or [ 0, 6, 0, 0, 0, 10, 23, 26 ] kind 0
+
+abbrev pub last_word : (kind : ℕ) → ℕ
+last_word kind = get_or [ 6, 10, 0, 0, 0, 23, 26, 30 ] kind 0
+
+abbrev pub largest : (kind : ℕ) → ℕ
+largest kind = get_or [ 0, 0, 160000, 160000, 10000, 0, 0, 0 ] kind 640000
+
+abbrev pub IsAmount : (kind : ℕ) → Amount → Type 0
+IsAmount kind (Word n) = (first_word kind ≤ n) × (n < last_word kind)
+IsAmount kind (Decimal below n) = n ≤ largest kind
+
+abbrev pub AreAmounts : (kind : ℕ) → List Amount → Type 0
+AreAmounts kind [] = ⊤
+AreAmounts kind (it ∷ rest) = IsAmount kind it × AreAmounts kind rest
+
+-- Each field at most once, in the order of the list, with one value or one for each of three colours.
+abbrev pub AreFacts : (least : ℕ) → List Fact → Type 0
+AreFacts least [] = ⊤
+AreFacts least (it ∷ rest) =
+    ((least ≤ it.field) × (it.field < 26) × ((length it.values ≡ 1) ⊎ (length it.values ≡ 3)) × AreAmounts (kind it.field) it.values)
+      × AreFacts (it.field + 1) rest
+
+-- ---------------------------------------------------------------- the item
+
+abbrev pub fraction : ℕ → List ℕ
+fraction n = big32 n ++ big32 10000
+
+abbrev pub channels : List Channel → List ℕ
+channels [] = []
+channels (it ∷ rest) =
+    fraction it.least ++ (fraction it.most ++ (fraction it.gamma ++ (fraction it.base ++ (fraction it.other ++ channels rest))))
+
+abbrev pub tone : Tone → List ℕ
+tone it =
+    [ 0, 0, 0, 0, 0, cond (eqb (length it.channels) 3) 128 0 + cond it.same 64 0 ]
+      ++ (fraction it.least ++ (fraction it.most ++ channels it.channels))
+
+-- ---------------------------------------------------------------- the XMP
+
+-- A number in decimals, with at most `more` digits before the last one, and one with exactly `count` digits.
+abbrev pub digits : (more n : ℕ) → List ℕ
+digits zero n = [ n % 10 + 48 ]
+digits (suc more) n = cond (ltb n 10) [ n % 10 + 48 ] (digits more (n / 10) ++ [ n % 10 + 48 ])
+
+abbrev pub places : (count n : ℕ) → List ℕ
+places zero n = []
+places (suc count) n = places count (n / 10) ++ [ n % 10 + 48 ]
+
+abbrev pub decimal : (below : Bool) (n : ℕ) → List ℕ
+decimal below n = cond below (bytes "-") [] ++ (digits 5 (n / 10000) ++ (bytes "." ++ places 4 (n % 10000)))
+
+abbrev pub amount : Amount → List ℕ
+amount (Word n) = text_of WORDS n
+amount (Decimal below n) = decimal below n
+
+abbrev pub items : List Amount → List ℕ
+items [] = []
+items (it ∷ rest) = bytes "<rdf:li>" ++ (amount it ++ (bytes "</rdf:li>" ++ items rest))
+
+abbrev pub values : List Amount → List ℕ
+values (it ∷ []) = amount it
+values list = bytes "<rdf:Seq>" ++ (items list ++ bytes "</rdf:Seq>")
+
+abbrev pub fact : Fact → List ℕ
+fact it =
+    bytes "<" ++ (text_of FIELDS it.field ++ (bytes ">" ++ (values it.values
+      ++ (bytes "</" ++ (text_of FIELDS it.field ++ bytes ">")))))
+
+abbrev pub facts : List Fact → List ℕ
+facts [] = []
+facts (it ∷ rest) = fact it ++ facts rest
+
+abbrev pub started : List Fact → List ℕ
+started list = START ++ facts list
+
+abbrev pub xmp : List Fact → List ℕ
+xmp list = START ++ (facts list ++ END)

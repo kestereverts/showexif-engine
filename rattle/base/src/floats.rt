@@ -1,0 +1,447 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Floats as text and back, digit for digit as C prints them.
+
+use crate::bytes::{at, is_digit, is_space, part};
+use std::num::MaybeNan;
+use std::num::casts::FloatCast;
+
+/// A float whose NaN has no bits, so that it is the same on any processor.
+pub type F = MaybeNan<f64>;
+
+pub const LARGE: F = 9.3e18;
+
+/// Any number as a float.
+pub fn whole(n: i64) -> F {
+    n.cast()
+}
+pub fn unsigned(n: u64) -> F {
+    n.cast()
+}
+pub fn from_bits(bits: u64) -> F {
+    F::new(f64::from_bits(bits))
+}
+pub fn from_single_bits(bits: u32) -> F {
+    MaybeNan::<f32>::new(f32::from_bits(bits)).cast()
+}
+pub fn single_bits(n: F) -> u32 {
+    let single: MaybeNan<f32> = n.cast();
+    single.to_bits()
+}
+pub fn is_finite(n: F) -> bool {
+    n - n == 0.0
+}
+pub fn is_negative(n: F) -> bool {
+    n.to_bits() >> 63 == 1
+}
+/// The whole part, within what fits. 0 for a NaN.
+pub fn to_int(n: F) -> i64 {
+    n.cast()
+}
+
+/// The digits of a number that isn't negative, the most significant first, and how many of them are before the point.
+/// That can be negative: 0.001 is 1 and -2.
+#[derive(Drop)]
+pub struct Decimal {
+    pub digits: Vec<u8>,
+    pub point: i32,
+}
+
+/// Multiplies by ten, and returns what is at and above bit `width`, which it clears.
+fn next_digit(limbs: &mut Vec<u32>) -> u8 {
+    let mut carry: u64 = 0;
+    let mut i = 0;
+    // size: length .limbs - .i
+    'limbs: while i < limbs.len() {
+        let n = (limbs[i] as u64) * 10 + (carry & 0xffff);
+        limbs[i] = (n & 0xffff_ffff) as u32;
+        carry = n >> 32;
+        i += 1;
+    }
+    (carry & 15) as u8
+}
+/// Divides by a billion, and returns the rest.
+fn next_group(limbs: &mut Vec<u32>) -> u32 {
+    let mut rest: u64 = 0;
+    let mut i = limbs.len();
+    // inv: .rest < 1000000000
+    // size: .i
+    'limbs: while i > 0 && i <= limbs.len() {
+        i -= 1;
+        let n = ((rest & 0x3fff_ffff) << 32) | (limbs[i] as u64);
+        limbs[i] = ((n / 1_000_000_000) & 0xffff_ffff) as u32;
+        rest = n % 1_000_000_000;
+    }
+    rest as u32
+}
+fn is_zero(limbs: &[u32]) -> bool {
+    for &x in limbs {
+        if x != 0 {
+            return false;
+        }
+    }
+    true
+}
+/// `n` times 2 to the power `shift`, in limbs of 32 bits.
+fn shifted(n: u64, shift: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    'zeros: for _ in 0..shift / 32 {
+        out.push(0);
+    }
+    let wide = (n as u128) << (shift % 32);
+    out.push((wide & 0xffff_ffff) as u32);
+    out.push(((wide >> 32) & 0xffff_ffff) as u32);
+    out.push(((wide >> 64) & 0xffff_ffff) as u32);
+    out
+}
+
+/// Either the first `count` significant digits, or `count` digits after the point. Rounds to the nearest, and to even
+/// when both are as near.
+pub fn decimal(n: F, count: usize, significant: bool) -> Decimal {
+    let count = if count < 1100 { count } else { 1100 };
+    let bits = n.to_bits();
+    let raw = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & 0xf_ffff_ffff_ffff;
+    // The value is `mantissa` times 2 to the power `exponent`.
+    let mantissa = if raw == 0 { fraction } else { fraction | 0x10_0000_0000_0000 };
+    let exponent = if raw == 0 { -1074 } else { raw - 1075 };
+    let mut digits = Vec::new();
+    let mut rest = Vec::new();
+    let mut whole: Vec<u32>;
+    if exponent >= 0 {
+        whole = shifted(mantissa, exponent as u32);
+    } else {
+        // The bits after the point, moved up so that they end at a limb.
+        let places = (0 - exponent) as u32;
+        let up = (32 - places % 32) % 32;
+        let limbs = ((places + up) / 32) as usize;
+        let all = shifted(mantissa, up);
+        whole = Vec::new();
+        let mut i = 0;
+        // size: (length .all - .i) + (.limbs - .i)
+        'split: while i < all.len() || i < limbs {
+            let x = if i < all.len() { all[i] } else { 0 };
+            if i < limbs { rest.push(x) } else { whole.push(x) }
+            i += 1;
+        }
+    }
+    // Before the point, in groups of nine digits, of which the last comes first.
+    let mut groups = Vec::new();
+    let mut turns: u32 = 0;
+    // size: 40 - .turns
+    'groups: while turns < 40 && !is_zero(&whole) {
+        groups.push(next_group(&mut whole));
+        turns += 1;
+    }
+    let mut i = groups.len();
+    // size: .i
+    'before: while i > 0 && i <= groups.len() {
+        i -= 1;
+        let mut left = groups[i];
+        let mut unit: u32 = 100_000_000;
+        // size: .unit
+        'nine: while unit > 0 {
+            let d = ((left / unit) & 15) as u8;
+            if d != 0 || !digits.is_empty() {
+                digits.push(d);
+            }
+            left %= unit;
+            unit /= 10;
+        }
+    }
+    let mut point = if digits.len() < 1000 { digits.len() as i32 } else { 1000 };
+    // After the point: as many as are asked for, and one more to round by.
+    let mut wanted = if significant { count.saturating_sub(digits.len()) } else { count };
+    wanted += 1;
+    let mut leading: u32 = 0;
+    // inv: .wanted ≤ 1101
+    // size: .wanted + (1100 - .leading)
+    'after: while wanted > 0 && leading < 1100 {
+        let d = next_digit(&mut rest);
+        if significant && d == 0 && digits.is_empty() {
+            if is_zero(&rest) {
+                break;
+            }
+            point = point.wrapping_sub(1);
+            leading += 1;
+        } else {
+            digits.push(d);
+            wanted -= 1;
+        }
+    }
+    let before = if point > 0 { point as usize } else { 0 };
+    let keep = if significant { count } else { before.saturating_add(count) };
+    round(&mut digits, &mut point, keep, !is_zero(&rest));
+    Decimal { digits, point }
+}
+/// Keeps this many digits. `more` says that what follows the digits isn't zero.
+fn round(digits: &mut Vec<u8>, point: &mut i32, keep: usize, more: bool) {
+    if keep >= digits.len() {
+        return;
+    }
+    let next = digits[keep];
+    let mut more = more;
+    let mut i = keep.wrapping_add(1);
+    // size: length .digits - .i
+    'rest: while i < digits.len() {
+        if digits[i] != 0 {
+            more = true;
+        }
+        i = i.wrapping_add(1);
+    }
+    let odd = keep > 0 && at(digits, keep.wrapping_sub(1)) % 2 == 1;
+    digits.truncate(keep);
+    if next < 5 || (next == 5 && !more && !odd) {
+        return;
+    }
+    let mut i = digits.len();
+    // size: .i
+    'carry: while i > 0 && i <= digits.len() {
+        i -= 1;
+        if digits[i] < 9 {
+            digits[i] += 1;
+            return;
+        }
+        digits[i] = 0;
+    }
+    // All nines: one digit more before the others.
+    digits.insert(0, 1);
+    *point = point.wrapping_add(1);
+}
+
+fn push_digits(out: &mut Vec<u8>, digits: &[u8]) {
+    for &d in digits {
+        out.push(b'0' + (d & 15));
+    }
+}
+/// `%.{places}f`, without a sign.
+pub fn push_fixed(out: &mut Vec<u8>, n: F, places: usize) {
+    let places = if places < 1000 { places } else { 1000 };
+    let d = decimal(n.abs(), places, false);
+    push_plain(out, &d, places);
+}
+fn push_plain(out: &mut Vec<u8>, d: &Decimal, places: usize) {
+    let before = if d.point > 0 { d.point as usize } else { 0 };
+    if before == 0 {
+        out.push(b'0');
+    }
+    let mut i = 0;
+    // size: .before - .i
+    'before: while i < before {
+        out.push(b'0' + (at(&d.digits, i) & 15));
+        i += 1;
+    }
+    if places == 0 {
+        return;
+    }
+    out.push(b'.');
+    let mut zeros = if d.point < 0 { d.point.unsigned_abs() as usize } else { 0 };
+    let mut i = 0;
+    // inv: ⊤
+    // size: .places - .i
+    'after: while i < places {
+        if zeros > 0 {
+            zeros -= 1;
+            out.push(b'0');
+        } else {
+            let skipped = if d.point < 0 { d.point.unsigned_abs() as usize } else { 0 };
+            let k = before.wrapping_add(i).wrapping_sub(skipped);
+            out.push(b'0' + (at(&d.digits, k) & 15));
+        }
+        i += 1;
+    }
+}
+/// `%.{places}e`, without a sign.
+pub fn push_scientific(out: &mut Vec<u8>, n: F, places: usize, capitals: bool) {
+    let places = if places < 1000 { places } else { 1000 };
+    let d = decimal(n.abs(), places + 1, true);
+    push_mantissa(out, &d, places);
+    push_exponent(out, if d.digits.is_empty() { 0 } else { d.point.wrapping_sub(1) }, capitals);
+}
+fn push_mantissa(out: &mut Vec<u8>, d: &Decimal, places: usize) {
+    out.push(b'0' + (at(&d.digits, 0) & 15));
+    if places > 0 {
+        out.push(b'.');
+        let mut i = 0;
+        // size: .places - .i
+        'places: while i < places {
+            i += 1;
+            out.push(b'0' + (at(&d.digits, i) & 15));
+        }
+    }
+}
+fn push_exponent(out: &mut Vec<u8>, x: i32, capitals: bool) {
+    out.push(if capitals { b'E' } else { b'e' });
+    out.push(if x < 0 { b'-' } else { b'+' });
+    crate::numbers::push_based(out, x.unsigned_abs() as u64, 10, 2, false);
+}
+/// `%.{precision}g`, without a sign. `alternate` keeps zeros at the end.
+pub fn push_general(out: &mut Vec<u8>, n: F, precision: usize, alternate: bool, capitals: bool) {
+    let precision = if precision == 0 { 1 } else if precision < 1000 { precision } else { 1000 };
+    let mut d = decimal(n.abs(), precision, true);
+    if d.digits.is_empty() {
+        out.push(b'0');
+        return;
+    }
+    let x = d.point.wrapping_sub(1);
+    if !alternate {
+        // size: length .d.digits
+        'zeros: while at(&d.digits, d.digits.len().wrapping_sub(1)) == 0 && d.digits.len() > 1 {
+            d.digits.truncate(d.digits.len().wrapping_sub(1));
+        }
+    }
+    let kept = if alternate { precision } else { d.digits.len() };
+    if x < -4 || x >= precision as i32 {
+        push_mantissa(out, &d, kept.saturating_sub(1));
+        push_exponent(out, x, capitals);
+    } else {
+        let places = (kept as i64).wrapping_sub(d.point as i64);
+        push_plain(out, &d, crate::bytes::size(places));
+    }
+}
+/// A number as Perl prints it: 15 digits.
+pub fn push_number(out: &mut Vec<u8>, n: F) {
+    if n == n.trunc() && n.abs() < 1e15 {
+        crate::numbers::push_int(out, to_int(n));
+    } else if n.is_nan() {
+        out.extend_from_slice(b"NaN");
+    } else if !is_finite(n) {
+        out.extend_from_slice(if n > 0.0 { b"Inf" } else { b"-Inf" });
+    } else {
+        if n < 0.0 {
+            out.push(b'-');
+        }
+        push_general(out, n, 15, false, false);
+    }
+}
+pub fn number_text(n: F) -> Vec<u8> {
+    let mut out = Vec::new();
+    push_number(&mut out, n);
+    out
+}
+
+#[derive(Clone, Copy)]
+pub enum Number {
+    Int(i64),
+    Float(F),
+}
+impl Number {
+    pub fn float(self) -> F {
+        match self {
+            Number::Int(n) => whole(n),
+            Number::Float(n) => n,
+        }
+    }
+    pub fn int(self) -> i64 {
+        match self {
+            Number::Int(n) => n,
+            Number::Float(n) => {
+                if n >= LARGE {
+                    let big: u64 = n.cast();
+                    big.cast_signed()
+                } else {
+                    to_int(n)
+                }
+            }
+        }
+    }
+}
+
+/// A float that is written with digits, a point and an exponent. 0 for anything else.
+pub fn read_float(d: &[u8]) -> F {
+    match std::str::from_utf8(d) {
+        Ok(t) => match t.parse::<f64>() {
+            Ok(n) => F::new(n),
+            Err(_) => 0.0,
+        },
+        Err(_) => 0.0,
+    }
+}
+fn digits_end(b: &[u8], from: usize) -> usize {
+    let mut i = from;
+    // size: length .b - .i
+    'digits: while i < b.len() && is_digit(b[i]) {
+        i += 1;
+    }
+    i
+}
+/// The number that a text starts with, and how many bytes it takes.
+pub fn read_number(b: &[u8]) -> (Number, usize) {
+    let mut start = 0;
+    // size: length .b - .start
+    'spaces: while start < b.len() && (is_space(b[start]) || b[start] == 11) {
+        start += 1;
+    }
+    let signed = at(b, start) == b'-' || at(b, start) == b'+';
+    let digits = if signed { start.wrapping_add(1) } else { start };
+    let whole = digits_end(b, digits);
+    let mut end = whole;
+    let mut float = false;
+    if at(b, whole) == b'.' {
+        let after = whole.wrapping_add(1);
+        let last = digits_end(b, after);
+        if last > after {
+            float = true;
+            end = last;
+        } else if whole > digits {
+            end = last;
+        }
+    }
+    if end == digits {
+        let rest = part(b, digits, 3);
+        let negative = signed && at(b, start) == b'-';
+        if rest.eq_ignore_ascii_case(b"inf") {
+            let big: F = 1e300;
+            let endless = big * big;
+            return (Number::Float(if negative { -endless } else { endless }), b.len());
+        }
+        if rest.eq_ignore_ascii_case(b"nan") {
+            let zero: F = 0.0;
+            return (Number::Float(zero / zero), b.len());
+        }
+        return (Number::Int(0), 0);
+    }
+    if at(b, end) == b'e' || at(b, end) == b'E' {
+        let mut from = end.wrapping_add(1);
+        if at(b, from) == b'-' || at(b, from) == b'+' {
+            from = from.wrapping_add(1);
+        }
+        let last = digits_end(b, from);
+        if last > from {
+            float = true;
+            end = last;
+        }
+    }
+    if !float {
+        if let Some(n) = crate::numbers::read_int(part(b, start, whole.wrapping_sub(start))) {
+            return (Number::Int(n), end);
+        }
+    }
+    (Number::Float(read_float(part(b, start, end.wrapping_sub(start)))), end)
+}
+/// Whether all of the text is one number.
+pub fn is_float(b: &[u8]) -> bool {
+    crate::numbers::starts_number(b) && read_number(b).1 == b.len()
+}
+
+pub fn sin(n: F) -> F {
+    F::new(plain(n).sin())
+}
+pub fn cos(n: F) -> F {
+    F::new(plain(n).cos())
+}
+pub fn atan2(y: F, x: F) -> F {
+    F::new(plain(y).atan2(plain(x)))
+}
+pub fn exp(n: F) -> F {
+    F::new(plain(n).exp())
+}
+pub fn ln(n: F) -> F {
+    F::new(plain(n).ln())
+}
+pub fn power(n: F, x: F) -> F {
+    F::new(plain(n).powf(plain(x)))
+}
+fn plain(n: F) -> f64 {
+    f64::from_bits(n.to_bits())
+}

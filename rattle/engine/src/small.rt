@@ -1,0 +1,391 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Small blocks that need more than a table: old camera text notes, print settings and the like.
+
+use crate::vm::length;
+use crate::{Dir, Et, LIMIT, Lookup};
+use base::bytes::{after, cat, exact, find, find_byte, is_digit, is_letter, is_space, is_upper, is_word, part, tail, trim};
+use base::numbers::count_text;
+use store::names::field;
+use store::{Conv, Field, Function};
+
+/// First letter in capitals, and only characters that a tag's name may have.
+pub(crate) fn tag_name(id: &[u8]) -> Vec<u8> {
+    let n = crate::tags::capitalised(&plain_name(id));
+    if n.len() < 2 || !is_letter(base::bytes::at(&n, 0)) { cat(&[b"Tag", &n]) } else { n }
+}
+/// Only the letters, digits, dashes and underscores.
+pub(crate) fn plain_name(id: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &b in id {
+        if is_word(b) || b == b'-' {
+            out.push(b);
+        }
+    }
+    out
+}
+
+impl<'f> Et<'f> {
+    /// Makes up a definition for something that no table knows.
+    pub(crate) fn new_tag(&mut self, t: u32, id: &[u8], name: &[u8], fields: &[(u8, Field)]) -> u32 {
+        // What a table says of an ID stays.
+        let known = self.is_in_table(t, id);
+        let (id, name) = (self.s.keep(id), self.s.keep(name));
+        let draft = self.s.draft(t, id, name);
+        let i = self.s.new_info(draft, fields);
+        if !known {
+            self.s.add_info(t, i);
+        }
+        i
+    }
+    /// One that is unknown to ExifTool too, whose long values are cut short.
+    pub(crate) fn limited_tag(&mut self, t: u32, id: &[u8], name: &[u8]) -> u32 {
+        let print = self.limit_conv();
+        self.new_tag(t, id, name, &[(field::Unknown, Field::I(1)), (field::PrintConv, print)])
+    }
+    /// The PrintConv that cuts long values short.
+    pub(crate) fn limit_conv(&mut self) -> Field {
+        Field::C(Conv::Func(self.s.function(Function::Native(LIMIT))))
+    }
+    pub(crate) fn is_in_table(&mut self, t: u32, id: &[u8]) -> bool {
+        self.s.infos(t, id).1 > 0
+    }
+
+    pub(crate) fn process_mp_images(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let n = base::bytes::size(dir.size()) / 16;
+        dir.len = Some(16);
+        let old = self.set_group1;
+        for i in 0..n {
+            self.set_group1 = Some(self.s.keep(&cat(&[b"+", &count_text(i.saturating_add(1))])));
+            self.process_binary(dir, t, depth);
+            dir.start = dir.start.wrapping_add(16);
+        }
+        self.set_group1 = old;
+        n > 0
+    }
+
+    pub(crate) fn process_jpeg_hdr(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        let Some(end) = find(d, b"~\0") else {
+            self.warn(b"Unrecognized JPEG-HDR format", depth);
+            return false;
+        };
+        // Names and values, as in `ver=11, ln0=-5.4`.
+        let mut rest = tail(part(d, 0, end), 7);
+        for _i in 0..rest.len() {
+            let Some(eq) = find_byte(rest, b'=') else { break };
+            let mut start = eq;
+            // size: .start
+            'name: while start > 0 && is_word(base::bytes::at(rest, start - 1)) {
+                start -= 1;
+            }
+            let id = part(rest, start, eq.saturating_sub(start));
+            rest = tail(rest, eq.saturating_add(1));
+            if id.is_empty() {
+                continue;
+            }
+            let mut n = 0;
+            // size: length .rest - .n
+            'value: while n < rest.len() && rest[n] != b',' && !is_space(rest[n]) {
+                n += 1;
+            }
+            if !self.is_in_table(t, id) {
+                self.new_tag(t, id, &tag_name(id), &[]);
+            }
+            self.handle_text(t, id, part(rest, 0, n), depth);
+            rest = tail(rest, n);
+        }
+        self.handle_text(t, b"RatioImage", tail(d, end.saturating_add(2)), depth);
+        true
+    }
+    pub(crate) fn process_print_im(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 16 {
+            self.warn(if d.is_empty() { b"[minor] Empty PrintIM data" } else { b"Bad PrintIM data" }, depth);
+            return false;
+        }
+        if !d.starts_with(b"PrintIM") {
+            self.warn(b"Invalid PrintIM header", depth);
+            return false;
+        }
+        let mut n = self.n16(d, 14);
+        if dir_len(d) < 16 + n * 6 {
+            self.big = !self.big;
+            n = self.n16(d, 14);
+            if dir_len(d) < 16 + n * 6 {
+                self.warn(b"Bad PrintIM size", depth);
+                return false;
+            }
+        }
+        self.handle_text(t, b"PrintIMVersion", part(d, 8, 4), depth);
+        for i in 0..base::bytes::size(n) {
+            let at = length(i).wrapping_mul(6).wrapping_add(16);
+            let id = base::numbers::int_text(self.n16(d, at));
+            let v = self.n32(d, at.wrapping_add(2));
+            self.handle(t, &id, store::V::Int(v), depth);
+        }
+        true
+    }
+
+    /// Texts such as `ZoomPos=12` between names in brackets.
+    pub(crate) fn process_app12(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = self.s.keep(dir.bytes());
+        let re = self.regex(b"(\\[.*?\\]|[\\w#-]+=[\\x20-\\x7e]+?(?=\\s*([\\n\\r\\x00]|[\\w#-]+=|\\[|$)))", 0);
+        let mut from = 0;
+        let mut ok = false;
+        for _i in 0..(d.len as usize).saturating_add(1) {
+            if !self.find(re, d, from) {
+                break;
+            }
+            let Some((a, b)) = self.matched.group(0) else { break };
+            from = if b > a { b } else { a.saturating_add(1) };
+            ok = true;
+            let token = self.s.copy(self.s.slice(d, a, b.saturating_sub(a)));
+            if token.starts_with(b"[") {
+                continue;
+            }
+            // The name goes up to the last equals sign in front of a space, unless nothing follows it.
+            let mut end = 0;
+            let mut n = 0;
+            // size: length .token - .n
+            'run: while n < token.len() && !is_space(token[n]) {
+                if token[n] == b'=' && n + 1 < token.len() {
+                    end = n;
+                }
+                n += 1;
+            }
+            let (tag, v) = (part(&token, 0, end), tail(&token, end.saturating_add(1)));
+            let i = match self.tag_info(t, tag, None, b"", 0, depth) {
+                Lookup::Definition(i) => i,
+                _ => self.new_tag(t, tag, &tag_name(tag), &[]),
+            };
+            self.found_text_tag(i, v, depth);
+        }
+        ok
+    }
+    pub(crate) fn process_ducky(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let mut d = dir.bytes();
+        self.big = true;
+        for _i in 0..d.len() / 4 {
+            let Some([a, b, c, e]) = exact(d, 0, 4) else { break };
+            let id = *a as usize * 256 + *b as usize;
+            let len = *c as usize * 256 + *e as usize;
+            let Some(v) = exact(d, 4, len) else {
+                self.warn(b"Invalid Ducky block length", depth);
+                break;
+            };
+            self.handle_text(t, &count_text(id), v, depth);
+            d = tail(d, 4 + len);
+        }
+        true
+    }
+    pub(crate) fn process_scalado(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        self.big = true;
+        let mut end = length(d.len());
+        let mut at: usize = 0;
+        for _i in 0..d.len() / 12 {
+            if length(at).wrapping_add(12) > end {
+                break;
+            }
+            let Some(entry) = exact(d, at, 12) else { break };
+            let tag = part(entry, 0, 4);
+            if !self.is_in_table(t, tag) {
+                let name = plain_name(tag);
+                if name.is_empty() {
+                    break;
+                }
+                let description = self.s.keep(&cat(&[b"Scalado ", &name]));
+                self.new_tag(t, tag, &cat(&[b"Scalado_", &name]), &[(field::Description, Field::S(description)), (field::Unknown, Field::I(1))]);
+            }
+            let mut sub = Dir::new(d);
+            sub.start = length(at).wrapping_add(8);
+            sub.len = Some(4);
+            sub.relative = true;
+            self.handle_data(t, tag, sub, depth);
+            if tag == b"SPMO" {
+                let v = self.n32(entry, 8);
+                end = if self.n32(entry, 4) < 5 { end.wrapping_sub(v) } else { v + 12 };
+            }
+            at = at.saturating_add(12);
+        }
+        true
+    }
+    /// Texts such as `$Rev:14797$`.
+    pub(crate) fn process_ocad(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let mut rest = dir.data;
+        for _i in 0..dir.data.len() {
+            let Some(n) = find_byte(rest, b'$') else { break };
+            rest = tail(rest, n.saturating_add(1));
+            let n = word_length(rest);
+            let tag = part(rest, 0, n);
+            if n == 0 || base::bytes::at(rest, n) != b':' {
+                continue;
+            }
+            let v = tail(rest, n.saturating_add(1));
+            let mut n = 0;
+            // size: length .v - .n
+            'value: while n < v.len() && v[n] != 0 && v[n] != b'$' {
+                n += 1;
+            }
+            if n == 0 {
+                continue;
+            }
+            if !self.is_in_table(t, tag) {
+                let prefix = self.s.meta(t).prefix;
+                let prefix = self.s.copy(prefix);
+                let name = crate::tags::capitalised(tag);
+                let description = self.s.keep(&cat(&[&prefix, b" ", &name]));
+                self.new_tag(t, tag, &cat(&[&prefix, b"_", &name]), &[(field::Description, Field::S(description))]);
+            }
+            self.handle_text(t, tag, trim(part(v, 0, n)), depth);
+            rest = tail(v, n);
+        }
+        true
+    }
+    /// Texts such as `VER:0101QTY:FINE`: a name of capitals, and a value of three or four bytes.
+    pub(crate) fn process_jvc_text(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if !d.starts_with(b"VER:") {
+            self.warn(b"Bad JVC text maker notes", depth);
+            return false;
+        }
+        let mut rest = d;
+        for _i in 0..d.len() {
+            let Some(n) = find_byte(rest, b':') else { break };
+            let mut start = n;
+            // size: .start
+            'name: while start > 0 && is_upper(base::bytes::at(rest, start - 1)) {
+                start -= 1;
+            }
+            let tag = part(rest, start, n.saturating_sub(start));
+            let v = part(rest, n.saturating_add(1), 4);
+            if tag.is_empty() || v.len() < 3 {
+                rest = tail(rest, n.saturating_add(1));
+                continue;
+            }
+            rest = tail(rest, n.saturating_add(1).saturating_add(v.len()));
+            let i = match self.tag_info(t, tag, None, b"", 0, depth) {
+                Lookup::Definition(i) => i,
+                _ => self.limited_tag(t, tag, &cat(&[b"JVC_Text_", tag])),
+            };
+            self.found_text_tag(i, v, depth);
+        }
+        true
+    }
+    /// HP's entries: a name, a kind, a size and a value. Some hold more of the same.
+    pub(crate) fn process_tdhd(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        let order = self.big;
+        self.big = false;
+        let mut at: usize = 0;
+        for _i in 0..d.len() / 12 {
+            if at.saturating_add(12) >= d.len() {
+                break;
+            }
+            let head = part(d, at, 12);
+            let tag = part(head, 0, 4);
+            let size = base::bytes::size(self.n32(head, 8));
+            at = at.saturating_add(12);
+            if exact(d, at, size).is_none() {
+                break;
+            }
+            if self.n32(head, 4) == 0x10001 {
+                let mut sub = *dir;
+                sub.start = dir.start.wrapping_add(length(at));
+                sub.len = Some(length(size));
+                self.process(&mut sub, t, None, depth);
+            } else {
+                if !self.is_in_table(t, tag) {
+                    self.new_tdhd_tag(t, tag, size);
+                }
+                let mut sub = Dir::new(d);
+                sub.start = length(at);
+                sub.len = Some(length(size));
+                sub.relative = true;
+                self.handle_data(t, tag, sub, depth);
+            }
+            at = at.saturating_add(size);
+        }
+        self.big = order;
+        true
+    }
+    fn new_tdhd_tag(&mut self, t: u32, tag: &[u8], size: usize) {
+        let name = cat(&[b"HP_TDHD_", &plain_name(tag)]);
+        let mut fields = Vec::new();
+        fields.push((field::Unknown, Field::I(1)));
+        let format: &[u8] = match size {
+            1 => b"int8u",
+            2 => b"int16u",
+            4 => b"int32s",
+            _ => b"",
+        };
+        if !format.is_empty() {
+            let f = self.s.keep(format);
+            fields.push((field::Format, Field::S(f)));
+        } else if size > 80 {
+            fields.push((field::Binary, Field::Flag));
+        }
+        self.new_tag(t, tag, &name, &fields);
+    }
+}
+fn dir_len(d: &[u8]) -> i64
+    ensures low { pos 0 ≤ℤ result }
+    ensures high { result ≤ℤ pos 2147483647 }
+{
+    length(d.len())
+}
+fn word_length(d: &[u8]) -> usize {
+    let mut n = 0;
+    // size: length .d - .n
+    'word: while n < d.len() && is_word(d[n]) {
+        n += 1;
+    }
+    n
+}
+/// The number that follows a start, up to anything else.
+pub(crate) fn number_after<'a>(d: &'a [u8], start: &[u8]) -> Option<&'a [u8]> {
+    let rest = after(d, start)?;
+    let mut n = 0;
+    // size: length .rest - .n
+    'digits: while n < rest.len() && is_digit(rest[n]) {
+        n += 1;
+    }
+    if n == 0 { None } else { Some(part(rest, 0, n)) }
+}

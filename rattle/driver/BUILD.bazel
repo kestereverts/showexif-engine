@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# A program over all crates. Building it gives the verdict: every crate below it is proved, and so is that they fit
+# together. Its answers are compared with those of the Rust that was made from the same source.
+rattle_binary(
+    name = "driver",
+    deps = [
+        "//base",
+        "//cities",
+        "//engine",
+        "//pictures",
+        "//regex",
+        "//store",
+        "@rattle//library/std",
+    ],
+)

@@ -1,0 +1,637 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! FlashPix data in the segments of a JPEG file: a list of streams first, and then the streams in pieces. Cameras from
+//! around 2000 keep a preview in it, or a sound. Files that are FlashPix as a whole aren't read.
+
+use crate::numbers::{Format, format};
+use crate::small::{plain_name, tag_name};
+use crate::vm::{last, length};
+use crate::{Dir, Et, Lookup};
+use base::bytes::{all_ascii, all_digits, all_zero, at, be16, be32, cat, copy, exact, is_digit, is_lower, part, starts_at, tail, text};
+use base::floats::{F, unsigned};
+use base::numbers::{count_text, int_text};
+use store::names::{function, table};
+use store::{EMPTY, V};
+
+/// What a list says of a folder, in place of the size of a stream.
+const FOLDER: usize = 0xffff_ffff;
+/// How many names for properties are read. More than that is no real file, and sorting them in would take too long.
+const MOST_NAMES: usize = 10_000;
+/// About how much memory a value takes, apart from its text.
+const VALUE_SIZE: usize = 16;
+
+/// What has to be remembered between segments.
+#[derive(Drop)]
+pub(crate) struct Fpxr {
+    streams: Option<Vec<Stream>>,
+    /// A preview that some FujiFilm cameras store without a list.
+    preview: Vec<u8>,
+    /// Whether the segment that is read now is the last one of a row.
+    pub(crate) last: bool,
+    names: usize,
+}
+impl Fpxr {
+    pub(crate) fn new() -> Fpxr {
+        Fpxr { streams: None, preview: Vec::new(), last: false, names: 0 }
+    }
+}
+#[derive(Drop)]
+struct Stream {
+    name: Vec<u8>,
+    size: usize,
+    /// Its definition, if the table has that under a shorter name.
+    info: Option<u32>,
+    /// The part that was read so far.
+    data: Option<Vec<u8>>,
+}
+/// Reads the value of a property.
+#[derive(Drop)]
+struct Reader<'a> {
+    d: &'a [u8],
+    at: usize,
+    /// The number of the character set of texts, as a text. Empty if it isn't known.
+    page: Vec<u8>,
+}
+/// How a value is stored.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// Numbers, by their format in ExifTool.
+    Plain(&'static [u8]),
+    Date,
+    FileTime,
+    Text,
+    WideText,
+    Bytes,
+    Id,
+    /// A value that says itself how it is stored.
+    Variant,
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_fpxr(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 13 {
+            self.warn(b"FPXR segment too small", depth);
+            return false;
+        }
+        match at(d, 6) {
+            1 => if !self.fpxr_list(d, t, depth) {
+                return false;
+            },
+            2 => self.fpxr_piece(d, t, depth),
+            3 => {}
+            n => self.warn(&cat(&[b"Unknown FPXR segment (type ", &count_text(n as usize), b")"]), depth),
+        }
+        if self.fpxr.last {
+            self.end_fpxr(t, depth);
+        }
+        true
+    }
+    /// Reads the list of streams. False if it is damaged.
+    fn fpxr_list(&mut self, d: &[u8], t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        if at(d, 5) != 0 {
+            self.warn(&cat(&[b"Untested FPXR version ", &count_text(at(d, 5) as usize)]), depth);
+        }
+        if std::mem::take(&mut self.fpxr.streams).is_some() {
+            self.warn(b"Multiple FPXR contents lists", depth);
+        }
+        let mut list = Vec::new();
+        let mut from: usize = 9;
+        for _i in 0..be16(d, 7).unwrap_or(0) {
+            let Some(size) = be32(d, from) else {
+                self.warn(b"Truncated FPXR contents", depth);
+                return false;
+            };
+            let Some((name, end)) = stream_name(d, from.saturating_add(5)) else {
+                self.warn(b"Invalid FPXR stream name", depth);
+                return false;
+            };
+            from = end;
+            if size == FOLDER {
+                if exact(d, from, 16).is_none() {
+                    self.warn(b"Truncated FPXR storage class ID", depth);
+                    return false;
+                }
+                from = from.saturating_add(16);
+            }
+            let info = self.stream_info(&name, t, depth);
+            list.push(Stream { name, size, info, data: None });
+        }
+        self.fpxr.streams = Some(list);
+        true
+    }
+    /// The definition of a stream whose name has a number or an ID at its end that the table doesn't have.
+    fn stream_info(&mut self, name: &[u8], t: u32, depth: usize) -> Option<u32> {
+        if depth == 0 || self.is_in_table(t, name) {
+            return None;
+        }
+        let short = short_name(name)?;
+        if !self.is_in_table(t, short) {
+            return None;
+        }
+        match self.tag_info(t, short, None, b"", 0, depth - 1) {
+            Lookup::Definition(i) => Some(i),
+            _ => None,
+        }
+    }
+    /// Adds a piece to its stream, and reads the stream once it is complete.
+    fn fpxr_piece(&mut self, d: &[u8], t: u32, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let (n, offset) = (be16(d, 7).unwrap_or(0), be32(d, 9).unwrap_or(0));
+        let mut streams = std::mem::take(&mut self.fpxr.streams);
+        let mut known = false;
+        if let Some(list) = &mut streams {
+            if let Some(s) = list.get_mut(n) {
+                known = true;
+                self.add_piece(s, d, n, offset, t, depth);
+            }
+        }
+        self.fpxr.streams = streams;
+        if known {
+            return;
+        }
+        // Behind the 13 bytes of the segment, FujiFilm has 47 of its own.
+        if n == 512 && d.len() > 60 && (!self.fpxr.preview.is_empty() || starts_at(d, 60, b"\xff\xd8\xff\xdb")) {
+            self.fpxr.preview.extend_from_slice(tail(d, 60));
+        } else if n != 255 {
+            self.warn(&cat(&[b"Unlisted FPXR segment (index ", &count_text(n), b")"]), depth);
+        }
+    }
+    fn add_piece(&mut self, s: &mut Stream, d: &[u8], n: usize, offset: usize, t: u32, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut from = 13;
+        let mut all = Vec::new();
+        // The offset of the first piece isn't always 0, so it doesn't count.
+        if let Some(old) = std::mem::take(&mut s.data) {
+            let overlap = old.len().saturating_sub(offset);
+            if old.len() < offset || overlap > d.len().saturating_sub(13) {
+                self.minor(&cat(&[b"Bad FPXR stream ", &count_text(n), b" offset"]), depth);
+            } else {
+                from = overlap.saturating_add(13);
+            }
+            all = old;
+        }
+        all.extend_from_slice(tail(d, from));
+        if all.len() < s.size {
+            s.data = Some(all);
+            return;
+        }
+        if all.len() > s.size {
+            self.warn(b"Extra data in FPXR segment (truncated)", depth);
+        }
+        self.read_stream(s, part(&all, 0, s.size), t, depth);
+    }
+    fn read_stream(&mut self, s: &Stream, d: &[u8], t: u32, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut dir = Dir::new(d);
+        dir.relative = true;
+        match s.info {
+            Some(i) => self.handle_info(i, dir, t, depth),
+            None => self.handle_data(t, &s.name, dir, depth),
+        };
+    }
+    /// Reads what is left after the last segment: streams that are shorter than they should be, and FujiFilm's preview.
+    fn end_fpxr(&mut self, t: u32, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        if let Some(list) = std::mem::take(&mut self.fpxr.streams) {
+            for s in &list {
+                if let Some(d) = &s.data {
+                    if !d.is_empty() {
+                        self.read_stream(s, d, t, depth);
+                    }
+                }
+            }
+        }
+        let preview = std::mem::take(&mut self.fpxr.preview);
+        if !preview.is_empty() {
+            self.found_binary(b"PreviewImage", &preview, depth);
+        }
+    }
+
+    // ---- Properties
+
+    /// Reads a list of numbered properties. A file that is FlashPix as a whole can have two in a row, a segment only one.
+    pub(crate) fn process_properties(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 48 {
+            self.warn(b"Truncated FPX properties", depth);
+            return false;
+        }
+        match self.u16(d, 0) {
+            Some(0xfffe) => {}
+            Some(0xfeff) => self.big = !self.big,
+            _ => {
+                self.warn(b"Bad FPX property byte order mark", depth);
+                return false;
+            }
+        }
+        let from = self.size_at(d, 44);
+        if from < 48 {
+            self.warn(b"Bad FPX property section offset", depth);
+            return false;
+        }
+        if from.saturating_add(8) > d.len() || self.size_at(d, from) == 0 {
+            return true;
+        }
+        let count = self.size_at(d, from.saturating_add(4));
+        if count.saturating_mul(8).saturating_add(8).saturating_add(from) > d.len() {
+            self.warn(b"Truncated property list", depth);
+            return true;
+        }
+        let V::Hash(names) = self.s.hash() else { return true };
+        let mut r = Reader { d, at: 0, page: Vec::new() };
+        for i in 0..count {
+            let entry = from.saturating_add(8).saturating_add(i.saturating_mul(8));
+            let (tag, start) = (self.size_at(d, entry), from.saturating_add(self.size_at(d, entry.saturating_add(4))));
+            r.at = start.saturating_add(4);
+            if r.at >= d.len() {
+                self.warn(b"Truncated property data", depth);
+                break;
+            }
+            let kind = self.u32(d, start).unwrap_or(0);
+            if !self.spend(VALUE_SIZE, depth) {
+                break;
+            }
+            if tag == 0 {
+                self.property_names(d, r.at, kind as usize, names, t, depth);
+            } else {
+                self.property(&mut r, tag, kind, names, t, depth);
+            }
+        }
+        true
+    }
+    fn size_at(&self, d: &[u8], at: usize) -> usize {
+        self.u32(d, at).unwrap_or(0) as usize
+    }
+    /// Reads names for the numbers of properties. Those that no table knows become tags.
+    fn property_names(&mut self, d: &[u8], from: usize, count: usize, names: u32, t: u32, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut from = from;
+        for _i in 0..count {
+            let Some(head) = exact(d, from, 8) else { break };
+            let (tag, len) = (self.size_at(head, 0), self.size_at(head, 4));
+            let Some(name) = exact(d, from.saturating_add(8), len) else { break };
+            from = from.saturating_add(8).saturating_add(len);
+            if self.fpxr.names >= MOST_NAMES || !self.spend(len.saturating_add(8), depth) {
+                break;
+            }
+            self.fpxr.names = self.fpxr.names.saturating_add(1);
+            let name = text(name);
+            if name.is_empty() {
+                continue;
+            }
+            let v = self.s.text(name);
+            self.s.put(names, &count_text(tag), v);
+            let made = joined_words(name);
+            if !self.is_in_table(t, name) && !plain_name(&made).is_empty() {
+                self.new_tag(t, name, &tag_name(&made), &[]);
+            }
+        }
+    }
+    /// Reads a property and stores it as a tag.
+    fn property(&mut self, r: &mut Reader<'_>, tag: usize, kind: u32, names: u32, t: u32, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let number = count_text(tag);
+        let name = self.s.look(names, &number);
+        let from = r.at;
+        let values = self.property_values(r, kind, false, depth);
+        if values.is_empty() {
+            self.warn(b"Error reading property value", depth);
+        }
+        let mut v = if values.len() > 1 { self.s.arr(values) } else { last(&values) };
+        let mut t = t;
+        let mut id = number;
+        if let Some(n) = name {
+            id = self.s.text_of(n);
+        } else if tag == 1 || tag == 0x8000_0000 {
+            // All tables share these.
+            t = table::FlashPix_SummaryInfo;
+        } else if t == table::FlashPix_Extensions && !self.is_in_table(t, &id) {
+            id = count_text(without_extension(tag));
+        }
+        if name.is_none() && tag == 1 {
+            // Some store it as a number with a sign.
+            if let V::Int(n) = v {
+                v = V::Int(if n < 0 { n.wrapping_add(0x1_0000) } else { n });
+            }
+            r.page = if let V::Arr(_) = v { Vec::new() } else { self.s.text_of(v) };
+        }
+        let Lookup::Definition(i) = self.tag_info(t, &id, None, b"", 0, depth) else { return };
+        if !v.is_def() {
+            // ExifTool then shows the bytes that it did get past.
+            v = self.s.text(part(r.d, from, r.at.saturating_sub(from)));
+        }
+        self.found_tag(i, v, depth);
+    }
+    /// The values of a property, or none if it can't be read. `close` says that there may be no space between texts.
+    fn property_values(&mut self, r: &mut Reader<'_>, kind: u32, close: bool, depth: usize) -> Vec<V> {
+        let mut out = Vec::new();
+        if depth == 0 {
+            return out;
+        }
+        let depth = depth - 1;
+        if kind == 0 {
+            out.push(V::Str(EMPTY));
+        }
+        let Some((how, name)) = kind_of(kind & 0xfff) else { return out };
+        let mut count = 1;
+        let mut close = close;
+        if kind & 0xf000 == 0x1000 {
+            if exact(r.d, r.at, 4).is_none() {
+                self.warn(b"Incorrect FPX VT_VECTOR size", depth);
+                return out;
+            }
+            count = self.size_at(r.d, r.at);
+            r.at = r.at.saturating_add(4);
+            close = true;
+        } else if kind & 0xf000 != 0 {
+            self.warn(b"Unknown FPX property", depth);
+            return out;
+        }
+        if count == 0 {
+            out.push(V::Str(EMPTY));
+            return out;
+        }
+        if let Kind::Plain(f) = how {
+            self.plain_values(r, f, count, &mut out, depth);
+            return out;
+        }
+        let size = head_size(how);
+        let mut before = 0;
+        for _i in 0..count {
+            if r.at.saturating_add(size) > r.d.len() {
+                self.warn(&cat(&[b"Truncated FPX ", name, b" value"]), depth);
+                break;
+            }
+            // Between texts there are sometimes zeros up to the next multiple of 4, and sometimes not.
+            let gap = (4 - before % 4) % 4;
+            if close && r.at.saturating_add(gap).saturating_add(size) <= r.d.len() && all_zero(part(r.d, r.at, gap)) {
+                r.at = r.at.saturating_add(gap);
+            }
+            let from = r.at;
+            let Some((v, len)) = self.property_item(r, how, name, close, depth) else { break };
+            before = len;
+            out.push(v);
+            // Its text is copied here, and once more to show it.
+            if !self.spend(r.at.saturating_sub(from).saturating_mul(2).saturating_add(VALUE_SIZE), depth) {
+                break;
+            }
+        }
+        out
+    }
+    fn plain_values(&mut self, r: &mut Reader<'_>, name: &[u8], count: usize, out: &mut Vec<V>, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let f: Format = format(name);
+        let size = f.size().saturating_mul(count);
+        if r.at.saturating_add(size) > r.d.len() {
+            self.warn(&cat(&[b"Incorrect FPX ", name, b" size"]), depth);
+            return;
+        }
+        if !self.spend(count.saturating_mul(VALUE_SIZE), depth) {
+            return;
+        }
+        for i in 0..count {
+            let v = self.number(r.d, r.at.saturating_add(i.saturating_mul(f.size())), f).unwrap_or(V::Undef);
+            out.push(v);
+        }
+        // ExifTool multiplies by the count twice. It only matters for what follows a list in a list.
+        r.at = r.at.saturating_add(padded(size.saturating_mul(count)));
+    }
+    /// One value, and the length of its text if it is one. None if it can't be read.
+    fn property_item(&mut self, r: &mut Reader<'_>, how: Kind, name: &[u8], close: bool, depth: usize) -> Option<(V, usize)> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let from = r.at;
+        let head = self.size_at(r.d, from);
+        r.at = from.saturating_add(head_size(how));
+        let v = match how {
+            Kind::Variant => {
+                let kind = self.u32(r.d, from).unwrap_or(0);
+                let values = self.property_values(r, kind, close, depth);
+                self.one_value(&values, kind)?
+            }
+            Kind::FileTime => self.file_time(part(r.d, from, 8), depth),
+            Kind::Date => {
+                // Days since the end of 1899.
+                let days = base::floats::from_bits(self.u64(r.d, from).unwrap_or(0));
+                self.unix_time(if days == 0.0 { days } else { (days - 25569.0) * 24.0 * 3600.0 }, depth)
+            }
+            Kind::Id => self.s.text(&crate::services::guid_text(part(r.d, from, 16))),
+            _ => {
+                let len = if let Kind::WideText = how { head.saturating_mul(2) } else { head };
+                let Some(b) = exact(r.d, r.at, len) else {
+                    r.at = from;
+                    self.warn(&cat(&[b"Truncated ", name, b" value"]), depth);
+                    return None;
+                };
+                if let Kind::Bytes = how {
+                    r.at = r.at.saturating_add(padded(len));
+                    return Some((self.s.text(b), 0));
+                }
+                let t = self.property_text(b, how, &r.page, depth);
+                r.at = r.at.saturating_add(if close { len } else { padded(len) });
+                return Some((self.s.text(text(&t)), len));
+            }
+        };
+        Some((v, 0))
+    }
+    fn property_text(&mut self, b: &[u8], how: Kind, page: &[u8], depth: usize) -> Vec<u8> {
+        if depth == 0 {
+            return Vec::new();
+        }
+        let depth = depth - 1;
+        if let Kind::WideText = how {
+            return self.decode(b, b"UTF16", b"", b"UTF8", depth);
+        }
+        match page {
+            b"1200" => self.decode(b, b"UTF16", b"II", b"UTF8", depth),
+            b"1252" => self.decode(b, b"Latin", b"", b"UTF8", depth),
+            b"10000" => self.decode(b, b"MacRoman", b"", b"UTF8", depth),
+            // Those that ExifTool knows and this engine doesn't. It says so.
+            b"1250" | b"1251" | b"1253" | b"1254" | b"1255" | b"1256" | b"1257" | b"1258" | b"874" | b"437" | b"850" | b"866" | b"10029"
+            | b"10007" | b"10006" | b"10081" | b"10010" | b"10079" | b"10082" => {
+                if all_ascii(b) { copy(b) } else { self.decode(b, &cat(&[b"cp", page]), b"", b"UTF8", depth) }
+            }
+            _ => copy(b),
+        }
+    }
+    /// The values inside a value as one. ExifTool puts a comma between texts, but not between numbers.
+    fn one_value(&mut self, values: &[V], kind: u32) -> Option<V> {
+        if values.len() < 2 {
+            return values.first().copied();
+        }
+        let plain = match kind_of(kind & 0xfff) {
+            Some((Kind::Plain(_), _)) => true,
+            _ => false,
+        };
+        let mut out = Vec::new();
+        let mut first = true;
+        for &v in values {
+            if !first {
+                out.extend_from_slice(if plain { b" " } else { b", " });
+            }
+            first = false;
+            self.s.push_text(&mut out, v);
+        }
+        Some(self.s.text(&out))
+    }
+    /// A time in steps of 0.1 microseconds since 1601. Up to a year it is a duration, in seconds.
+    fn file_time(&mut self, b: &[u8], depth: usize) -> V {
+        let year: F = 31_536_000.0;
+        let century: F = 3_153_600_000.0;
+        let from_1601: F = 11_644_473_600.0;
+        let mut seconds = unsigned(self.u64(b, 0).unwrap_or(0)) * 1e-7;
+        if depth == 0 || !(seconds > year) {
+            return V::Num(seconds);
+        }
+        seconds = seconds - from_1601;
+        if seconds < 0.0 || seconds > century {
+            // Some programs write the bytes of each half in the wrong order.
+            let (low, high) = (be32(b, 0).unwrap_or(0) as u64, be32(b, 4).unwrap_or(0) as u64);
+            let other = unsigned(high << 32 | low) * 1e-7 - from_1601;
+            if other > 0.0 && other < century {
+                seconds = other;
+            } else if seconds < 0.0 && seconds + from_1601 > 0.0 {
+                // Others count from 1970.
+                seconds = seconds + from_1601;
+            }
+        }
+        self.unix_time(seconds, depth - 1)
+    }
+    fn unix_time(&mut self, seconds: F, depth: usize) -> V {
+        if depth == 0 {
+            return V::Undef;
+        }
+        let mut args = Vec::new();
+        args.push(V::Num(seconds));
+        self.call(function::ConvertUnixTime, args, depth - 1)
+    }
+}
+/// How values with this number are stored, and what ExifTool calls that.
+fn kind_of(n: u32) -> Option<(Kind, &'static [u8])> {
+    let plain: &'static [u8] = match n {
+        2 | 11 => b"int16s",
+        3 | 10 => b"int32s",
+        4 => b"float",
+        5 => b"double",
+        16 => b"int8s",
+        17 => b"int8u",
+        18 => b"int16u",
+        19 => b"int32u",
+        20 => b"int64s",
+        21 => b"int64u",
+        7 => return Some((Kind::Date, b"VT_DATE")),
+        8 => return Some((Kind::Text, b"VT_BSTR")),
+        12 => return Some((Kind::Variant, b"VT_VARIANT")),
+        30 => return Some((Kind::Text, b"VT_LPSTR")),
+        31 => return Some((Kind::WideText, b"VT_LPWSTR")),
+        64 => return Some((Kind::FileTime, b"VT_FILETIME")),
+        65 => return Some((Kind::Bytes, b"VT_BLOB")),
+        71 => return Some((Kind::Bytes, b"VT_CF")),
+        72 => return Some((Kind::Id, b"VT_CLSID")),
+        _ => return None,
+    };
+    Some((Kind::Plain(plain), plain))
+}
+/// The bytes of a value that always have the same size: all of it, or its length or kind.
+fn head_size(how: Kind) -> usize {
+    match how {
+        Kind::Date | Kind::FileTime => 8,
+        Kind::Id => 16,
+        _ => 4,
+    }
+}
+fn padded(n: usize) -> usize {
+    n.saturating_add(3) / 4 * 4
+}
+/// The last part of the path of a stream, and where the text ends. Each letter takes two bytes. None if it is damaged.
+fn stream_name(d: &[u8], from: usize) -> Option<(Vec<u8>, usize)> {
+    if !starts_at(d, from, b"/\0") {
+        return None;
+    }
+    let mut name = Vec::new();
+    let mut at = from.saturating_add(2);
+    for _i in 0..d.len() {
+        let pair = exact(d, at, 2)?;
+        at = at.saturating_add(2);
+        match pair {
+            b"\0\0" => return Some((name, at)),
+            b"/\0" => name.clear(),
+            // No name in the tables has other letters.
+            _ => name.push(if pair[1] == 0 && pair[0] < 0x80 { pair[0] } else { b'?' }),
+        }
+    }
+    None
+}
+/// Without the number (" 000000") or the ID ("_bd0100609719a180") at the end. None if it has neither.
+fn short_name(name: &[u8]) -> Option<&[u8]> {
+    let n = name.len().saturating_sub(7);
+    if at(name, n) == b' ' && tail(name, n).len() == 7 && all_digits(tail(name, n.saturating_add(1))) {
+        return Some(part(name, 0, n));
+    }
+    let n = name.len().saturating_sub(17);
+    if at(name, n) != b'_' || tail(name, n).len() != 17 {
+        return None;
+    }
+    for &c in tail(name, n.saturating_add(1)) {
+        if !is_digit(c) && !(c >= b'a' && c <= b'f') {
+            return None;
+        }
+    }
+    Some(part(name, 0, n))
+}
+/// "file name" becomes FileName.
+fn joined_words(name: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len());
+    let mut before = b' ';
+    for &c in name {
+        out.push(if before == b' ' && is_lower(c) { c.to_ascii_uppercase() } else { c });
+        before = c;
+    }
+    out
+}
+/// The number of a property of an extension, without the part that says which extension it is.
+fn without_extension(tag: usize) -> usize {
+    let low = tag % 0x1_0000;
+    let known = low >= 1 && low <= 7;
+    if known || low == 0x1000 || low == 0x2000 || low == 0x2001 || low == 0x3000 || low == 0x4000 {
+        return low;
+    }
+    let list = low / 0x1000 * 0x1000 + low % 16;
+    if list == 0x3001 || list == 0x3002 { list } else { tag }
+}

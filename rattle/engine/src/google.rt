@@ -1,0 +1,247 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The HDR+ notes in photos from Google's camera app: scrambled and compressed.
+
+use crate::numbers::format_size;
+use crate::{Dir, Et};
+use base::bytes::{byte, cat, copy, find_byte, is_upper, is_word, part, tail};
+use base::numbers::push_unsigned;
+use store::names::{field, table};
+use store::{Text, V};
+
+/// Undoes the scrambling, with pseudo-random numbers that always start the same.
+fn decrypt(d: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(d.len());
+    let mut x: u64 = 0x2515_606b_4a77_91cd;
+    let mut key: u64 = 0;
+    for i in 0..d.len() {
+        if i & 7 == 0 {
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            x = x.wrapping_mul(0x2545_f491_4f6c_dd1d);
+            key = x;
+        }
+        out.push(d[i] ^ (key & 255) as u8);
+        key >>= 8;
+    }
+    out
+}
+/// A number of seven bits for each byte, and where it ends.
+fn varint(d: &[u8], from: usize) -> Option<(u64, usize)>
+    ensures { elim result [ Some it ↦ (from < it.1) × (it.1 ≤ length d.now) | None ↦ ⊤ ] }
+{
+    let mut n: u64 = 0;
+    for i in 0..10usize {
+        let at = from.checked_add(i)?;
+        let b = byte(d, at)?;
+        n |= ((b & 127) as u64).wrapping_shl((7 * i) as u32);
+        if b & 128 == 0 {
+            return Some((n, at + 1));
+        }
+    }
+    None
+}
+/// One field: its number, its value as a number or as bytes, and where it ends.
+#[derive(Clone, Copy)]
+struct Item<'a> {
+    id: u64,
+    number: Option<u64>,
+    bytes: &'a [u8],
+    end: usize,
+}
+fn item(d: &[u8], from: usize) -> Option<Item<'_>>
+    ensures { elim result [ Some it ↦ from < it.end | None ↦ ⊤ ] }
+{
+    let (key, at) = varint(d, from)?;
+    let id = key >> 3;
+    let (at, len) = match key & 7 {
+        0 => {
+            let (n, end) = varint(d, at)?;
+            return Some(Item { id, number: Some(n), bytes: &[], end });
+        }
+        1 => (at, 8),
+        5 => (at, 4),
+        2 => {
+            let (n, end) = varint(d, at)?;
+            if n > 0x7fff_ffff {
+                return None;
+            }
+            (end, n as usize)
+        }
+        _ => return None,
+    };
+    let bytes = base::bytes::exact(d, at, len)?;
+    Some(Item { id, number: None, bytes, end: at + len })
+}
+fn is_scrambled(d: &[u8]) -> bool {
+    d.starts_with(b"HDRP\x02") || d.starts_with(b"HDRP\x03")
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_hdrp(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let own = dir.bytes();
+        let d = if is_scrambled(own) { copy(own) } else { crate::services::base64(own) };
+        if !is_scrambled(&d) {
+            self.warn(b"Unrecognized HDRP format", depth);
+            return false;
+        }
+        let packed = decrypt(tail(&d, 5));
+        let text = match base::inflate::gunzip(&packed, self.allowance()) {
+            Ok(t) => t,
+            Err(e) => {
+                self.warn(&cat(&[b"Error inflating stream: ", &e]), depth);
+                return false;
+            }
+        };
+        self.spent = self.spent.saturating_add(text.len());
+        if base::bytes::at(&d, 4) == 3 || t == table::Google_ShotLogData {
+            self.big = false;
+            let ids = self.s.tag_ids(t);
+            self.protobuf(&text, t, &ids, b"", depth);
+        } else {
+            self.hdrp_text(&text, depth);
+        }
+        true
+    }
+    /// Whether one of these IDs, which are in order, starts with a text.
+    fn has_start(&self, ids: &[Text], start: &[u8]) -> bool {
+        let mut low = 0;
+        let mut high = ids.len();
+        // inv: .high ≤ length .ids.now
+        // size: .high - .low
+        'halves: while low < high {
+            let middle = low + (high - low) / 2;
+            match base::bytes::order(self.s.bytes(ids[middle]), start) {
+                std::cmp::Ordering::Less => low = middle + 1,
+                _ => high = middle,
+            }
+        }
+        match ids.get(low) {
+            Some(&id) => self.s.bytes(id).starts_with(start),
+            None => false,
+        }
+    }
+    /// Reads the fields that ExifTool names. The rest is thousands of numbers that nobody explains.
+    fn protobuf(&mut self, d: &[u8], t: u32, ids: &[Text], prefix: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut at = 0;
+        // size: length .d - .at
+        'fields: while at < d.len() {
+            let Some(x) = item(d, at) else { return };
+            at = x.end;
+            let mut id = copy(prefix);
+            push_unsigned(&mut id, x.id);
+            let (first, count) = self.s.infos(t, &id);
+            if count > 0 {
+                let v = match x.number {
+                    Some(n) => V::Int(n.cast_signed()),
+                    None => {
+                        let format = match self.s.field_text(first, field::Format) {
+                            Some(f) => self.s.copy(f),
+                            None => Vec::new(),
+                        };
+                        if format_size(&format) > 0 { self.read_value(x.bytes, 0, &format, None, x.bytes.len()) } else { self.s.text(x.bytes) }
+                    }
+                };
+                self.found_tag(first, v, depth);
+            } else if x.number.is_none() {
+                id.push(b'-');
+                if self.has_start(ids, &id) {
+                    self.protobuf(x.bytes, t, ids, &id, depth);
+                }
+            }
+        }
+    }
+    /// Older phones write headings, each with a value after it or a block of text below it.
+    fn hdrp_text(&mut self, d: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        // The heading that has its text below it, and where that starts.
+        let mut open: Option<(Vec<u8>, usize)> = None;
+        let mut at = 0;
+        // size: length .d - .at
+        'lines: while at < d.len() {
+            let line = match find_byte(tail(d, at), b'\n') {
+                Some(n) => part(d, at, n),
+                None => tail(d, at),
+            };
+            let start = at;
+            let end = at.saturating_add(line.len());
+            at = end.saturating_add(1);
+            let from = if base::bytes::at(line, 0) == b' ' { 1 } else { 0 };
+            if !is_upper(base::bytes::at(line, from)) {
+                continue;
+            }
+            if let Some((name, below)) = open.take() {
+                let text = part(d, below, start.saturating_add(from).saturating_sub(below));
+                if text.is_empty() {
+                    return;
+                }
+                let v = self.s.text(text);
+                self.hdrp_tag(&name, v, depth);
+            }
+            let heading = copy(tail(line, from));
+            let Some(colon) = find_byte(&heading, b':') else {
+                if is_words(&heading) {
+                    open = Some((heading, at));
+                } else {
+                    let v = self.s.text(&heading);
+                    self.hdrp_tag(b"ProcessingNotes", v, depth);
+                }
+                continue;
+            };
+            let name = part(&heading, 0, colon);
+            let coded = name.ends_with(b" (base64)");
+            let name = base::bytes::without_end(name, b" (base64)");
+            let rest = tail(&heading, colon.saturating_add(1));
+            let value = base::bytes::after(rest, b" ").unwrap_or(rest);
+            // Perl takes a zero for no value.
+            if value.is_empty() || value == b"0" {
+                open = Some((copy(name), at));
+                continue;
+            }
+            let v = if coded {
+                let v = self.s.text(&crate::services::base64(value));
+                self.s.cell(v)
+            } else {
+                self.s.text(value)
+            };
+            self.hdrp_tag(name, v, depth);
+        }
+        if let Some((name, below)) = open {
+            let text = tail(d, below);
+            if !text.is_empty() {
+                let v = self.s.text(text);
+                self.hdrp_tag(&name, v, depth);
+            }
+        }
+    }
+    fn hdrp_tag(&mut self, id: &[u8], v: V, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let t = table::Google_HDRPMakerNote;
+        if !self.is_in_table(t, id) && !base::bytes::all_digits(id) {
+            self.new_tag(t, id, &crate::named::made_name(id), &[]);
+        }
+        self.handle(t, id, v, depth - 1);
+    }
+}
+fn is_words(t: &[u8]) -> bool {
+    for &b in t {
+        if !is_word(b) {
+            return false;
+        }
+    }
+    true
+}

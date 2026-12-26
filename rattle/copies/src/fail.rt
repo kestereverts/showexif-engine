@@ -1,0 +1,37 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Why there is no copy.
+
+use base::bytes::{cat, copy};
+
+pub(crate) type Read<T> = Result<T, Vec<u8>>;
+
+pub(crate) fn fail<T>(why: &[u8]) -> Read<T>
+    ensures { (x : T) → result ≢ Ok x }
+{
+    Err(copy(why))
+}
+pub(crate) fn damaged<T>() -> Read<T>
+    ensures { (x : T) → result ≢ Ok x }
+{
+    fail(b"The file is damaged or incomplete")
+}
+pub(crate) fn no_picture<T>() -> Read<T>
+    ensures { (x : T) → result ≢ Ok x }
+{
+    fail(b"The file has no picture in it")
+}
+/// For parts of the file that this doesn't know, so that it can't tell what is in them.
+pub(crate) fn unknown<T>(what: &[u8]) -> Read<T>
+    ensures { (x : T) → result ≢ Ok x }
+{
+    Err(cat(&[b"The file uses an unknown feature (", what, b")"]))
+}
+pub(crate) fn or_damaged<T: Drop>(v: Option<T>) -> Read<T>
+    ensures { (x : T) → result ≡ Ok x → v ≡ Some x }
+{
+    match v {
+        Some(v) => Ok(v),
+        None => damaged(),
+    }
+}

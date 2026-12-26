@@ -1,0 +1,297 @@
+//! The attributes of XMP elements, and the prefixes of namespaces. Files choose their own prefixes, so these are
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! translated to the ones that ExifTool uses.
+
+use crate::Et;
+use crate::xmp::{Attribute, Parser};
+use crate::xmp_text::{is_frame, is_own, next_attribute, unescape, version_of};
+use base::bytes::{after, cat, copy, cut, part, tail};
+use base::numbers::count_text;
+use store::names::{lookup, table};
+use store::{EMPTY, Text, V};
+
+/// The attributes that say something about the value of their element.
+#[derive(Clone, Copy)]
+pub(crate) struct About<'a> {
+    pub language: Option<&'a [u8]>,
+    pub datatype: Option<&'a [u8]>,
+    pub encoding: Option<&'a [u8]>,
+    pub kind: Option<&'a [u8]>,
+}
+
+impl<'f> Et<'f> {
+    /// The attributes of an element, with the prefixes that ExifTool knows. Of those with the same name, the last one.
+    pub(crate) fn attributes<'a>(&mut self, p: &mut Parser, d: &'a [u8], depth: usize) -> Vec<Attribute<'a>> {
+        let mut all: Vec<Attribute<'a>> = Vec::new();
+        if depth == 0 {
+            return all;
+        }
+        let depth = depth - 1;
+        let mut from = 0;
+        // size: length .d - .from
+        'attributes: while from < d.len() {
+            let Some(place) = next_attribute(d, from) else { break };
+            let start = from;
+            from = if place.next > from { place.next } else { from + 1 };
+            let lookups = all.len().saturating_add(p.prefixes.len()).saturating_mul(4).saturating_add(100);
+            if !self.work((from - start).saturating_add(lookups), depth) {
+                break;
+            }
+            let text = copy(part(d, place.name.0, place.name.1));
+            let value = part(d, place.value.0, place.value.1);
+            let mut name = self.s.keep(&text);
+            if let (prefix, Some(rest)) = cut(&text, b':') {
+                if prefix == b"xmlns" {
+                    if let Some(known) = self.declare(p, rest, value, depth) {
+                        name = self.s.keep(&cat(&[b"xmlns:", self.s.bytes(known)]));
+                        self.rename(&mut all, rest, known);
+                    }
+                } else if let Some(known) = self.prefix(p, prefix) {
+                    name = self.s.keep(&cat(&[self.s.bytes(known), b":", rest]));
+                }
+            }
+            let mut i = all.len();
+            // inv: .i ≤ length .all
+            // size: .i
+            'same: while i > 0 {
+                i -= 1;
+                if all[i].name.len == name.len && self.s.is(all[i].name, self.s.bytes(name)) {
+                    // It stays in its place.
+                    all[i].value = value;
+                    continue 'attributes;
+                }
+            }
+            all.push(Attribute { name, value });
+        }
+        all
+    }
+    /// Gives the attributes with a prefix another one.
+    fn rename(&mut self, all: &mut Vec<Attribute<'_>>, prefix: &[u8], new: Text) {
+        let old = cat(&[prefix, b":"]);
+        let mut i = 0;
+        // size: length .all - .i
+        'attributes: while i < all.len() {
+            let name = self.s.copy(all[i].name);
+            if let Some(rest) = after(&name, &old) {
+                let renamed = cat(&[self.s.bytes(new), b":", rest]);
+                all[i].name = self.s.keep(&renamed);
+            }
+            i += 1;
+        }
+    }
+    /// What ExifTool calls the namespace of this prefix, if that is something else.
+    pub(crate) fn prefix(&self, p: &Parser, prefix: &[u8]) -> Option<Text> {
+        let mut i = p.prefixes.len();
+        // inv: .i ≤ length .p.now.prefixes
+        // size: .i
+        'inner_first: while i > 0 {
+            i -= 1;
+            let (own, known) = p.prefixes[i];
+            if self.s.is(own, prefix) {
+                return known;
+            }
+        }
+        None
+    }
+    fn set_prefix(&mut self, p: &mut Parser, prefix: &[u8], known: Option<Text>) {
+        let mut i = p.outer;
+        // size: length .p.prefixes - .i
+        'own: while i < p.prefixes.len() {
+            if self.s.is(p.prefixes[i].0, prefix) {
+                p.prefixes[i].1 = known;
+                return;
+            }
+            i += 1;
+        }
+        let own = self.s.keep(prefix);
+        p.prefixes.push((own, known));
+    }
+    /// What ExifTool calls a namespace that it knows by its URI.
+    fn known_space(&mut self, uri: &[u8]) -> Option<Text> {
+        let v = self.s.shared_member(lookup::uri2ns, uri);
+        if self.s.truthy(v) { Some(self.s.str(v)) } else { None }
+    }
+    /// Handles `xmlns:prefix="uri"`. Returns the prefix to use from here on, if that is another one.
+    fn declare(&mut self, p: &mut Parser, prefix: &[u8], uri: &[u8], depth: usize) -> Option<Text> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let size = p.prefixes.len().saturating_add(p.spaces.len()).saturating_mul(8).saturating_add(1000);
+        if !self.work(size, depth) {
+            return None;
+        }
+        let mut uri = copy(uri);
+        let mut standard = self.known_space(&uri);
+        if standard.is_none() {
+            let other = if uri.ends_with(b"/") { copy(base::bytes::without_end(&uri, b"/")) } else { cat(&[&uri, b"/"]) };
+            standard = self.known_space(&other);
+            if standard.is_some() {
+                uri = other;
+                self.minor(&cat(&[b"Fixed incorrect URI for xmlns:", prefix]), depth);
+            } else if uri.starts_with(b"http://ns.nikon.com/BASIC_PARAM") {
+                self.override_type(b"NXD", Some(b"application/x-nikon-nxd"));
+            } else {
+                standard = self.other_version(&uri, depth);
+            }
+        }
+        let mut new = None;
+        if let Some(known) = standard {
+            if !self.s.is(known, prefix) {
+                new = Some(known);
+            } else {
+                if self.prefix(p, prefix).is_some() {
+                    self.set_prefix(p, prefix, None);
+                }
+                return None;
+            }
+        } else {
+            let mut used = None;
+            let mut taken = false;
+            for &(own, known) in &p.spaces {
+                if known.len as usize == uri.len() && self.s.is(known, &uri) {
+                    used = Some(own);
+                }
+                if self.s.is(own, prefix) {
+                    taken = true;
+                }
+            }
+            match used {
+                Some(own) => if !self.s.is(own, prefix) {
+                    new = Some(own);
+                },
+                None => {
+                    let own = self.s.shared_member(lookup::nsURI, prefix);
+                    let mut own_prefix = self.s.keep(prefix);
+                    if taken || self.s.truthy(own) {
+                        own_prefix = self.spare_prefix(p);
+                        new = Some(own_prefix);
+                    }
+                    let uri = self.s.keep(&uri);
+                    p.spaces.push((own_prefix, uri));
+                }
+            }
+        }
+        if let Some(known) = new {
+            self.set_prefix(p, prefix, Some(known));
+        }
+        new
+    }
+    /// The first of `tmp0`, `tmp1`, .. that the packet doesn't use yet.
+    fn spare_prefix(&mut self, p: &mut Parser) -> Text {
+        // One of these is free, since there is one more of them than there are prefixes.
+        for _i in 0..p.spaces.len().saturating_add(1) {
+            let name = cat(&[b"tmp", &count_text(p.spare)]);
+            p.spare = p.spare.saturating_add(1);
+            let mut taken = false;
+            'spaces: for &(own, _) in &p.spaces {
+                if self.s.is(own, &name) {
+                    taken = true;
+                    break;
+                }
+            }
+            if !taken {
+                return self.s.keep(&name);
+            }
+        }
+        EMPTY
+    }
+    /// The namespace that has the same URI but for its version.
+    fn other_version(&mut self, uri: &[u8], depth: usize) -> Option<Text> {
+        let (start, end) = version_of(uri)?;
+        if depth == 0 || !self.work(uri.len().saturating_add(10_000), depth - 1) {
+            return None;
+        }
+        let V::Hash(h) = self.s.shared(lookup::uri2ns) else { return None };
+        for &(known, v) in &self.s.copy_members(h) {
+            let own = self.s.bytes(known);
+            if let Some((a, z)) = version_of(own) {
+                if part(own, 0, a) == part(uri, 0, start) && tail(own, z) == tail(uri, end) {
+                    return if self.s.truthy(v) { Some(self.s.str(v)) } else { None };
+                }
+            }
+        }
+        None
+    }
+    pub(crate) fn is_ignored(&self, p: &Parser, full: &[u8]) -> bool {
+        for &x in &p.ignored {
+            if self.s.is(x, full) {
+                return true;
+            }
+        }
+        false
+    }
+    /// Stores the attributes that are properties themselves, and tells what the others say about the element. Also
+    /// returns whether there were any of the first kind.
+    pub(crate) fn shorthand<'a>(&mut self, p: &mut Parser, t: u32, full: &[u8], ignored: bool, all: &[Attribute<'a>], depth: usize) -> (About<'a>, bool) {
+        let mut about = About { language: None, datatype: None, encoding: None, kind: None };
+        if depth == 0 {
+            return (about, false);
+        }
+        let depth = depth - 1;
+        // An attribute without a prefix is in the namespace of its element.
+        let own_space = match cut(cut(full, b' ').0, b':') {
+            (own, Some(_)) => Some(own),
+            _ => None,
+        };
+        let mut any = false;
+        for &a in all {
+            let short = self.s.copy(a.name);
+            let mut whole = copy(&short);
+            let mut space: &[u8] = b"";
+            if let (own, Some(_)) = cut(&short, b':') {
+                space = own;
+            } else if let Some(own) = own_space {
+                space = own;
+                whole = cat(&[own, b":", &short]);
+            }
+            if is_frame(space) || ignored || is_own(&whole) {
+                self.known_attribute(&whole, a.value, depth);
+                match short.as_slice() {
+                    b"xml:lang" => about.language = Some(a.value),
+                    b"rdf:datatype" => about.datatype = Some(a.value),
+                    b"et:encoding" => about.encoding = Some(a.value),
+                    b"rdf:parseType" => about.kind = Some(a.value),
+                    _ => {}
+                }
+                continue;
+            }
+            let whole = self.s.keep(&whole);
+            let own = self.prop(p, whole);
+            p.props.push(own);
+            if p.in_node && !p.list {
+                self.save_blank(p, a.value, depth);
+            } else if p.list {
+                self.found_in_list(p, t, a.value, depth);
+            } else {
+                self.found_xmp(p, t, a.value, None, depth);
+            }
+            let _own = p.props.pop();
+            any = true;
+        }
+        (about, any)
+    }
+    /// The two attributes of the outer elements that are tags, unless they were found before.
+    fn known_attribute(&mut self, name: &[u8], value: &[u8], depth: usize) {
+        if depth == 0 || value.is_empty() || value == b"0" {
+            return;
+        }
+        let depth = depth - 1;
+        let (t, id, tag): (u32, &[u8], &[u8]) = match name {
+            b"rdf:about" => (table::XMP_rdf, b"about", b"About"),
+            b"x:xmptk" | b"x:xaptk" => (table::XMP_x, b"xmptk", b"XMPToolkit"),
+            b"lastUpdate" => (table::XMP_XML, b"lastUpdate", b"LastUpdate"),
+            _ => return,
+        };
+        let v = unescape(value);
+        if let Some(n) = self.find_tag(tag) {
+            if let Some(found) = self.tag(n) {
+                if self.s.equals(found.value, &v) {
+                    return;
+                }
+            }
+        }
+        self.handle_text(t, id, &v, depth);
+    }
+}

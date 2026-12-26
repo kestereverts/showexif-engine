@@ -1,0 +1,274 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Writes a profile. What each function adds is defined in `specs`, by the name of the function.
+
+use crate::{CLASSES, Curve, Field, NAMES, Profile, SPACES, Steps, TAGS, Table, Value};
+use base::bytes::part;
+use base::lists::text_of;
+use base::write::{add, add8, add16, add32, add_size};
+
+/// Appends four letters from a list.
+fn letters(out: &mut Vec<u8>, list: &[u8], n: u8)
+    ensures { out.new ≡ out.old ++ specs.letters list.now n }
+{
+    add(out, part(list, 4 * n as usize, 4));
+}
+fn numbers16(out: &mut Vec<u8>, list: &[u16])
+    ensures { out.new ≡ out.old ++ specs.numbers16 list.now }
+{
+    // inv: .out.old ++ specs.numbers16 .n-iterator ≡ .args.out.old ++ specs.numbers16 .list.now
+    for &n in list {
+        add16(out, n);
+    }
+}
+fn numbers32(out: &mut Vec<u8>, list: &[u32])
+    ensures { out.new ≡ out.old ++ specs.numbers32 list.now }
+{
+    // inv: .out.old ++ specs.numbers32 .n-iterator ≡ .args.out.old ++ specs.numbers32 .list.now
+    for &n in list {
+        add32(out, n);
+    }
+}
+fn zeros(out: &mut Vec<u8>, count: usize)
+    ensures { out.new ≡ out.old ++ specs.zeros count }
+{
+    // inv: .out.old ++ specs.zeros (._i-end - ._i) ≡ .args.out.old ++ specs.zeros .count
+    for _i in 0..count {
+        add8(out, 0);
+    }
+}
+/// Makes a value a whole number of times four bytes long.
+fn padded(v: Vec<u8>) -> Vec<u8>
+    ensures { result ≡ specs.padded v }
+{
+    let mut v = v;
+    let n = (4 - v.len() % 4) % 4;
+    zeros(&mut v, n);
+    v
+}
+fn curve(it: &Curve) -> Vec<u8>
+    ensures { result ≡ specs.curve it.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    match it {
+        Curve::Points(points) => {
+            add(&mut out, b"curv\0\0\0\0");
+            add_size(&mut out, points.len());
+            numbers16(&mut out, points);
+        }
+        Curve::Formula(kind, values) => {
+            add(&mut out, b"para\0\0\0\0\0");
+            add8(&mut out, *kind);
+            add(&mut out, b"\0\0");
+            numbers32(&mut out, values);
+        }
+    }
+    padded(out)
+}
+fn curves(list: &[Curve]) -> Vec<u8>
+    ensures { result ≡ specs.curves list.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    // inv: .out ++ specs.curves .it-iterator ≡ specs.curves .list.now
+    for it in list {
+        add(&mut out, &curve(it));
+    }
+    out
+}
+fn table(it: &Table) -> Vec<u8>
+    ensures { result ≡ specs.table it.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    add(&mut out, if it.wide { b"mft2\0\0\0\0" } else { b"mft1\0\0\0\0" });
+    add8(&mut out, it.inputs);
+    add8(&mut out, it.outputs);
+    add8(&mut out, it.grid);
+    add8(&mut out, 0);
+    numbers32(&mut out, &it.matrix);
+    if it.wide {
+        add16(&mut out, it.before);
+        add16(&mut out, it.after);
+    }
+    add(&mut out, &it.numbers);
+    padded(out)
+}
+/// The points between the curves of the newer form.
+fn points(it: &Steps) -> Vec<u8>
+    ensures { result ≡ specs.points it.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if it.grid.is_empty() {
+        return out;
+    }
+    add(&mut out, &it.grid);
+    add8(&mut out, if it.wide { 2 } else { 1 });
+    add(&mut out, b"\0\0\0");
+    add(&mut out, &it.numbers);
+    padded(out)
+}
+/// Where a step is, or 0 if it is missing.
+fn place(out: &mut Vec<u8>, step: &[u8], at: usize)
+    ensures { out.new ≡ out.old ++ specs.place step.now at }
+{
+    add_size(out, if step.is_empty() { 0 } else { at });
+}
+fn steps(it: &Steps) -> Vec<u8>
+    ensures { result ≡ specs.steps it.now }
+{
+    let b = curves(&it.b);
+    let mut matrix: Vec<u8> = Vec::new();
+    numbers32(&mut matrix, &it.matrix);
+    let m = curves(&it.m);
+    let points = points(it);
+    let a = curves(&it.a);
+    let mut rest: Vec<u8> = Vec::new();
+    let mut out: Vec<u8> = Vec::new();
+    add(&mut out, if it.back { b"mBA \0\0\0\0" } else { b"mAB \0\0\0\0" });
+    add8(&mut out, it.inputs);
+    add8(&mut out, it.outputs);
+    add(&mut out, b"\0\0");
+    place(&mut out, &b, 32);
+    add(&mut rest, &b);
+    place(&mut out, &matrix, rest.len() + 32);
+    add(&mut rest, &matrix);
+    place(&mut out, &m, rest.len() + 32);
+    add(&mut rest, &m);
+    place(&mut out, &points, rest.len() + 32);
+    add(&mut rest, &points);
+    place(&mut out, &a, rest.len() + 32);
+    add(&mut rest, &a);
+    add(&mut out, &rest);
+    out
+}
+fn value(it: &Value) -> Vec<u8>
+    ensures { result ≡ specs.value it.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    match it {
+        Value::Colour(x, y, z) => {
+            add(&mut out, b"XYZ \0\0\0\0");
+            add32(&mut out, *x);
+            add32(&mut out, *y);
+            add32(&mut out, *z);
+        }
+        Value::Matrix(list) => {
+            add(&mut out, b"sf32\0\0\0\0");
+            numbers32(&mut out, list);
+        }
+        Value::Light(it) => return curve(it),
+        Value::Registered(colours, light, matrix, full) => {
+            add(&mut out, b"cicp\0\0\0\0");
+            add(&mut out, &[*colours, *light, *matrix, *full]);
+        }
+        Value::Old(it) => return table(it),
+        Value::New(it) => return steps(it),
+    }
+    out
+}
+/// The name in the form for its version: in ASCII, or as the only one of a list of languages.
+fn name(version: u8, name: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.name version name.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if version < 4 {
+        add(&mut out, b"desc\0\0\0\0");
+        add_size(&mut out, name.len() + 1);
+        add(&mut out, name);
+        // The end of the text, and empty texts in two other forms.
+        zeros(&mut out, 79);
+    } else {
+        add(&mut out, b"mluc\0\0\0\0\0\0\0\x01\0\0\0\x0cenUS");
+        add_size(&mut out, name.len() * 2);
+        add32(&mut out, 28);
+        // inv: .out ++ specs.wide .b-iterator ≡ specs.long_text .name.now
+        for &b in name {
+            add8(&mut out, 0);
+            add8(&mut out, b);
+        }
+    }
+    padded(out)
+}
+/// Every profile has to say who may use it. This one says nothing.
+fn rights(version: u8) -> Vec<u8>
+    ensures { result ≡ specs.rights version }
+{
+    if version < 4 { padded(base::bytes::copy(b"text\0\0\0\0Unknown\0")) } else { name(4, b"Unknown") }
+}
+/// An entry of the list of fields: its name, where it is and how long.
+fn entry(out: &mut Vec<u8>, tag: &[u8], at: usize, len: usize)
+    ensures { out.new ≡ out.old ++ specs.entry tag.now at len }
+{
+    add(out, tag);
+    add_size(out, at);
+    add_size(out, len);
+}
+/// The entries of all fields with the same value.
+fn entries(out: &mut Vec<u8>, tags: &[u8], at: usize, len: usize)
+    ensures { out.new ≡ out.old ++ specs.entries tags.now at len }
+{
+    // inv: .out.old ++ specs.entries .t-iterator .at .len ≡ .args.out.old ++ specs.entries .tags.now .at .len
+    for &t in tags {
+        letters(out, &TAGS, t);
+        add_size(out, at);
+        add_size(out, len);
+    }
+}
+fn count(fields: &[Field]) -> usize
+    requires { specs.count fields.now ≤ 64 }
+    ensures { result ≡ specs.count fields.now }
+{
+    let mut n: usize = 0;
+    // inv: .n + specs.count .it-iterator ≡ specs.count .fields.now
+    for it in fields {
+        n += it.tags.len();
+    }
+    n
+}
+fn header(out: &mut Vec<u8>, it: &Profile, size: usize)
+    ensures { out.new ≡ out.old ++ specs.header it.now size }
+{
+    add_size(out, size);
+    zeros(out, 4);
+    add8(out, it.version);
+    add8(out, it.minor);
+    zeros(out, 2);
+    letters(out, &CLASSES, it.class);
+    letters(out, &SPACES, it.space);
+    letters(out, &SPACES, it.connection);
+    zeros(out, 12);
+    add(out, b"acsp");
+    zeros(out, 27);
+    add8(out, it.intent);
+    // The light that all profiles are for, D50.
+    add(out, b"\0\0\xf6\xd6\0\x01\0\0\0\0\xd3\x2d");
+    zeros(out, 48);
+}
+/// A new profile.
+pub fn write(it: &Profile) -> Vec<u8>
+    requires { specs.IsSound it.now }
+    ensures { result ≡ specs.write it.now }
+{
+    let title = name(it.version, &text_of(&NAMES, it.name as usize));
+    let rights = rights(it.version);
+    let count = count(&it.fields) + 2;
+    let mut list: Vec<u8> = Vec::new();
+    let mut body: Vec<u8> = Vec::new();
+    let start = 132 + 12 * count;
+    entry(&mut list, b"desc", start, title.len());
+    add(&mut body, &title);
+    entry(&mut list, b"cprt", start + body.len(), rights.len());
+    add(&mut body, &rights);
+    // inv: (.list ++ specs.lists .f-iterator (.start + length .body) ≡ specs.all_lists .it.now)
+    //      × (.body ++ specs.values .f-iterator ≡ specs.all_values .it.now)
+    for f in &it.fields {
+        let v = value(&f.value);
+        entries(&mut list, &f.tags, start + body.len(), v.len());
+        add(&mut body, &v);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    header(&mut out, it, start + body.len());
+    add_size(&mut out, count);
+    add(&mut out, &list);
+    add(&mut out, &body);
+    out
+}

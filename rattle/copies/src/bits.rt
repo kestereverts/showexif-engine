@@ -1,0 +1,162 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The headers of coded pictures: numbers that take any number of bits. Here such a header is a list of bits first, each of
+//! them 0 or 1, and then bytes.
+
+use base::write::{add, add8};
+
+/// A number in this many bits, the largest one first.
+pub(crate) fn fixed(out: &mut Vec<u8>, width: usize, n: u64)
+    requires { width ≤ 64 }
+    ensures { out.new ≡ out.old ++ specs.bits.fixed width n }
+{
+    // inv: .out.old ++ specs.bits.fixed (.i-end - .i) .n ≡ .args.out.old ++ specs.bits.fixed .width .n
+    for i in 0..width {
+        add8(out, ((n >> (width - i - 1)) % 2) as u8);
+    }
+}
+pub(crate) fn flag(out: &mut Vec<u8>, it: bool)
+    ensures { out.new ≡ out.old ++ [ cond it 1 0 ] }
+{
+    add8(out, if it { 1 } else { 0 });
+}
+pub(crate) fn zeros(out: &mut Vec<u8>, count: usize)
+    ensures { out.new ≡ out.old ++ specs.bits.zeros count }
+{
+    // inv: .out.old ++ specs.bits.zeros (._i-end - ._i) ≡ .args.out.old ++ specs.bits.zeros .count
+    for _i in 0..count {
+        add8(out, 0);
+    }
+}
+/// How many times a number can be halved before it is 1, up to a limit.
+fn halves(limit: usize, n: u64) -> usize
+    ensures value { result ≡ specs.bits.halves limit n }
+    ensures size { result ≤ limit }
+{
+    let mut left = n;
+    let mut count: usize = 0;
+    // inv: (.count + specs.bits.halves (._i-end - ._i) .left ≡ specs.bits.halves .limit .n) × (.count ≡ ._i)
+    //      × (._i ≤ ._i-end)
+    for _i in 0..limit {
+        if left < 2 {
+            return count;
+        }
+        left /= 2;
+        count += 1;
+    }
+    count
+}
+/// A number that takes fewer bits if it is smaller.
+pub(crate) fn golomb(out: &mut Vec<u8>, n: u32)
+    ensures { out.new ≡ out.old ++ specs.bits.golomb n }
+{
+    let next = n as u64 + 1;
+    let count = halves(32, next);
+    zeros(out, count);
+    fixed(out, count + 1, next);
+}
+/// The bytes of a header whose bits are a whole number of bytes.
+pub(crate) fn bytes(list: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.bits.bytes list.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut rest = list;
+    // inv: .out ++ specs.bits.bytes .rest.now ≡ specs.bits.bytes .list.now
+    // size: length .rest
+    'eight: loop {
+        let [a, b, c, d, e, f, g, h, more @ ..] = rest else { return out };
+        let high = *a as u32 * 128 + *b as u32 * 64 + *c as u32 * 32 + *d as u32 * 16;
+        add8(&mut out, ((high + *e as u32 * 8 + *f as u32 * 4 + *g as u32 * 2 + *h as u32) % 256) as u8);
+        rest = more;
+    }
+}
+/// The bytes of any other header. A 1 says where it ends.
+pub(crate) fn ended(list: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.bits.ended list.now }
+{
+    let mut all: Vec<u8> = Vec::new();
+    add(&mut all, list);
+    add8(&mut all, 1);
+    zeros(&mut all, 7 - list.len() % 8);
+    bytes(&all)
+}
+/// Puts a 3 between two zeros and a small number, which would look like the start of something in a film.
+pub(crate) fn escaped(d: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.bits.escaped 0 d.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut count: u8 = 0;
+    // inv: (.out ++ specs.bits.escaped .count .b-iterator ≡ specs.bits.escaped 0 .d.now) × (.count ≤ 2)
+    for &b in d {
+        if count > 1 && b < 4 {
+            add8(&mut out, 3);
+            count = 0;
+        }
+        add8(&mut out, b);
+        count = if b == 0 { count + 1 } else { 0 };
+    }
+    out
+}
+
+/// Reads such a header. None past its end.
+#[derive(Drop)]
+pub(crate) struct Bits {
+    d: Vec<u8>,
+    at: usize,
+}
+impl Bits {
+    pub(crate) fn of(d: Vec<u8>) -> Bits {
+        Bits { d, at: 0 }
+    }
+    pub(crate) fn flag(&mut self) -> Option<bool> {
+        let b = base::bytes::byte(&self.d, self.at / 8)?;
+        let bit = (b >> (7 - self.at % 8)) % 2;
+        self.at = self.at.checked_add(1)?;
+        Some(bit == 1)
+    }
+    /// At most 32 bits.
+    pub(crate) fn fixed(&mut self, width: usize) -> Option<u32> {
+        let mut n: u64 = 0;
+        for _i in 0..width {
+            n = n % 0x8000_0000 * 2 + if self.flag()? { 1 } else { 0 };
+        }
+        u32::try_from(n).ok()
+    }
+    pub(crate) fn small(&mut self, width: usize) -> Option<u8> {
+        u8::try_from(self.fixed(width)?).ok()
+    }
+    pub(crate) fn golomb(&mut self) -> Option<u32> {
+        for i in 0..32usize {
+            if self.flag()? {
+                let more = self.fixed(i)? as u64;
+                return u32::try_from((1u64 << i).checked_sub(1)?.checked_add(more)?).ok();
+            }
+        }
+        None
+    }
+    pub(crate) fn small_golomb(&mut self) -> Option<u8> {
+        u8::try_from(self.golomb()?).ok()
+    }
+    /// How many bits were read.
+    pub(crate) fn place(&self) -> usize {
+        self.at
+    }
+    pub(crate) fn skip(&mut self, width: usize) -> Option<()> {
+        self.at = self.at.checked_add(width)?;
+        if self.at / 8 > self.d.len() { None } else { Some(()) }
+    }
+}
+/// Takes out what `escaped` puts in.
+pub(crate) fn unescaped(d: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut count: u8 = 0;
+    for &b in d {
+        if count > 1 && b == 3 {
+            count = 0;
+            continue;
+        }
+        out.push(b);
+        count = if b != 0 { 0 } else if count < 2 { count + 1 } else { 2 };
+    }
+    out
+}

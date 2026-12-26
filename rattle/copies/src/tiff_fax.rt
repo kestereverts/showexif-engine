@@ -1,0 +1,400 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Follows fax data (T.4 and T.6), in which rows are stored as runs of white and black, to know where the last row ends.
+//! Three ways are in use: each row starts at a new byte (2), each row has a mark before it (3), and each row only has its
+//! differences to the one above (4).
+
+use crate::fail::{Read, damaged};
+use base::bytes::{at, tail};
+
+/// The codes for runs of white pixels: how many bits each has, and those. First for runs of 0 to 63 pixels, which end a run, and
+/// then for multiples of 64, after which the rest of the run follows.
+const WHITE: [(u8, u16); 91] = [
+    (8, 53), (6, 7), (4, 7), (4, 8), (4, 11), (4, 12), (4, 14), (4, 15), (5, 19), (5, 20), (5, 7), (5, 8), (6, 8),
+    (6, 3), (6, 52), (6, 53), (6, 42), (6, 43), (7, 39), (7, 12), (7, 8), (7, 23), (7, 3), (7, 4), (7, 40), (7, 43),
+    (7, 19), (7, 36), (7, 24), (8, 2), (8, 3), (8, 26), (8, 27), (8, 18), (8, 19), (8, 20), (8, 21), (8, 22), (8, 23),
+    (8, 40), (8, 41), (8, 42), (8, 43), (8, 44), (8, 45), (8, 4), (8, 5), (8, 10), (8, 11), (8, 82), (8, 83), (8, 84),
+    (8, 85), (8, 36), (8, 37), (8, 88), (8, 89), (8, 90), (8, 91), (8, 74), (8, 75), (8, 50), (8, 51), (8, 52), (5, 27),
+    (5, 18), (6, 23), (7, 55), (8, 54), (8, 55), (8, 100), (8, 101), (8, 104), (8, 103), (9, 204), (9, 205), (9, 210),
+    (9, 211), (9, 212), (9, 213), (9, 214), (9, 215), (9, 216), (9, 217), (9, 218), (9, 219), (9, 152), (9, 153),
+    (9, 154), (6, 24), (9, 155),
+];
+/// The same for black.
+const BLACK: [(u8, u16); 91] = [
+    (10, 55), (3, 2), (2, 3), (2, 2), (3, 3), (4, 3), (4, 2), (5, 3), (6, 5), (6, 4), (7, 4), (7, 5), (7, 7), (8, 4),
+    (8, 7), (9, 24), (10, 23), (10, 24), (10, 8), (11, 103), (11, 104), (11, 108), (11, 55), (11, 40), (11, 23),
+    (11, 24), (12, 202), (12, 203), (12, 204), (12, 205), (12, 104), (12, 105), (12, 106), (12, 107), (12, 210),
+    (12, 211), (12, 212), (12, 213), (12, 214), (12, 215), (12, 108), (12, 109), (12, 218), (12, 219), (12, 84),
+    (12, 85), (12, 86), (12, 87), (12, 100), (12, 101), (12, 82), (12, 83), (12, 36), (12, 55), (12, 56), (12, 39),
+    (12, 40), (12, 88), (12, 89), (12, 43), (12, 44), (12, 90), (12, 102), (12, 103), (10, 15), (12, 200), (12, 201),
+    (12, 91), (12, 51), (12, 52), (12, 53), (13, 108), (13, 109), (13, 74), (13, 75), (13, 76), (13, 77), (13, 114),
+    (13, 115), (13, 116), (13, 117), (13, 118), (13, 119), (13, 82), (13, 83), (13, 84), (13, 85), (13, 90), (13, 91),
+    (13, 100), (13, 101),
+];
+/// Long runs, of 1792 pixels and more, which have the same codes for both.
+const LONG: [(u8, u16); 13] = [
+    (11, 8), (11, 12), (11, 13), (12, 18), (12, 19), (12, 20), (12, 21), (12, 22), (12, 23), (12, 28), (12, 29),
+    (12, 30), (12, 31),
+];
+
+/// For each 13 bits the code that they start with: its length times 256, and which one it is. 0 for none.
+#[derive(Drop)]
+pub(crate) struct Codes {
+    white: Vec<u16>,
+    black: Vec<u16>,
+}
+fn enter(out: &mut Vec<u16>, list: &[(u8, u16)], first: u16)
+    requires { (first ≤ 91) × (length list.now ≤ 91) }
+{
+    let mut n = first;
+    // inv: .n + length .len-iterator ≤ 182
+    for &(len, code) in list {
+        if len <= 13 {
+            let size = 1usize << (13 - len as u32);
+            let from = code as usize * size;
+            for i in 0..size {
+                if let Some(place) = out.get_mut(from + i) {
+                    *place = len as u16 * 256 + n;
+                }
+            }
+        }
+        n += 1;
+    }
+}
+fn table(list: &[(u8, u16)]) -> Vec<u16>
+    requires { length list.now ≤ 91 }
+{
+    let mut out: Vec<u16> = vec![0; 8192];
+    enter(&mut out, list, 0);
+    enter(&mut out, &LONG, 91);
+    out
+}
+pub(crate) fn codes() -> Codes {
+    Codes { white: table(&WHITE), black: table(&BLACK) }
+}
+/// The 13 bits at `pos`, with zeros after the end.
+fn peek(d: &[u8], pos: usize) -> u32
+    ensures { result < 8192 }
+{
+    let v = tail(d, pos / 8);
+    let bits = at(v, 0) as u32 * 0x1_0000 + at(v, 1) as u32 * 256 + at(v, 2) as u32;
+    (bits >> (11 - (pos % 8) as u32)) % 8192
+}
+/// Where it stops: at the end of a row or run, at a mark for the end of a row, or at bits without a meaning.
+#[derive(Clone, Copy)]
+enum Stop {
+    Done,
+    Mark,
+    Broken,
+}
+/// Where in the data it is, and in the row.
+#[derive(Clone, Copy)]
+struct Place {
+    pos: usize,
+    x: usize,
+}
+/// The data, and how many bits it has.
+#[derive(Clone, Copy)]
+struct Data<'a> {
+    d: &'a [u8],
+    end: usize,
+    width: usize,
+}
+fn least(a: usize, b: usize) -> usize
+    ensures { (result ≤ a) × (result ≤ b) }
+{
+    if a < b { a } else { b }
+}
+/// Goes past a run: codes for multiples of 64 pixels, and one for the rest.
+fn run(it: Data<'_>, from: Place, codes: &[u16]) -> (Place, Stop)
+    requires { (it.end < 4294967000) × (it.width ≤ 10000000) }
+    ensures { (from.pos ≤ result.0.pos) × (result.0.pos ≤ it.end + 16 ⊎ (result.0.pos ≡ from.pos)) }
+{
+    let mut now = from;
+    // inv: (.from.pos ≤ .now.pos) × ((.now.pos ≤ .it.end + 16) ⊎ (.now.pos ≡ .from.pos))
+    // size: .it.end - .now.pos
+    'codes: while now.pos < it.end {
+        let bits = peek(it.d, now.pos);
+        let code = codes.get(bits as usize).copied().unwrap_or(0);
+        if code == 0 {
+            return (now, if bits < 4 { Stop::Mark } else { Stop::Broken });
+        }
+        let (len, n) = ((code / 256 % 16) as usize, (code % 256) as usize);
+        if len == 0 {
+            return (now, Stop::Broken);
+        }
+        now.pos += len;
+        let size = if n < 64 { n } else { (n - 63) * 64 };
+        // A row that is too long ends at the side of the picture.
+        now.x = if size < it.width && now.x < it.width { least(now.x + size, it.width) } else { it.width };
+        if n < 64 {
+            return (now, Stop::Done);
+        }
+    }
+    (now, Stop::Done)
+}
+/// Notes that the colour changes at `x`. Two changes at one place are none.
+fn change(row: &mut Vec<usize>, x: usize) {
+    if row.last() == Some(&x) {
+        row.pop();
+    } else {
+        row.push(x);
+    }
+}
+/// A row of runs, first a white one. `row` gets the places where the colour changes.
+fn plain(it: Data<'_>, from: usize, codes: &Codes, row: &mut Vec<usize>) -> (usize, Stop)
+    requires { (it.end < 4294967000) × (it.width ≤ 10000000) }
+    ensures { from ≤ result.0 }
+{
+    let mut now = Place { pos: from, x: 0 };
+    let mut black = false;
+    // inv: .from ≤ .now.pos
+    // size: .it.end - .now.pos
+    'runs: while now.x < it.width && now.pos < it.end {
+        let last = now.pos;
+        let (next, stop) = run(it, now, if black { &codes.black } else { &codes.white });
+        now = next;
+        if !matches!(stop, Stop::Done) {
+            return (now.pos, stop);
+        }
+        if now.pos <= last {
+            return (now.pos, Stop::Broken);
+        }
+        if now.x < it.width {
+            change(row, now.x);
+        }
+        black = !black;
+    }
+    (now.pos, Stop::Done)
+}
+/// What the next bits say about a row, compared to the one above.
+enum Mode {
+    /// The run goes on under the next one above.
+    Pass,
+    /// Two runs follow.
+    Runs,
+    /// The colour changes this much beside where it does above, plus three.
+    Beside(u8),
+    Mark,
+    Broken,
+}
+/// The mode, and how many bits it takes.
+fn mode(bits: u32) -> (Mode, usize)
+    ensures { result.1 ≤ 7 }
+{
+    if bits >= 4096 {
+        return (Mode::Beside(3), 1);
+    }
+    match bits / 1024 {
+        3 => return (Mode::Beside(4), 3),
+        2 => return (Mode::Beside(2), 3),
+        1 => return (Mode::Runs, 3),
+        _ => {}
+    }
+    if bits >= 512 {
+        return (Mode::Pass, 4);
+    }
+    match bits / 128 {
+        3 => return (Mode::Beside(5), 6),
+        2 => return (Mode::Beside(1), 6),
+        _ => {}
+    }
+    match bits / 64 {
+        3 => (Mode::Beside(6), 7),
+        2 => (Mode::Beside(0), 7),
+        // Pixels that aren't compressed, which nothing writes.
+        1 => (Mode::Broken, 7),
+        _ => if bits < 4 { (Mode::Mark, 0) } else { (Mode::Broken, 0) },
+    }
+}
+fn change_at(row: &[usize], n: usize, width: usize) -> usize {
+    match row.get(n) {
+        Some(&x) => x,
+        None => width,
+    }
+}
+/// A row that has its differences to the one above, where the colour changes at `above`.
+fn compared(it: Data<'_>, from: usize, codes: &Codes, above: &[usize], row: &mut Vec<usize>) -> (usize, Stop)
+    requires { (it.end < 4294967000) × (it.width ≤ 10000000) }
+    ensures { from ≤ result.0 }
+{
+    let mut now = Place { pos: from, x: 0 };
+    let mut black = false;
+    let mut is_start = true;
+    // Which change above is the next one to the same colour.
+    let mut n: usize = 0;
+    // inv: .from ≤ .now.pos
+    // size: .it.end - .now.pos
+    'modes: while now.x < it.width && now.pos < it.end {
+        // size: length .above - .n
+        'above: while n < above.len() && above[n] <= now.x && !(is_start && above[n] == 0) {
+            n = match n.checked_add(2) {
+                Some(n) => n,
+                None => return (now.pos, Stop::Broken),
+            };
+        }
+        is_start = false;
+        let (mode, len) = mode(peek(it.d, now.pos));
+        if len == 0 {
+            return (now.pos, if let Mode::Mark = mode { Stop::Mark } else { Stop::Broken });
+        }
+        now.pos += len;
+        match mode {
+            Mode::Pass => now.x = change_at(above, n.checked_add(1).unwrap_or(n), it.width),
+            Mode::Runs => {
+                let at = now.pos;
+                // inv: .at ≤ .now.pos
+                for i in 0..2u8 {
+                    let (next, stop) = run(it, now, if black == (i == 0) { &codes.black } else { &codes.white });
+                    now = next;
+                    if !matches!(stop, Stop::Done) {
+                        return (now.pos, stop);
+                    }
+                    change(row, now.x);
+                }
+            }
+            Mode::Beside(by) => {
+                let by = by as usize;
+                let x = change_at(above, n, it.width);
+                if x > it.width || x + by < now.x + 3 {
+                    return (now.pos, Stop::Broken);
+                }
+                now.x = least(x + by - 3, it.width);
+                change(row, now.x);
+                black = !black;
+                n = if n > 0 { n - 1 } else { 1 };
+            }
+            _ => return (now.pos, Stop::Broken),
+        }
+    }
+    (now.pos, Stop::Done)
+}
+/// Goes past the mark before a row: eleven zeros or more, and a one. None for anything else.
+fn mark_end(it: Data<'_>, from: usize) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → from < n }
+{
+    let mut pos = from;
+    // inv: .from ≤ .pos
+    // size: .it.end - .pos
+    'zeros: while pos < it.end {
+        let bits = peek(it.d, pos);
+        if bits == 0 {
+            pos = pos.checked_add(2)?;
+            continue;
+        }
+        // The one is after at least eleven zeros, some of which may be behind it already.
+        let mut zeros: usize = 0;
+        let mut left = bits;
+        // size: 13 - .zeros
+        'count: while zeros < 13 && left < 4096 {
+            left *= 2;
+            zeros += 1;
+        }
+        let end = pos.checked_add(zeros)?;
+        return if end - from >= 11 { end.checked_add(1) } else { None };
+    }
+    None
+}
+/// Which of the three ways it is stored in.
+#[derive(Clone, Copy)]
+pub(crate) enum Way {
+    Bytes,
+    /// Whether some rows only have their differences to the one above. They say which.
+    Marks(bool),
+    Compared,
+}
+/// Fax data of `rows` rows, cut off after the last one, with zeros in the bits that are left. An error for data that isn't
+/// understood. If there is too little, all of it is used.
+pub(crate) fn only_rows(d: &[u8], way: Way, width: usize, rows: usize, codes: &Codes) -> Read<Vec<u8>> {
+    if d.len() > 500_000_000 || width > 10_000_000 {
+        return damaged();
+    }
+    let it = Data { d, end: d.len() * 8, width };
+    let mut out = base::bytes::copy(d);
+    let mut above: Vec<usize> = Vec::new();
+    let mut pos: usize = 0;
+    let mut is_marked = false;
+    for _i in 0..rows {
+        if pos >= it.end {
+            break;
+        }
+        let mut row: Vec<usize> = Vec::new();
+        let (next, stop) = match way {
+            Way::Bytes => plain(it, pos, codes, &mut row),
+            Way::Marks(both) => {
+                let Some(mut from) = mark_end(it, pos) else {
+                    // Only zeros are left.
+                    if zeros(d, pos) {
+                        pos = it.end;
+                        break;
+                    }
+                    return damaged();
+                };
+                let mut is_plain = true;
+                if both {
+                    is_plain = peek(d, from) >= 4096;
+                    from = match from.checked_add(1) {
+                        Some(from) => from,
+                        None => return damaged(),
+                    };
+                }
+                if is_plain { plain(it, from, codes, &mut row) } else { compared(it, from, codes, &above, &mut row) }
+            }
+            Way::Compared => compared(it, pos, codes, &above, &mut row),
+        };
+        pos = next;
+        match stop {
+            Stop::Done => {}
+            Stop::Mark => match way {
+                // The next row starts with this mark.
+                Way::Marks(_) => {}
+                _ => {
+                    is_marked = true;
+                    break;
+                }
+            },
+            Stop::Broken => return damaged(),
+        }
+        if let Way::Bytes = way {
+            clear(&mut out, pos);
+            pos = match pos.checked_add(7) {
+                Some(pos) => pos / 8 * 8,
+                None => return damaged(),
+            };
+        }
+        above = row;
+    }
+    // Two marks end the picture.
+    if let Way::Compared = way {
+        if peek(d, pos) == 2 {
+            let next = pos.checked_add(24);
+            if let Some(next) = next {
+                if peek(d, next - 12) / 2 == 1 {
+                    pos = next;
+                    is_marked = false;
+                }
+            }
+        }
+    }
+    if is_marked && pos < it.end && !zeros(d, pos) {
+        return damaged();
+    }
+    if pos < it.end {
+        clear(&mut out, pos);
+        out.truncate(pos / 8 + if pos % 8 > 0 { 1 } else { 0 });
+    }
+    Ok(out)
+}
+/// Whether nothing but zeros follows.
+fn zeros(d: &[u8], pos: usize) -> bool {
+    peek(d, pos) == 0 && base::bytes::all_zero(tail(d, pos / 8 + 1))
+}
+/// Makes the bits zero that are left of the byte before `pos`.
+fn clear(d: &mut Vec<u8>, pos: usize) {
+    if pos % 8 > 0 {
+        if let Some(last) = d.get_mut(pos / 8) {
+            let unused = 1u32 << (8 - (pos % 8) as u32);
+            *last = (*last as u32 / unused * unused % 256) as u8;
+        }
+    }
+}

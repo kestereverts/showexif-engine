@@ -1,0 +1,46 @@
+-- Numbers that take any number of bits, as the headers of coded pictures have them. A header is a list of bits, each 0 or 1.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, length, ltb, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌∷◌
+
+abbrev pub zeros : ℕ → List ℕ
+zeros zero = []
+zeros (suc n) = 0 ∷ zeros n
+
+abbrev pub flag : Bool → List ℕ
+flag it = [ cond it 1 0 ]
+
+-- A number in this many bits, the largest one first.
+abbrev pub fixed : (width n : ℕ) → List ℕ
+fixed zero n = []
+fixed (suc width) n = (n / 2 ^ width % 2) ∷ fixed width n
+
+-- How many times a number can be halved before it is 1, up to a limit.
+abbrev pub halves : (limit n : ℕ) → ℕ
+halves zero n = 0
+halves (suc limit) n = cond (ltb n 2) 0 (1 + halves limit (n / 2))
+
+-- Exponential Golomb: as many zeros as the number after it has bits besides the first.
+abbrev pub golomb : ℕ → List ℕ
+golomb n = zeros (halves 32 (n + 1)) ++ fixed (halves 32 (n + 1) + 1) (n + 1)
+
+abbrev pub golombs : List ℕ → List ℕ
+golombs [] = []
+golombs (n ∷ ns) = golomb n ++ golombs ns
+
+abbrev pub bytes : List ℕ → List ℕ
+bytes (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ rest) =
+    ((a * 128 + b * 64 + c * 32 + d * 16 + e * 8 + f * 4 + g * 2 + h) % 256) ∷ bytes rest
+bytes _ = []
+
+-- With a 1 that says where it ends, and zeros up to a whole byte.
+abbrev pub ended : List ℕ → List ℕ
+ended list = bytes (list ++ (1 ∷ zeros (7 - length list % 8)))
+
+-- With a 3 between two zeros and a small number. `count` is how many zeros came right before this.
+abbrev pub escaped : (count : ℕ) → List ℕ → List ℕ
+escaped count [] = []
+escaped count (b ∷ d) =
+    cond (ltb 1 count && ltb b 4)
+      (3 ∷ b ∷ escaped (cond (eqb b 0) 1 0) d)
+      (b ∷ escaped (cond (eqb b 0) (count + 1) 0) d)

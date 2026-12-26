@@ -1,0 +1,504 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! TIFF: pages, each a list of fields that point to their values and to the strips or tiles of the picture.
+//!
+//! `tiff_read` takes the picture out of a file, with `tiff_strips` for the strips. A copy has a layout of its own: first the
+//! colour space, then all strips and tiles one after the other, and then the pages from the last to the first, each with the
+//! longer values of its fields before it. So everything only points to what is there already.
+
+use crate::about::{self, About};
+use crate::exif::{colour, field as start_field, n32, size};
+use crate::fail::{Read, fail};
+use crate::jpeg::{self, Jpeg};
+use crate::{tiff_read, xmp};
+use base::write::{add, add8};
+
+/// The fields that a page can have, in order. Each has its tag, its type (3 for numbers of two bytes, 4 for four, and 5 for
+/// fractions), how many numbers it has at most, the largest one (or 0 if `CHOICES` has them), and whether that is the number
+/// of each colour, which is written as many times as there are colours.
+///
+/// In this order: whether the page is a mask, its size (2), bits of each colour, compression, how to show the colours,
+/// orientation, rows of a strip, density (2), whether each colour has strips of its own, settings for fax, the unit of the
+/// density, what is done before compression, the palette, the size of a tile (2), which inks, what
+/// other numbers of a pixel are for, how numbers are stored, and how lightness is made of colours, what it leaves out, where
+/// that is, and what black and white are.
+pub const FIELDS: [u32; 115] = [
+    254, 4, 1, 0, 0, 256, 4, 1, 1_000_000, 0, 257, 4, 1, 1_000_000, 0, 258, 3, 1, 64, 1, 259, 3, 1, 0, 0,
+    262, 3, 1, 0, 0, 274, 3, 1, 8, 0, 278, 4, 1, 1_000_000, 0, 282, 5, 2, 1_000_000, 0, 283, 5, 2, 1_000_000, 0,
+    284, 3, 1, 2, 0, 292, 4, 1, 7, 0, 296, 3, 1, 3, 0, 317, 3, 1, 3, 0,
+    320, 3, 768, 65535, 0, 322, 4, 1, 1_000_000, 0, 323, 4, 1, 1_000_000, 0, 332, 3, 1, 2, 0,
+    338, 3, 16, 2, 0, 339, 3, 1, 6, 1, 529, 5, 6, 0, 0, 530, 3, 2, 4, 0, 532, 5, 12, 0, 0,
+];
+/// How many there are.
+pub const COUNT: u8 = 23;
+/// Tags, each with a number that it can have: masks, compression (none, fax in three ways, LZW, JPEG, Deflate with two
+/// numbers, PackBits and Zstandard), and colours (black on white, white on black, red with green and blue, a palette, a mask,
+/// inks, lightness with two colours, and three kinds of Lab). Then the two numbers of each fraction that says how lightness is
+/// made of colours, by the standards BT.601, BT.709 and BT.2020, and what black and white are.
+pub const CHOICES: [u32; 92] = [
+    254, 2, 254, 4, 254, 6, 259, 1, 259, 2, 259, 3, 259, 4, 259, 5, 259, 7, 259, 8, 259, 32_773, 259, 32_946, 259, 50_000,
+    262, 0, 262, 1, 262, 2, 262, 3, 262, 4, 262, 5, 262, 6, 262, 8, 262, 9, 262, 10,
+    529, 299, 529, 587, 529, 114, 529, 1000, 529, 2126, 529, 7152, 529, 722, 529, 10_000, 529, 2627, 529, 6780, 529, 593,
+    532, 0, 532, 1, 532, 15, 532, 16, 532, 128, 532, 235, 532, 240, 532, 255, 532, 32_768, 532, 65_535, 532, 1023, 532, 512,
+];
+/// The most numbers that a pixel can have.
+pub(crate) const SAMPLES: u8 = 16;
+
+/// What a copy is made from.
+#[derive(Drop)]
+pub struct Tiff {
+    /// Whether numbers have their largest part first.
+    pub big: bool,
+    /// The strips and tiles of all pages. Several pages can show the same one.
+    pub pieces: Vec<Piece>,
+    /// From the last one to the first.
+    pub pages: Vec<Page>,
+}
+#[derive(Drop)]
+pub enum Piece {
+    /// Pixels, compressed in the way that the page says.
+    Pixels(Vec<u8>),
+    Coded(Jpeg),
+}
+#[derive(Drop)]
+pub struct Page {
+    /// How many numbers a pixel has.
+    pub samples: u8,
+    /// In the order of `FIELDS`, and none twice.
+    pub fields: Vec<Field>,
+    pub profile: Option<profile::Profile>,
+    /// Whether it has tiles instead of strips.
+    pub tiled: bool,
+    /// Which of the pieces it has.
+    pub parts: Vec<u32>,
+}
+#[derive(Drop)]
+pub struct Field {
+    /// Which of `FIELDS`.
+    pub which: u8,
+    /// Its numbers. A fraction has two.
+    pub numbers: Vec<u32>,
+}
+
+// ---------------------------------------------------------------- whether it is sound
+
+/// Number `n` of the five that `FIELDS` has for a field.
+pub(crate) fn rule(which: u8, n: usize) -> u32
+    requires { n ≤ 4 }
+    ensures { result ≡ specs.tiff.rule which n }
+{
+    let i = 5 * which as usize + n;
+    if i < FIELDS.len() { FIELDS[i] } else { 0 }
+}
+/// Whether `CHOICES` has this number for a tag.
+pub(crate) fn is_choice(tag: u32, n: u32) -> bool
+    ensures { result ≡ specs.tiff.is_choice tag n specs.tiff.choices }
+{
+    let mut rest: &[u32] = &CHOICES;
+    // inv: specs.tiff.is_choice .tag .n .rest.now ≡ specs.tiff.is_choice .tag .n specs.tiff.choices
+    // size: length .rest
+    'choices: loop {
+        let [t, v, more @ ..] = rest else { return false };
+        if *t == tag && *v == n {
+            return true;
+        }
+        rest = more;
+    }
+}
+fn are_numbers(which: u8, list: &[u32]) -> bool
+    ensures { result ≡ true → specs.tiff.AreNumbers which list.now }
+{
+    let most = rule(which, 3);
+    // inv: specs.tiff.AreNumbers .which .n-iterator → specs.tiff.AreNumbers .which .list.now
+    for &n in list {
+        if (most == 0 || n > most) && !is_choice(rule(which, 0), n) {
+            return false;
+        }
+    }
+    true
+}
+fn is_field(it: &Field) -> bool
+    ensures { result ≡ true → specs.tiff.IsField it.now }
+{
+    it.which < COUNT
+        && it.numbers.len() <= rule(it.which, 2) as usize
+        && it.numbers.len() <= 768
+        && are_numbers(it.which, &it.numbers)
+}
+/// Whether all fields are sound, and each comes after the one before it.
+fn are_fields(list: &[Field]) -> bool
+    ensures { result ≡ true → specs.tiff.AreFields 0 list.now }
+{
+    let mut least: u8 = 0;
+    // inv: specs.tiff.AreFields .least .it-iterator → specs.tiff.AreFields 0 .list.now
+    for it in list {
+        if it.which < least || !is_field(it) {
+            return false;
+        }
+        least = it.which + 1;
+    }
+    true
+}
+/// Whether all of these are numbers of a piece.
+fn are_below(limit: usize, list: &[u32]) -> bool
+    ensures { result ≡ true → specs.tiff.AreBelow limit list.now }
+{
+    // inv: specs.tiff.AreBelow .limit .n-iterator → specs.tiff.AreBelow .limit .list.now
+    for &n in list {
+        if n as usize >= limit {
+            return false;
+        }
+    }
+    true
+}
+fn is_profile(it: &Option<profile::Profile>) -> bool
+    ensures { result ≡ true → specs.jpeg.IsProfile it.now }
+{
+    match it {
+        Some(it) => profile::is_sound(it),
+        None => true,
+    }
+}
+fn are_pages(list: &[Page], count: usize) -> bool
+    ensures { result ≡ true → specs.tiff.ArePages list.now count }
+{
+    // inv: specs.tiff.ArePages .it-iterator .count → specs.tiff.ArePages .list.now .count
+    for it in list {
+        if it.samples > SAMPLES || !are_fields(&it.fields) || !is_profile(&it.profile) || !are_below(count, &it.parts) {
+            return false;
+        }
+    }
+    true
+}
+fn are_pieces(list: &[Piece]) -> bool
+    ensures { result ≡ true → specs.tiff.ArePieces list.now }
+{
+    // inv: specs.tiff.ArePieces .it-iterator → specs.tiff.ArePieces .list.now
+    for it in list {
+        let is_right = match it {
+            Piece::Pixels(_) => true,
+            Piece::Coded(it) => jpeg::is_sound(it),
+        };
+        if !is_right {
+            return false;
+        }
+    }
+    true
+}
+/// Notes which pieces a page shows.
+fn chosen_by(parts: &[u32], shown: Vec<bool>) -> Vec<bool>
+    ensures { result ≡ specs.tiff.chosen_by parts.now shown }
+{
+    let mut shown = shown;
+    // inv: specs.tiff.chosen_by .n-iterator .shown ≡ specs.tiff.chosen_by .parts.now .args.shown
+    for &n in parts {
+        let n = n as usize;
+        if n < shown.len() {
+            shown[n] = true;
+        }
+    }
+    shown
+}
+/// Whether each piece is a part of some page.
+fn are_shown(it: &Tiff) -> bool
+    ensures { result ≡ true → specs.jpeg.AreTrue (specs.tiff.shown it.now.pages (specs.jpeg.none (length it.now.pieces))) }
+{
+    let mut shown = jpeg::none(it.pieces.len());
+    // inv: specs.tiff.shown .p-iterator .shown ≡ specs.tiff.shown .it.now.pages (specs.jpeg.none (length .it.now.pieces))
+    for p in &it.pages {
+        shown = chosen_by(&p.parts, shown);
+    }
+    jpeg::are_true(&shown)
+}
+fn is_sound(it: &Tiff) -> bool
+    ensures { result ≡ true → specs.tiff.IsSound it.now }
+{
+    are_pieces(&it.pieces) && are_pages(&it.pages, it.pieces.len()) && are_shown(it)
+}
+
+// ---------------------------------------------------------------- writing
+
+/// A number in two bytes. The numbers of a field with this type fit in those.
+fn two(out: &mut Vec<u8>, n: usize, big: bool)
+    ensures { out.new ≡ out.old ++ specs.n16 big n }
+{
+    let (high, low) = ((n / 256 % 256) as u8, (n % 256) as u8);
+    if big {
+        add(out, &[high, low]);
+    } else {
+        add(out, &[low, high]);
+    }
+}
+/// Makes data an even number of bytes long, as everything in a TIFF file starts at an even place.
+fn even(out: &mut Vec<u8>, v: &[u8])
+    ensures { out.new ≡ out.old ++ specs.tiff.even v.now }
+{
+    add(out, v);
+    if v.len() % 2 != 0 {
+        add8(out, 0);
+    }
+}
+/// A field as it goes into the file: how many numbers it has, and those.
+#[derive(Drop)]
+pub struct Entry {
+    pub tag: u16,
+    pub kind: u16,
+    pub count: usize,
+    pub v: Vec<u8>,
+}
+fn numbers(kind: u32, list: &[u32], big: bool) -> Vec<u8>
+    ensures { result ≡ specs.tiff.numbers kind list.now big }
+{
+    let mut out: Vec<u8> = Vec::new();
+    // inv: .out ++ specs.tiff.numbers .kind .n-iterator .big ≡ specs.tiff.numbers .kind .list.now .big
+    for &n in list {
+        if kind == 3 { two(&mut out, n as usize, big) } else { n32(&mut out, n, big) }
+    }
+    out
+}
+/// The numbers of a field as many times as there are colours.
+fn times(samples: u8, v: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.tiff.times samples v.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    // inv: .out ++ specs.tiff.times (._i-end - ._i) .v.now ≡ specs.tiff.times .samples .v.now
+    for _i in 0..samples {
+        add(&mut out, v);
+    }
+    out
+}
+fn entry_of(it: &Field, samples: u8, big: bool) -> Entry
+    requires { length it.now.numbers ≤ 768 }
+    ensures { result ≡ specs.tiff.entry_of it.now samples big }
+{
+    let kind = rule(it.which, 1);
+    let v = numbers(kind, &it.numbers, big);
+    let is_each = rule(it.which, 4) == 1;
+    let count = if kind == 5 { it.numbers.len() / 2 } else { it.numbers.len() };
+    Entry {
+        tag: (rule(it.which, 0) % 65_536) as u16,
+        kind: (kind % 65_536) as u16,
+        count: if is_each { count * samples as usize } else { count },
+        v: if is_each { times(samples, &v) } else { v },
+    }
+}
+/// Adds the fields whose tags are from `from` up to `to`.
+fn between(out: &mut Vec<Entry>, page: &Page, from: u16, to: u16, big: bool)
+    requires { specs.tiff.AreFields 0 page.now.fields }
+    ensures { out.new ≡ out.old ++ specs.tiff.between page.now.fields page.now.samples from to big }
+{
+    let mut least: u8 = 0;
+    // inv: (.out.old ++ specs.tiff.between .it-iterator .page.now.samples .from .to .big
+    //        ≡ .args.out.old ++ specs.tiff.between .page.now.fields .page.now.samples .from .to .big)
+    //      × specs.tiff.AreFields .least .it-iterator
+    for it in &page.fields {
+        least = it.which + 1;
+        let it = entry_of(it, page.samples, big);
+        if from <= it.tag && it.tag < to {
+            out.push(it);
+        }
+    }
+}
+/// The numbers at these places in a list, for a field with the places or the sizes of strips.
+fn chosen(list: &[usize], parts: &[u32], big: bool) -> Vec<u8>
+    ensures { result ≡ specs.tiff.chosen list.now parts.now big }
+{
+    let mut out: Vec<u8> = Vec::new();
+    // inv: .out ++ specs.tiff.chosen .list.now .n-iterator .big ≡ specs.tiff.chosen .list.now .parts.now .big
+    for &n in parts {
+        let n = n as usize;
+        size(&mut out, if n < list.len() { list[n] } else { 0 }, big);
+    }
+    out
+}
+fn add_strips(out: &mut Vec<Entry>, is_here: bool, tag: u16, list: &[usize], parts: &[u32], big: bool)
+    ensures { out.new ≡ out.old ++ specs.tiff.strips is_here tag list.now parts.now big }
+{
+    if is_here {
+        out.push(Entry { tag, kind: 4, count: parts.len(), v: chosen(list, parts, big) });
+    }
+}
+fn add_samples(out: &mut Vec<Entry>, samples: u8, big: bool)
+    ensures { out.new ≡ out.old ++ specs.tiff.samples samples big }
+{
+    let mut v: Vec<u8> = Vec::new();
+    two(&mut v, samples as usize, big);
+    out.push(Entry { tag: 277, kind: 3, count: 1, v });
+}
+/// Adds a field with bytes, unless there are none.
+fn add_bytes(out: &mut Vec<Entry>, tag: u16, kind: u16, v: Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.tiff.some tag kind v }
+{
+    if v.is_empty() {
+        return;
+    }
+    out.push(Entry { tag, kind, count: v.len(), v });
+}
+fn profile_of(it: &Option<profile::Profile>) -> Vec<u8>
+    requires { specs.jpeg.IsProfile it.now }
+    ensures { result ≡ specs.tiff.profile it.now }
+{
+    match it {
+        Some(it) => profile::write(it),
+        None => Vec::new(),
+    }
+}
+/// Adds what the file says about the picture, which goes into its first page.
+fn add_about(out: &mut Vec<Entry>, about: &About, is_first: bool, big: bool)
+    ensures { out.new ≡ out.old ++ specs.tiff.about about.now is_first big }
+{
+    if is_first && about.coloured {
+        let mut v: Vec<u8> = Vec::new();
+        // The colour space is the first thing after the head.
+        size(&mut v, 8, big);
+        out.push(Entry { tag: 0x8769, kind: 4, count: 1, v });
+    }
+}
+fn statement(about: &About, is_first: bool) -> Vec<u8>
+    ensures { result ≡ specs.tiff.statement about.now is_first }
+{
+    if is_first { xmp::statement(about) } else { Vec::new() }
+}
+/// All fields of a page, in order of their tags.
+fn entries(it: &Page, places: &[usize], sizes: &[usize], about: &About, is_first: bool, big: bool) -> Vec<Entry>
+    requires { specs.jpeg.IsProfile it.now.profile × specs.tiff.AreFields 0 it.now.fields }
+    ensures { result ≡ specs.tiff.entries it.now places.now sizes.now about.now is_first big }
+{
+    let mut out: Vec<Entry> = Vec::new();
+    between(&mut out, it, 0, 273, big);
+    add_strips(&mut out, !it.tiled, 273, places, &it.parts, big);
+    between(&mut out, it, 273, 277, big);
+    add_samples(&mut out, it.samples, big);
+    between(&mut out, it, 277, 279, big);
+    add_strips(&mut out, !it.tiled, 279, sizes, &it.parts, big);
+    between(&mut out, it, 279, 324, big);
+    add_strips(&mut out, it.tiled, 324, places, &it.parts, big);
+    add_strips(&mut out, it.tiled, 325, sizes, &it.parts, big);
+    between(&mut out, it, 325, 700, big);
+    add_bytes(&mut out, 700, 1, statement(about, is_first));
+    add_about(&mut out, about, is_first, big);
+    add_bytes(&mut out, 34_675, 7, profile_of(&it.profile));
+    out
+}
+/// Appends a value of up to four bytes, or where it is.
+fn value(out: &mut Vec<u8>, v: &[u8], at: usize, big: bool)
+    ensures { out.new ≡ out.old ++ specs.tiff.value v.now at big }
+{
+    if v.len() > 4 {
+        size(out, at, big);
+        return;
+    }
+    add(out, v);
+    // inv: .out.old ++ specs.tiff.zeros (._i-end - ._i) ≡ .args.out.old ++ (.v.now ++ specs.tiff.zeros (4 - length .v.now))
+    for _i in 0..4 - v.len() {
+        add8(out, 0);
+    }
+}
+/// Everything is this much further in the file than in what is written before the head.
+const HEAD: usize = 8;
+/// Appends the longer values of a page, and returns its fields.
+fn rows(out: &mut Vec<u8>, list: &[Entry], big: bool) -> Vec<u8>
+    ensures values { out.new ≡ out.old ++ specs.tiff.values list.now }
+    ensures fields { result ≡ specs.tiff.rows list.now (length out.old + 8) big }
+{
+    let mut fields: Vec<u8> = Vec::new();
+    // inv: (.fields ++ specs.tiff.rows .it-iterator (length .out.old + 8) .big
+    //        ≡ specs.tiff.rows .list.now (length .args.out.old + 8) .big)
+    //      × (.out.old ++ specs.tiff.values .it-iterator ≡ .args.out.old ++ specs.tiff.values .list.now)
+    for it in list {
+        start_field(&mut fields, it.tag, it.kind, it.count, big);
+        value(&mut fields, &it.v, out.len() + HEAD, big);
+        if it.v.len() > 4 {
+            even(out, &it.v);
+        }
+    }
+    fields
+}
+/// Appends a page, and returns where its fields are. `next` is where those of the next page are, or 0.
+fn page(out: &mut Vec<u8>, list: &[Entry], next: usize, big: bool) -> usize
+    ensures bytes { out.new ≡ out.old ++ specs.tiff.page list.now (length out.old + 8) next big }
+    ensures at { result ≡ length out.old + 8 + length (specs.tiff.values list.now) }
+{
+    let fields = rows(out, list, big);
+    let at = out.len() + HEAD;
+    two(out, list.len(), big);
+    add(out, &fields);
+    size(out, next, big);
+    at
+}
+fn piece(it: &Piece) -> Vec<u8>
+    requires { specs.tiff.IsPiece it.now }
+    ensures { result ≡ specs.tiff.piece it.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    match it {
+        Piece::Pixels(v) => add(&mut out, v),
+        Piece::Coded(it) => return jpeg::image(it),
+    }
+    out
+}
+/// Appends all strips, and notes their places and sizes.
+fn pieces(out: &mut Vec<u8>, list: &[Piece], places: &mut Vec<usize>, sizes: &mut Vec<usize>)
+    requires { specs.tiff.ArePieces list.now }
+    ensures bytes { out.new ≡ out.old ++ specs.tiff.pieces list.now }
+    ensures at { places.new ≡ places.old ++ specs.tiff.places list.now (length out.old + 8) }
+    ensures long { sizes.new ≡ sizes.old ++ specs.tiff.sizes list.now }
+{
+    // inv: (.out.old ++ specs.tiff.pieces .it-iterator ≡ .args.out.old ++ specs.tiff.pieces .list.now)
+    //      × (.places.old ++ specs.tiff.places .it-iterator (length .out.old + 8)
+    //        ≡ .args.places.old ++ specs.tiff.places .list.now (length .args.out.old + 8))
+    //      × (.sizes.old ++ specs.tiff.sizes .it-iterator ≡ .args.sizes.old ++ specs.tiff.sizes .list.now)
+    //      × specs.tiff.ArePieces .it-iterator
+    for it in list {
+        let v = piece(it);
+        places.push(out.len() + HEAD);
+        sizes.push(v.len());
+        even(out, &v);
+    }
+}
+fn colours(about: &About, big: bool) -> Vec<u8>
+    ensures { result ≡ specs.tiff.colours about.now big }
+{
+    if about.coloured { colour(about, 8, big) } else { Vec::new() }
+}
+/// Appends all pages, and returns where the first one is, which is the last of the list.
+fn pages(out: Vec<u8>, it: &Tiff, places: &[usize], sizes: &[usize], about: &About) -> (Vec<u8>, usize)
+    requires { specs.tiff.ArePages it.now.pages (length it.now.pieces) }
+    ensures { result ≡ specs.tiff.pages it.now.pages out 0 places.now sizes.now about.now it.now.big }
+{
+    let mut out = out;
+    let mut next: usize = 0;
+    let mut left = it.pages.len();
+    // inv: (specs.tiff.pages .p-iterator .out .next .places.now .sizes.now .about.now .it.now.big
+    //        ≡ specs.tiff.pages .it.now.pages .args.out 0 .places.now .sizes.now .about.now .it.now.big)
+    //      × (.left ≡ length .p-iterator) × specs.tiff.ArePages .p-iterator (length .it.now.pieces)
+    for p in &it.pages {
+        left -= 1;
+        next = page(&mut out, &entries(p, places, sizes, about, left == 0, it.big), next, it.big);
+    }
+    (out, next)
+}
+fn write(it: &Tiff, about: &About) -> Vec<u8>
+    requires { specs.tiff.IsSound it.now }
+    ensures { result ≡ specs.tiff.write it.now about.now }
+{
+    let mut body = colours(about, it.big);
+    let mut places: Vec<usize> = Vec::new();
+    let mut sizes: Vec<usize> = Vec::new();
+    pieces(&mut body, &it.pieces, &mut places, &mut sizes);
+    let (body, first) = pages(body, it, &places, &sizes, about);
+    let mut out: Vec<u8> = Vec::new();
+    add(&mut out, if it.big { b"MM\0*" } else { b"II*\0" });
+    size(&mut out, first, it.big);
+    add(&mut out, &body);
+    out
+}
+pub(crate) fn clean(d: &[u8], about: &About) -> Read<Vec<u8>>
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.IsCopy types.Tiff out }
+{
+    let it = tiff_read::read(d)?;
+    if !is_sound(&it) || !about::is_sound(about) {
+        return fail(b"The file has settings that are out of range");
+    }
+    Ok(write(&it, about))
+}

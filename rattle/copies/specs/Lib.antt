@@ -1,0 +1,51 @@
+-- What a clean copy is. `IsCopy` at the end says it for each format: a copy is clean if it is what `write` makes of some
+-- picture that `IsSound`. So for a format, read what a picture can hold (the types in `../src/png.rt` and so on), what
+-- `IsSound` asks of it, and what `write` makes of it. Nothing here mentions the file that a person gives, since nothing of it
+-- gets into the copy but by way of the picture.
+--
+-- What can still hold anything is the data of the pixels. The types name it: `pixels`, and tables of colours.
+
+from RattleGenerated.Prelude use List, ℕ, ◌≡◌
+from Rattle.copies.types use Format, about-About, gif-Gif, heif-Heif, jpeg-Jpeg, jxl-Jxl, png-Png, tiff-Tiff, webp-Webp
+use Rattle.copies.types as types
+
+pub mod About
+pub mod Av1
+pub mod Bits
+pub mod Exif
+pub mod GainMap
+pub mod Gif
+pub mod Heif
+pub mod Hevc
+pub mod Jpeg
+pub mod Jxl
+pub mod Numbers
+pub mod Png
+pub mod Tiff
+pub mod Webp
+pub mod Xmp
+
+pub use Rattle.copies.specs.About as about
+pub use Rattle.copies.specs.Av1 as av1
+pub use Rattle.copies.specs.Bits as bits
+pub use Rattle.copies.specs.Exif as exif
+pub use Rattle.copies.specs.GainMap as gain_map
+pub use Rattle.copies.specs.Gif as gif
+pub use Rattle.copies.specs.Heif as heif
+pub use Rattle.copies.specs.Hevc as hevc
+pub use Rattle.copies.specs.Jpeg as jpeg
+pub use Rattle.copies.specs.Jxl as jxl
+pub use Rattle.copies.specs.Png as png
+pub use Rattle.copies.specs.Tiff as tiff
+pub use Rattle.copies.specs.Webp as webp
+pub use Rattle.copies.specs.Xmp as xmp
+pub from Rattle.copies.specs.Numbers use *
+
+abbrev pub IsCopy : Format → (out : List ℕ) → Type 0
+IsCopy types.Jpeg out = (it : jpeg-Jpeg) × (more : about-About) × jpeg.IsSound it × about.IsSound more × (out ≡ jpeg.write it more)
+IsCopy types.Png out = (it : png-Png) × (more : about-About) × png.IsSound it × about.IsSound more × (out ≡ png.write it more)
+IsCopy types.Gif out = (it : gif-Gif) × (more : about-About) × gif.IsSound it × about.IsSound more × (out ≡ gif.write it more)
+IsCopy types.Webp out = (it : webp-Webp) × (more : about-About) × webp.IsSound it × about.IsSound more × (out ≡ webp.write it more)
+IsCopy types.Tiff out = (it : tiff-Tiff) × (more : about-About) × tiff.IsSound it × about.IsSound more × (out ≡ tiff.write it more)
+IsCopy types.Jxl out = (it : jxl-Jxl) × (more : about-About) × jxl.IsSound it × about.IsSound more × (out ≡ jxl.write it more)
+IsCopy types.Heif out = (it : heif-Heif) × (more : about-About) × heif.IsSound it × about.IsSound more × (out ≡ heif.write it more)

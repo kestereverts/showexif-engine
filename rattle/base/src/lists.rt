@@ -1,0 +1,42 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Lists of texts that are one text, with a zero after each.
+
+/// Text `n` of a list in which each has a zero after it.
+pub fn text_of(list: &[u8], n: usize) -> Vec<u8>
+    ensures { result ≡ specs.text_of list.now n }
+{
+    let mut rest = list;
+    // inv: specs.text_of .rest.now (._i-end - ._i) ≡ specs.text_of .list.now .n
+    for _i in 0..n {
+        rest = after_zero(rest);
+    }
+    before_zero(rest)
+}
+fn after_zero(d: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.after_zero d.now }
+{
+    let mut rest = d;
+    // inv: specs.after_zero .rest.now ≡ specs.after_zero .d.now
+    // size: length .rest
+    'bytes: loop {
+        let [b, more @ ..] = rest else { return rest };
+        rest = more;
+        if *b == 0 {
+            return rest;
+        }
+    }
+}
+fn before_zero(d: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.before_zero d.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    // inv: .out ++ specs.before_zero .b-iterator ≡ specs.before_zero .d.now
+    for &b in d {
+        if b == 0 {
+            return out;
+        }
+        out.push(b);
+    }
+    out
+}

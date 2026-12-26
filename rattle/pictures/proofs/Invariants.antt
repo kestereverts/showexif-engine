@@ -1,0 +1,99 @@
+-- Written by invariants.ts, from the comments above the loops in src/. Do not edit.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, cond, drop, eqb, false, length, ltb, leb, max, min, not, pos, take, true,
+    ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌,
+    ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, replicate
+use Rattle.pictures.specs as specs
+from Rattle.pictures.crate.given use
+    impl-Shape-new-given,
+    picture-given,
+    resource-given,
+    colour-lines-given,
+    png-stored-given,
+    png-adler-given,
+    rows-impl-Rows-a-read_channel-given,
+    rows-unpack-given,
+    rows-pick-given,
+    rows-add-given,
+    rows-average-given
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.core.contracts use slice-RefSlice-Value
+
+abbrev pub impl-Shape-new-size : ℕ → ℕ → ℕ → Bool → ℕ
+impl-Shape-new-size _ _ depth _ = depth
+
+abbrev pub rows-sample-size : (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+rows-sample-size _ depth _ = depth
+
+abbrev pub impl-Shape-new {𝓁} : impl-Shape-new-given {𝓁, _}
+impl-Shape-new = record {
+  factor = λ now. (0 < now.factor) × (now.factor ≤ 75);
+  factor-measure = λ now. 75 - now.factor;
+}
+
+abbrev pub picture {𝓁} : picture-given {𝓁, _}
+picture = record {
+  channels = λ now. length now.samples ≡ now.channel * now.size;
+}
+
+abbrev pub resource {𝓁} : resource-given {𝓁, _}
+resource = record {
+  blocks = λ now. ⊤;
+  blocks-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub colour-lines {𝓁} : colour-lines-given {𝓁, _}
+colour-lines = record {
+  loop-y = λ now. length now.out ≡ now.y * (1 + now.w * specs.bytes_of now.colours);
+  loop-i = λ now. length now.out ≡ length now.out-initial + 3 * (now.i - now.from);
+}
+
+abbrev pub png-stored {𝓁} : png-stored-given {𝓁, _}
+png-stored = record {
+  blocks = λ now. (length now.left.now ≤ length now.d.now) × (2 + (length now.d.now - length now.left.now) ≤ length now.out) × ((length now.out - 2 - (length now.d.now - length now.left.now)) * 13107 ≤ (length now.d.now - length now.left.now) + 65535) × (0 < length now.left.now → (length now.out - 2 - (length now.d.now - length now.left.now)) * 13107 ≤ length now.d.now - length now.left.now);
+  blocks-measure = λ now. length now.left;
+}
+
+abbrev pub png-adler {𝓁} : png-adler-given {𝓁, _}
+png-adler = record {
+  blocks = λ now. (now.a < 65521) × (now.b < 65521);
+  blocks-measure = λ now. length now.left;
+  loop-x = λ now. (length now.x-iterator ≤ 3000) × (now.a + 255 * length now.x-iterator ≤ 830521) × (now.b + 830521 * length now.x-iterator ≤ 2491628521);
+}
+
+abbrev pub rows-impl-Rows-a-read_channel {𝓁} : rows-impl-Rows-a-read_channel-given {𝓁, _}
+rows-impl-Rows-a-read_channel = record {
+  sums = λ now. (length now.sums ≡ now.i) × specs.AllAtMost 0 now.sums;
+  loop-line = λ now. (length now.sums ≡ now.s.w) × specs.AllAtMost 0 now.sums × (length now.out.old ≡ length now.args.out.old + now.s.w * now.line);
+  parts = λ now. (length now.sums ≡ now.s.w) × specs.AllAtMost (now.part * (255 * now.s.factor)) now.sums;
+  others = λ now. ⊤;
+  rest = λ now. ⊤;
+}
+
+abbrev pub rows-unpack {𝓁} : rows-unpack-given {𝓁, _}
+rows-unpack = record {
+  runs = λ now. ⊤;
+  runs-measure = λ now. length now.d - now.at;
+  times = λ now. ⊤;
+}
+
+abbrev pub rows-pick {𝓁} : rows-pick-given {𝓁, _}
+rows-pick = record {
+  loop-x = λ now. length now.out.old ≡ length now.args.out.old + now.x;
+}
+
+abbrev pub rows-add {𝓁} : rows-add-given {𝓁, _}
+rows-add = record {
+  loop-x = λ now. (length now.sums.old ≡ now.s.w) × specs.Added now.x (255 * now.s.factor) now.args.sums.old now.sums.old;
+  loop-k = λ now. now.sum ≤ 255 * now.k;
+}
+
+abbrev pub rows-average {𝓁} : rows-average-given {𝓁, _}
+rows-average = record {
+  sums = λ now. (length now.sums.old ≡ length now.args.sums.old) × (now.x ≤ length now.sums.old) × (length now.out.old ≡ length now.args.out.old + now.x) × specs.Emptied now.x (255 * (now.factor * now.factor)) now.sums.old;
+  sums-measure = λ now. length now.sums - now.x;
+}

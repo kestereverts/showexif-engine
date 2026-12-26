@@ -1,0 +1,99 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Writes PNG files without making the data smaller.
+
+use base::checksum::crc;
+
+/// One or three bytes for each pixel, and a 0 in front of every row. The browser takes care of the profile.
+pub fn png(w: usize, h: usize, channels: usize, rows: &[u8], profile: Option<&[u8]>) -> Vec<u8>
+    requires { (w < 2 ^ 32) × (h < 2 ^ 32) }
+    ensures start { take 29 result ≡ specs.start_of_png w h (specs.colour_type channels) }
+    ensures size {
+        length result
+          ≤ 80 + specs.stored_size (length rows.now)
+            + elim profile [ Some p ↦ 20 + specs.stored_size (length p.now) | None ↦ 0 ]
+    }
+{
+    let mut head = Vec::new();
+    head.extend_from_slice(&(w as u32).to_be_bytes());
+    head.extend_from_slice(&(h as u32).to_be_bytes());
+    head.extend_from_slice(&[8, if channels == 1 { 0 } else { 2 }, 0, 0, 0]);
+    let mut out = Vec::with_capacity(rows.len() + rows.len() / 13107 + 100);
+    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    prove! { out ≡ [ 137, 80, 78, 71, 13, 10, 26, 10 ] };
+    prove! {
+        head ≡ specs.big_endian 4 w ++ (specs.big_endian 4 h ++ [ 8, specs.colour_type channels, 0, 0, 0 ])
+    };
+    chunk(&mut out, b"IHDR", &head);
+    prove! { (29 ≤ length out) × (take 29 out ≡ specs.start_of_png w h (specs.colour_type channels)) };
+    if let Some(p) = profile {
+        let mut v = base::bytes::copy(b"ICC\0\0");
+        v.extend_from_slice(&stored(p));
+        chunk(&mut out, b"iCCP", &v);
+    }
+    chunk(&mut out, b"IDAT", &stored(rows));
+    chunk(&mut out, b"IEND", b"");
+    out
+}
+/// A chunk can't have more than 31 bits for its size. Only a colour profile could be larger, and a picture can do
+/// without.
+fn chunk(out: &mut Vec<u8>, kind: &[u8], v: &[u8])
+    ensures { specs.HasChunk out.old kind.now v.now out.new }
+    ensures keeps { (n : ℕ) → n ≤ length out.old → take n out.new ≡ take n out.old }
+{
+    if v.len() > 0x7fff_ffff {
+        return;
+    }
+    out.extend_from_slice(&(v.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(v);
+    out.extend_from_slice(&crc(&base::bytes::cat(&[kind, v])).to_be_bytes());
+}
+
+/// Data in the form of zlib, but without making it smaller.
+fn stored(d: &[u8]) -> Vec<u8>
+    ensures { length result ≤ specs.stored_size (length d.now) }
+{
+    let mut out = Vec::with_capacity(d.len() + d.len() / 13107 + 11);
+    out.push(0x78);
+    out.push(1);
+    let mut left = d;
+    // Five bytes for each block of 65535 are one for every 13107.
+    // inv: (length .left.now ≤ length .d.now) × (2 + (length .d.now - length .left.now) ≤ length .out)
+    //      × ((length .out - 2 - (length .d.now - length .left.now)) * 13107 ≤ (length .d.now - length .left.now) + 65535)
+    //      × (0 < length .left.now
+    //          → (length .out - 2 - (length .d.now - length .left.now)) * 13107 ≤ length .d.now - length .left.now)
+    // size: length .left
+    'blocks: while !left.is_empty() {
+        let n = if left.len() < 65_535 { left.len() } else { 65_535 };
+        let (block, rest) = left.split_at(n);
+        out.push(if rest.is_empty() { 1 } else { 0 });
+        out.extend_from_slice(&(n as u16).to_le_bytes());
+        out.extend_from_slice(&(!(n as u16)).to_le_bytes());
+        out.extend_from_slice(block);
+        left = rest;
+    }
+    out.extend_from_slice(&adler(d).to_be_bytes());
+    out
+}
+/// A checksum of zlib. It takes the remainder once for every 3000 bytes, which can't become too large by then.
+fn adler(d: &[u8]) -> u32 {
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    let mut left = d;
+    // inv: (.a < 65521) × (.b < 65521)
+    // size: length .left
+    'blocks: while !left.is_empty() {
+        let (block, rest) = left.split_at(if left.len() < 3000 { left.len() } else { 3000 });
+        // inv: (length .x-iterator ≤ 3000) × (.a + 255 * length .x-iterator ≤ 830521)
+        //      × (.b + 830521 * length .x-iterator ≤ 2491628521)
+        for &x in block {
+            a += x as u32;
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+        left = rest;
+    }
+    (b << 16) | a
+}

@@ -1,0 +1,155 @@
+-- Written by invariants.ts, from the comments above the loops in src/. Do not edit.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, cond, drop, eqb, false, length, ltb, leb, max, min, not, pos, take, true,
+    ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌,
+    ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, replicate
+from Rattle.regex.crate.given use
+    impl-Set-only-given,
+    flags-given,
+    compile-impl-Regex-emit-given,
+    compile-first_set-given,
+    parse-impl-Parser-a-alternatives-given,
+    parse-impl-Parser-a-sequence-given,
+    parse-impl-Parser-a-group-given,
+    parse-impl-Parser-a-class-given,
+    parse-named-given,
+    run-impl-State-clear-given,
+    run-impl-Regex-find-given,
+    run-impl-Regex-run-given,
+    run-impl-Regex-back-given,
+    run-impl-Regex-behind-given,
+    run-skip-given,
+    run-run_of-given
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.regex.contracts use Regex-Value, parse-Tree-Value, Set-Value, parse-Parser-Value, run-State-Value
+from Rattle.core.contracts use slice-RefSlice-Value
+
+abbrev pub compile-impl-Regex-emit-size : (MutValue Regex-Value) → (RefValue parse-Tree-Value) → ℕ → ℕ → ℕ
+compile-impl-Regex-emit-size _ _ _ depth = depth
+
+abbrev pub compile-impl-Regex-repeat-size : (MutValue Regex-Value) → (RefValue parse-Tree-Value) → ℕ → ℕ → ℕ → Bool → ℕ → ℕ
+compile-impl-Regex-repeat-size _ _ _ _ _ _ depth = depth
+
+abbrev pub compile-first_set-size : (RefValue parse-Tree-Value) → ℕ → (MutValue Set-Value) → ℕ → ℕ
+compile-first_set-size _ _ _ depth = depth
+
+abbrev pub parse-impl-Parser-a-alternatives-size : (MutValue parse-Parser-Value) → ℕ → ℕ
+parse-impl-Parser-a-alternatives-size _ depth = depth
+
+abbrev pub parse-impl-Parser-a-sequence-size : (MutValue parse-Parser-Value) → ℕ → ℕ
+parse-impl-Parser-a-sequence-size _ depth = depth
+
+abbrev pub parse-impl-Parser-a-atom-size : (MutValue parse-Parser-Value) → ℕ → ℕ
+parse-impl-Parser-a-atom-size _ depth = depth
+
+abbrev pub parse-impl-Parser-a-group-size : (MutValue parse-Parser-Value) → ℕ → ℕ
+parse-impl-Parser-a-group-size _ depth = depth
+
+abbrev pub run-impl-Regex-run-size : (RefValue Regex-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → (MutValue run-State-Value) → ℕ → ℕ
+run-impl-Regex-run-size _ _ _ _ _ depth = depth
+
+abbrev pub run-impl-Regex-behind-size : (RefValue Regex-Value) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → (MutValue run-State-Value) → ℕ → ℕ
+run-impl-Regex-behind-size _ _ _ _ _ depth = depth
+
+abbrev pub impl-Set-only {𝓁} : impl-Set-only-given {𝓁, _}
+impl-Set-only = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub flags {𝓁} : flags-given {𝓁, _}
+flags = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub compile-impl-Regex-emit {𝓁} : compile-impl-Regex-emit-given {𝓁, _}
+compile-impl-Regex-emit = record {
+  items = λ now. ⊤;
+  items-measure = λ now. now.turns;
+  options = λ now. ⊤;
+  options-measure = λ now. now.turns;
+  loop-j = λ now. ⊤;
+}
+
+abbrev pub compile-first_set {𝓁} : compile-first_set-given {𝓁, _}
+compile-first_set = record {
+  items = λ now. ⊤;
+  items-measure = λ now. now.turns;
+  options = λ now. ⊤;
+  options-measure = λ now. now.turns;
+}
+
+abbrev pub parse-impl-Parser-a-alternatives {𝓁} : parse-impl-Parser-a-alternatives-given {𝓁, _}
+parse-impl-Parser-a-alternatives = record {
+  others = λ now. ⊤;
+  others-measure = λ now. now.turns;
+}
+
+abbrev pub parse-impl-Parser-a-sequence {𝓁} : parse-impl-Parser-a-sequence-given {𝓁, _}
+parse-impl-Parser-a-sequence = record {
+  items = λ now. ⊤;
+  items-measure = λ now. now.turns;
+}
+
+abbrev pub parse-impl-Parser-a-group {𝓁} : parse-impl-Parser-a-group-given {𝓁, _}
+parse-impl-Parser-a-group = record {
+  marks = λ now. ⊤;
+  marks-measure = λ now. now.turns;
+}
+
+abbrev pub parse-impl-Parser-a-class {𝓁} : parse-impl-Parser-a-class-given {𝓁, _}
+parse-impl-Parser-a-class = record {
+  members = λ now. ⊤;
+  members-measure = λ now. now.turns;
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub parse-named {𝓁} : parse-named-given {𝓁, _}
+parse-named = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub run-impl-State-clear {𝓁} : run-impl-State-clear-given {𝓁, _}
+run-impl-State-clear = record {
+  loop-_i = λ now. ⊤;
+  loop-_i-2 = λ now. ⊤;
+}
+
+abbrev pub run-impl-Regex-find {𝓁} : run-impl-Regex-find-given {𝓁, _}
+run-impl-Regex-find = record {
+  places = λ now. ⊤;
+  places-measure = λ now. (length now.t + 1) - now.at;
+}
+
+abbrev pub run-impl-Regex-run {𝓁} : run-impl-Regex-run-given {𝓁, _}
+run-impl-Regex-run = record {
+  steps = λ now. now.st.old.steps ≤ now.args.st.old.steps;
+  steps-measure = λ now. now.st.steps;
+}
+
+abbrev pub run-impl-Regex-back {𝓁} : run-impl-Regex-back-given {𝓁, _}
+run-impl-Regex-back = record {
+  choices = λ now. now.st.old.steps ≡ now.args.st.old.steps;
+  choices-measure = λ now. length now.st.stack;
+}
+
+abbrev pub run-impl-Regex-behind {𝓁} : run-impl-Regex-behind-given {𝓁, _}
+run-impl-Regex-behind = record {
+  places = λ now. now.st.old.steps ≤ now.args.st.old.steps;
+  places-measure = λ now. now.from;
+}
+
+abbrev pub run-skip {𝓁} : run-skip-given {𝓁, _}
+run-skip = record {
+  bytes = λ now. now.at ≤ now.i;
+  bytes-measure = λ now. length now.t - now.i;
+}
+
+abbrev pub run-run_of {𝓁} : run-run_of-given {𝓁, _}
+run-run_of = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.t - now.i;
+}

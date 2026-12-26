@@ -1,0 +1,299 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Colour profiles.
+
+use crate::small::plain_name;
+use crate::tags::describe;
+use crate::{Dir, Et, Lookup};
+use base::bytes::{cat, exact, is_letter, lower, part, tail, upper};
+use base::numbers::{count_text, int_text, push_based};
+use store::names::{field, table};
+use store::{Field, V};
+
+impl<'f> Et<'f> {
+    /// The value of a tag, by the type that it starts with. None for a type that isn't known.
+    fn icc_value(&mut self, d: &[u8]) -> Option<V> {
+        let kind = exact(d, 0, 4)?;
+        let body = exact(d, 8, d.len().saturating_sub(8))?;
+        match kind {
+            b"clro" => {
+                let list = exact(d, 12, self.place_at(d, 8))?;
+                Some(self.read_value(list, 0, b"int8s", None, list.len()))
+            }
+            b"data" => {
+                if d.len() < 12 || self.place_at(d, 8) != 0 {
+                    return None;
+                }
+                Some(self.s.text(tail(d, 12)))
+            }
+            b"dtim" => {
+                if d.len() < 20 {
+                    return None;
+                }
+                let mut out = Vec::new();
+                let marks: [&[u8]; 6] = [b"", b":", b":", b" ", b":", b":"];
+                let mut at = 8;
+                for &mark in &marks {
+                    out.extend_from_slice(mark);
+                    push_based(&mut out, self.n16(d, at).cast_unsigned(), 10, if at == 8 { 4 } else { 2 }, false);
+                    at = at.wrapping_add(2);
+                }
+                Some(self.s.text(&out))
+            }
+            b"sf32" => Some(self.read_value(body, 0, b"fixed32s", None, body.len())),
+            b"uf32" => Some(self.read_value(body, 0, b"fixed32u", None, body.len())),
+            b"ui32" => Some(self.read_value(body, 0, b"int32u", None, body.len())),
+            b"ui64" => Some(self.read_value(body, 0, b"int64u", None, body.len())),
+            b"ui08" => Some(self.read_value(body, 0, b"int8u", None, body.len())),
+            b"sig " => {
+                let t = exact(d, 8, 4)?;
+                Some(self.s.text(t))
+            }
+            b"text" => Some(self.s.text(body)),
+            b"desc" => {
+                let t = exact(d, 12, self.place_at(d, 8))?;
+                Some(self.s.text(base::bytes::text(t)))
+            }
+            b"XYZ " => {
+                let mut colours = Vec::new();
+                for i in 0..body.len() / 12 {
+                    colours.push(self.read_value(body, i.saturating_mul(12), b"fixed32s", Some(3), 12));
+                }
+                let t = self.join(&colours, b", ");
+                Some(self.s.text(&t))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn process_icc(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 4 {
+            return false;
+        }
+        self.big = true;
+        let len = self.place_at(d, 0);
+        if len != d.len() || len < 128 {
+            self.warn(&cat(&[b"Bad length ICC_Profile (length ", &count_text(len), b")"]), depth);
+            if len < 128 || d.len() < len {
+                return false;
+            }
+        }
+        let entries = self.place_at(d, 128);
+        if entries == 0 || entries >= 256 || entries.saturating_mul(12).saturating_add(132) > d.len() {
+            self.warn(&cat(&[b"Bad ICC_Profile table (", &count_text(entries), b" entries)"]), depth);
+            return false;
+        }
+        // The tags of a second profile get a group of their own.
+        let count = self.int(b"ICC_COUNT").wrapping_add(1);
+        self.set(b"ICC_COUNT", V::Int(count));
+        if count > 1 {
+            self.set_group1 = Some(self.s.keep(&cat(&[b"+", &int_text(count)])));
+        }
+        let mut header = inner(dir, 0, 128);
+        header.name = self.s.keep(b"Header");
+        self.process(&mut header, table::ICC_Profile_Header, None, depth);
+        for i in 0..entries {
+            let e = part(d, i.saturating_mul(12).saturating_add(132), 12);
+            if !self.icc_entry(dir, d, e, t, depth) {
+                break;
+            }
+        }
+        self.set_group1 = None;
+        true
+    }
+    /// Reads one tag of the profile. False if the rest is of no use.
+    fn icc_entry(&mut self, dir: &Dir<'_>, d: &[u8], e: &[u8], t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let id = part(e, 0, 4);
+        let (from, len) = (self.place_at(e, 4), self.place_at(e, 8));
+        let i = match self.tag_info(t, id, None, b"", 0, depth) {
+            Lookup::Definition(i) => i,
+            Lookup::NeedsValue => match self.info_for(t, id, part(d, from, len), depth) {
+                Some(i) => i,
+                None => return true,
+            },
+            Lookup::Nothing => self.define_icc(t, id),
+        };
+        let Some(v) = exact(d, from, len) else {
+            self.warn(b"Bad ICC_Profile table (truncated)", depth);
+            return false;
+        };
+        if !self.spend(len, depth) {
+            return false;
+        }
+        let is_dir = self.s.has(i, field::SubDirectory);
+        if v.starts_with(b"mluc") && !is_dir && len > 4 {
+            return self.icc_languages(i, v, t, depth);
+        }
+        if is_dir {
+            if let Some(kind) = required_kind(id) {
+                if len <= 4 || !v.starts_with(kind) {
+                    let name = self.s.copy(self.s.info(i).name);
+                    self.warn(&cat(&[b"Invalid ICC ", &name, b" data"]), depth);
+                    return true;
+                }
+            }
+            if let Some(sub) = self.s.sub_table(i) {
+                let mut own = inner(dir, from, len);
+                own.name = self.s.info(i).name;
+                let process = self.s.field_text(i, field::ProcessProc);
+                self.process(&mut own, sub, process, depth);
+            }
+            return true;
+        }
+        match self.icc_value(v) {
+            Some(x) => self.found_tag(i, x, depth),
+            None => {
+                let i = if self.s.has(i, field::ValueConv) { i } else { self.s.with_field(i, field::Binary, Field::Flag) };
+                let v = self.s.text(v);
+                self.found_tag(i, v, depth)
+            }
+        };
+        true
+    }
+    fn define_icc(&mut self, t: u32, id: &[u8]) -> u32 {
+        let name = crate::tags::capitalised(&plain_name(id));
+        let prefix = self.s.meta(t).prefix;
+        let prefix = self.s.copy(prefix);
+        let description = self.s.keep(&cat(&[&describe(&prefix), b" ", &name]));
+        let fields = [(field::Description, Field::S(description)), (field::Unknown, Field::I(1))];
+        self.new_tag(t, id, &cat(&[&prefix, b"_", &name]), &fields)
+    }
+    /// A text in several languages.
+    fn icc_languages(&mut self, i: u32, v: &[u8], t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let (count, width) = (self.place_at(v, 8), self.place_at(v, 12));
+        if v.len() < 28 || width < 12 {
+            return true;
+        }
+        let room = (v.len() - 16) / width;
+        for k in 0..if count < room { count } else { room } {
+            let e = part(v, k.saturating_mul(width).saturating_add(16), 12);
+            let Some(text) = exact(v, self.place_at(e, 8), self.place_at(e, 4)) else {
+                return self.icc_corrupted(i, depth);
+            };
+            if !self.spend(text.len(), depth) {
+                return false;
+            }
+            let mut target = i;
+            if is_letters(part(e, 0, 4)) {
+                let lang = cat(&[&lower(part(e, 0, 2)), b"-", &upper(part(e, 2, 2))]);
+                if lang.as_slice() != b"en-US" {
+                    target = self.lang_info(t, i, &lang);
+                }
+            }
+            let text = self.decode(text, b"UTF16", b"", b"UTF8", depth);
+            let text = self.s.text(&text);
+            self.found_tag(target, text, depth);
+        }
+        if count > room { self.icc_corrupted(i, depth) } else { true }
+    }
+    fn icc_corrupted(&mut self, i: u32, depth: usize) -> bool {
+        if depth > 0 {
+            let name = self.s.copy(self.s.info(i).name);
+            self.warn(&cat(&[b"Corrupted ", &name, b" data"]), depth - 1);
+        }
+        true
+    }
+
+    /// Names with values, both as text.
+    pub(crate) fn process_icc_metadata(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 16 || !d.starts_with(b"dict") {
+            self.warn(b"Invalid ICC meta dictionary", depth);
+            return false;
+        }
+        let (count, width) = (self.place_at(d, 8), self.place_at(d, 12));
+        if width < 16 {
+            self.warn(b"Invalid ICC meta record size", depth);
+            return false;
+        }
+        let least = count.saturating_mul(width).saturating_add(16);
+        let room = (d.len() - 16) / width;
+        for i in 0..count {
+            if i >= room {
+                self.warn(b"Truncated ICC meta dictionary", depth);
+                break;
+            }
+            let e = part(d, i.saturating_mul(width).saturating_add(16), 16);
+            let (name_at, value_at) = (self.place_at(e, 0), self.place_at(e, 8));
+            if name_at == 0 || value_at == 0 {
+                continue;
+            }
+            let (name, value) = (exact(d, name_at, self.place_at(e, 4)), exact(d, value_at, self.place_at(e, 12)));
+            let (Some(name), Some(value)) = (name, value) else {
+                self.warn(b"Corrupted ICC meta dictionary", depth);
+                break;
+            };
+            if name_at < least || value_at < least {
+                self.warn(b"Corrupted ICC meta dictionary", depth);
+                break;
+            }
+            if !self.spend(name.len().saturating_add(value.len()), depth) {
+                break;
+            }
+            let id = self.decode(name, b"UTF16", b"MM", b"UTF8", depth);
+            let id = base::utf8::lossy(&id);
+            let v = self.decode(value, b"UTF16", b"MM", b"UTF8", depth);
+            if !self.is_in_table(t, &id) {
+                let mut name = Vec::with_capacity(id.len());
+                let mut starts = true;
+                'letters: for &b in &id {
+                    name.push(if starts { b.to_ascii_uppercase() } else { b });
+                    starts = crate::named::is_gap(b);
+                }
+                let name = plain_name(&name);
+                if name.is_empty() {
+                    continue;
+                }
+                self.new_tag(t, &id, &crate::small::tag_name(&name), &[]);
+            }
+            self.handle_text(t, &id, &v, depth);
+        }
+        true
+    }
+}
+/// A part of the profile as a directory. Several tags may share one, so it isn't an error to read it twice.
+fn inner<'a>(dir: &Dir<'a>, from: usize, len: usize) -> Dir<'a> {
+    let mut own = Dir::new(dir.data);
+    own.data_pos = dir.data_pos;
+    own.start = dir.start.wrapping_add(crate::vm::length(from));
+    own.len = Some(crate::vm::length(len));
+    own.parent = dir.name;
+    own.not_dup = true;
+    own
+}
+/// What a directory with this ID has to start with.
+fn required_kind(id: &[u8]) -> Option<&'static [u8]> {
+    match id {
+        b"chrm" => Some(b"chrm"),
+        b"clrt" => Some(b"clrt"),
+        b"meas" => Some(b"meas"),
+        b"view" => Some(b"view"),
+        b"meta" => Some(b"dict"),
+        _ => None,
+    }
+}
+fn is_letters(t: &[u8]) -> bool {
+    for &b in t {
+        if !is_letter(b) {
+            return false;
+        }
+    }
+    true
+}

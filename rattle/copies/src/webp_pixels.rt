@@ -1,0 +1,216 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! What the numbers of a WebP picture without losses mean, as far as some of them mean nothing: colours that no pixel has,
+//! and the parts of a number that no program looks at. A picture where such things are used for something else is refused.
+
+/// One of the ways to change a picture before it is packed: 0 for guesses from the pixels around, 1 for colours that go with
+/// green, 2 for less green in the others, and 3 for a list of colours.
+#[derive(Drop)]
+pub(crate) struct Change {
+    pub kind: usize,
+    /// How large the tiles are for 0 and 1, and for 3 how many pixels share a number.
+    pub bits: u32,
+    /// How wide the picture is before it, and the picture that says how.
+    pub width: usize,
+    pub small: Vec<u32>,
+}
+fn get(list: &[u32], i: usize) -> u32 {
+    if i < list.len() { list[i] } else { 0 }
+}
+/// The number of a pixel has alpha, red, green and blue, from its highest bits on. Whether the parts in `mask` are the same
+/// everywhere, and what programs write there: 0, or 255 for alpha.
+pub(crate) fn is_empty(list: &[u32], mask: u32) -> bool {
+    let first = get(list, 0) & mask;
+    for &n in list {
+        if n & mask != first {
+            return false;
+        }
+    }
+    first == 0 || first == 0xff00_0000 & mask
+}
+/// Whether the small picture of a change has nothing that no program looks at.
+pub(crate) fn is_plain(it: &Change) -> bool {
+    if it.kind == 1 {
+        return is_empty(&it.small, 0xff00_0000);
+    }
+    if it.kind == 0 {
+        for &n in &it.small {
+            // There are 14 ways to guess.
+            if n / 256 % 256 > 13 {
+                return false;
+            }
+        }
+        return is_empty(&it.small, 0xffff_00ff);
+    }
+    true
+}
+/// Whether all colours of a list are only green, or for `alpha` only have the same alpha. Each is the difference from the one
+/// before.
+pub(crate) fn are_only(list: &[u32], mask: u32) -> bool {
+    let first = get(list, 0) & mask;
+    for &n in tail_of(list) {
+        if n & mask != 0 {
+            return false;
+        }
+    }
+    first == 0 || first == 0xff00_0000 & mask
+}
+fn tail_of(list: &[u32]) -> &[u32] {
+    if let [_, more @ ..] = list { more } else { &[] }
+}
+
+// ---------------------------------------------------------------- going back
+
+/// The sum of each part on its own.
+fn sum(a: u32, b: u32) -> u32 {
+    (a & 0xff00_ff00).wrapping_add(b & 0xff00_ff00) & 0xff00_ff00 | (a & 0xff_00ff).wrapping_add(b & 0xff_00ff) & 0xff_00ff
+}
+fn mean(a: u32, b: u32) -> u32 {
+    (((a ^ b) & 0xfefe_fefe) / 2).wrapping_add(a & b)
+}
+fn part_of(n: u32, i: u32) -> u32
+    requires { i ≤ 3 }
+    ensures { result < 256 }
+{
+    (n >> (8 * i) % 32) % 256
+}
+/// How much two colours differ.
+fn apart(a: u32, b: u32) -> u32 {
+    let mut all: u32 = 0;
+    // inv: .all ≤ 256 * .i
+    for i in 0..4u32 {
+        let (x, y) = (part_of(a, i), part_of(b, i));
+        all += if x > y { x - y } else { y - x };
+    }
+    all
+}
+/// What is as far from `a` as `b` is from `c`, or half of that.
+fn beyond(a: u32, b: u32, c: u32, half: bool) -> u32 {
+    let mut out: u32 = 0;
+    for i in 0..4u32 {
+        let (x, y, z) = (part_of(a, i), part_of(b, i), part_of(c, i));
+        let up = if y > z { y - z } else { 0 };
+        let down = if z > y { z - y } else { 0 };
+        let v = x + if half { up / 2 } else { up };
+        let less = if half { down / 2 } else { down };
+        let v = if v > less { v - less } else { 0 };
+        out |= (if v > 255 { 255 } else { v }) << (8 * i) % 32;
+    }
+    out
+}
+/// What a pixel probably is: from the one before it, above it, and those before and after that.
+fn guess(way: u32, before: u32, above: u32, corner: u32, after: u32) -> u32 {
+    match way {
+        1 => before,
+        2 => above,
+        3 => after,
+        4 => corner,
+        5 => mean(mean(before, after), above),
+        6 => mean(before, corner),
+        7 => mean(before, above),
+        8 => mean(corner, above),
+        9 => mean(above, after),
+        10 => mean(mean(before, corner), mean(above, after)),
+        11 => if apart(before, corner) <= apart(above, corner) { above } else { before },
+        12 => beyond(before, above, corner, false),
+        13 => {
+            let near = mean(before, above);
+            beyond(near, near, corner, true)
+        }
+        _ => 0xff00_0000,
+    }
+}
+fn unguessed(v: &mut Vec<u32>, it: &Change) -> Option<()> {
+    let width = it.width;
+    let side = 1usize << it.bits % 16;
+    let across = width.checked_add(side - 1)? / side;
+    let (mut x, mut y) = (0usize, 0usize);
+    for i in 0..v.len() {
+        let before = if i > 0 { get(v, i - 1) } else { 0xff00_0000 };
+        let near = if y == 0 {
+            before
+        } else {
+            let above = get(v, i.checked_sub(width)?);
+            if x == 0 {
+                above
+            } else {
+                let tile = (y / side).checked_mul(across)?.checked_add(x / side)?;
+                let way = get(&it.small, tile) / 256 % 16;
+                let corner = get(v, i.checked_sub(width)?.checked_sub(1)?);
+                guess(way, before, above, corner, get(v, i.checked_sub(width)?.checked_add(1)?))
+            }
+        };
+        if i < v.len() {
+            v[i] = sum(v[i], near);
+        }
+        x = x.checked_add(1)?;
+        if x >= width {
+            x = 0;
+            y = y.checked_add(1)?;
+        }
+    }
+    Some(())
+}
+fn with_green(v: &mut Vec<u32>) {
+    for n in v {
+        let green = *n / 256 % 256;
+        *n = sum(*n, green * 0x1_0001);
+    }
+}
+/// Whether each colour of the list is used, or is the same as the one before it. `v` has the numbers of the colours in green,
+/// more than one if there are few.
+fn are_used(v: &[u32], it: &Change) -> bool {
+    if !is_empty(v, 0xffff_00ff) {
+        return false;
+    }
+    let count = 1usize << it.bits % 4;
+    let bits = 8 >> it.bits % 4;
+    let mut used = [false; 256];
+    let mut x: usize = 0;
+    for &n in v {
+        let mut green = n / 256 % 256;
+        for _i in 0..count {
+            let one = (green % (1 << bits)) as usize;
+            green >>= bits;
+            if x < it.width {
+                // The one after the last colour is 0. Encoders use that.
+                if one > it.small.len() {
+                    return false;
+                }
+                used[one] = true;
+            } else if one > 0 {
+                // The number has more room than the line has pixels.
+                return false;
+            }
+            x = if x < 100_000 { x + 1 } else { x };
+        }
+        if x >= it.width {
+            x = 0;
+        }
+    }
+    let mut i: usize = 0;
+    for &n in &it.small {
+        if n != 0 && !(i < 256 && used[i]) {
+            return false;
+        }
+        i = if i < 256 { i + 1 } else { i };
+    }
+    true
+}
+/// Whether the numbers of all pixels say nothing but a picture. With `alpha` only green counts, since the picture says how
+/// clear another one is.
+pub(crate) fn is_all_seen(v: Vec<u32>, changes: Vec<Change>, alpha: bool) -> Option<bool> {
+    let mut v = v;
+    let mut changes = changes;
+    // size: length .changes
+    'changes: while let Some(it) = changes.pop() {
+        match it.kind {
+            0 => unguessed(&mut v, &it)?,
+            2 => with_green(&mut v),
+            // Programs list colours first or not at all.
+            3 => return Some(changes.is_empty() && are_used(&v, &it) && (!alpha || are_only(&it.small, 0xffff_00ff))),
+            _ => return Some(false),
+        }
+    }
+    Some(!alpha || is_empty(&v, 0xffff_00ff))
+}

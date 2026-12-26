@@ -1,0 +1,32 @@
+-- Numbers in files, in either order, and what all formats share.
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, length, ℕ, ⊤, ◌++◌, ◌+◌, ◌∷◌, ◌≤◌
+from Rattle.base.specs use big16, big32, little16, little32
+use Rattle.profile.specs as profile
+from Rattle.profile.types use Profile
+
+abbrev pub n16 : (big : Bool) → ℕ → List ℕ
+n16 big n = cond big (big16 n) (little16 n)
+
+abbrev pub n32 : (big : Bool) → ℕ → List ℕ
+n32 big n = cond big (big32 n) (little32 n)
+
+abbrev pub numbers16 : List ℕ → List ℕ
+numbers16 [] = []
+numbers16 (n ∷ ns) = big16 n ++ numbers16 ns
+
+abbrev pub numbers32 : List ℕ → List ℕ
+numbers32 [] = []
+numbers32 (n ∷ ns) = big32 n ++ numbers32 ns
+
+abbrev pub AreUpTo : (most : ℕ) → List ℕ → Type 0
+AreUpTo most [] = ⊤
+AreUpTo most (n ∷ ns) = (n ≤ most) × AreUpTo most ns
+
+-- A colour profile, if there is one.
+abbrev pub IsColoured : Option Profile → Type 0
+IsColoured None = ⊤
+IsColoured (Some it) = profile.IsSound it
+
+-- A box of the MPEG family: its length, its kind and its contents.
+abbrev pub boxed : (kind v : List ℕ) → List ℕ
+boxed kind v = big32 (length v + 8) ++ (kind ++ v)

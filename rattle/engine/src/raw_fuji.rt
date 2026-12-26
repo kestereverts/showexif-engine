@@ -1,0 +1,230 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Fujifilm's RAF files: a header that points to a JPEG, and to directories in Fujifilm's own format and in that of TIFF.
+
+use crate::vm::length;
+use crate::{Dir, Et, Lookup};
+use base::bytes::{cat, exact, part, place, size, u32_at};
+use base::numbers::{count_text, int_text};
+use store::V;
+use store::names::{field, table};
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_raf(&mut self, d: &[u8], depth: usize) -> bool {
+        if depth == 0 || d.len() < 0x70 || !d.starts_with(b"FUJIFILM") {
+            return false;
+        }
+        let depth = depth - 1;
+        self.big = true;
+        let (raw_len, jpeg_at, jpeg_len) = (self.size32(d, 76), self.size32(d, 84), self.size32(d, 88));
+        if jpeg_at & 0x8000 != 0 {
+            return false;
+        }
+        let mut jpeg: &[u8] = b"";
+        if jpeg_at > 0 {
+            if jpeg_len > 0 {
+                let Some(j) = exact(d, jpeg_at, jpeg_len) else { return false };
+                jpeg = j;
+            }
+        }
+        self.set_file_type(None, None, depth);
+        let mut head = Dir::new(part(d, 0, 0x70));
+        head.name = self.s.keep(b"RAFHeader");
+        head.relative = true;
+        self.process(&mut head, table::FujiFilm_RAFHeader, None, depth);
+        if jpeg_at > 0 && self.process_jpeg(jpeg, jpeg_at, depth) {
+            let v = self.s.text(jpeg);
+            let v = self.s.cell(v);
+            self.found(b"PreviewImage", v, depth);
+        }
+        let (mut rafs, mut ifds): (i64, i64) = (0, 0);
+        let mut trouble = false;
+        let places: [usize; 5] = [0x48, 0x5c, 0x64, 0x78, 0x80];
+        for &offset in &places {
+            if jpeg_at > 0 && offset >= jpeg_at {
+                break;
+            }
+            let Some(start) = u32_at(d, offset, true) else {
+                trouble = true;
+                break;
+            };
+            // Eight bytes: the start and the length.
+            if u32_at(d, offset.saturating_add(4), true).is_none() {
+                trouble = true;
+                break;
+            }
+            let start = start as i64;
+            if start == 0 {
+                continue;
+            }
+            if offset == 0x48 {
+                self.open_mraw(d, start, raw_len, depth);
+            } else if offset == 0x64 || offset == 0x80 {
+                self.name_group(b"FujiIFD", ifds);
+                self.tiff_at(d, place(start), table::FujiFilm_IFD, depth);
+                ifds = ifds.wrapping_add(1);
+            } else {
+                self.name_group(b"RAF", rafs);
+                let mut dir = Dir::new(d);
+                dir.start = start;
+                dir.relative = true;
+                if self.process(&mut dir, table::FujiFilm_RAF, None, depth) {
+                    rafs = rafs.wrapping_add(1);
+                } else {
+                    trouble = true;
+                }
+            }
+            self.set_group1 = None;
+        }
+        if trouble {
+            self.warn(b"Possibly corrupt RAF information", depth);
+        }
+        true
+    }
+    /// The group of the tags that follow: the name, and a number for the second one and others after it.
+    pub(crate) fn name_group(&mut self, name: &[u8], n: i64) {
+        let t = if n == 0 { base::bytes::copy(name) } else { cat(&[name, &int_text(n.wrapping_add(1))]) };
+        self.set_group1 = Some(self.s.keep(&t));
+    }
+    fn open_mraw(&mut self, d: &[u8], start: i64, len: usize, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        if let Some(n) = self.find_tag(b"FileType") {
+            if let Some(t) = self.tag(n) {
+                let kind = cat(&[&self.s.text_of(t.value), b" (M-RAW)"]);
+                let v = self.s.text(&kind);
+                self.set_value(n, v);
+            }
+        }
+        let Some(v) = exact(d, place(start), len) else {
+            self.warn(b"Error reading M-RAW header", depth);
+            return;
+        };
+        let mut dir = Dir::new(v);
+        dir.data_pos = start;
+        dir.name = self.s.keep(b"M-RAW");
+        dir.relative = true;
+        self.process(&mut dir, table::FujiFilm_MRAW, None, depth);
+    }
+    /// The header of files with several exposures: the settings of each, as a document of its own after the first.
+    pub(crate) fn process_mraw(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 || self.doc_num.is_some() {
+            return depth > 0;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        if d.len() < 44 {
+            self.warn(b"Short M-RAW header", depth);
+            return false;
+        }
+        if !d.starts_with(b"FUJIFILMM-RAW  ") {
+            self.warn(b"Bad M-RAW header", depth);
+            return false;
+        }
+        self.big = true;
+        let (len, count) = (self.size16(d, 40), self.size16(d, 42));
+        let mut at: usize = 44;
+        // size: length .d - .at
+        'images: while at < d.len() && d.len() - at >= 16 + len {
+            if at > 44 {
+                let doc = self.next_document();
+                self.doc_num = Some(doc);
+            }
+            // Where the image itself is comes first.
+            let next = self.mraw_image(dir, t, at + 16, at + 16 + len, count, depth);
+            if next <= at {
+                break;
+            }
+            at = next;
+        }
+        self.doc_num = None;
+        true
+    }
+    /// Reads the settings of one exposure, up to `end`. Returns where the last of them ends.
+    fn mraw_image(&mut self, dir: &Dir<'_>, t: u32, from: usize, end: usize, count: usize, depth: usize) -> usize {
+        if depth == 0 {
+            return end;
+        }
+        let d = dir.data;
+        let mut at = from;
+        for _i in 0..count {
+            let (id, len) = (self.size16(d, at), self.size16(d, at.saturating_add(2)));
+            let from = at.saturating_add(4);
+            if from > end {
+                break;
+            }
+            at = from;
+            if from.saturating_add(len) > end {
+                break;
+            }
+            let mut sub = Dir::new(d);
+            sub.data_pos = dir.data_pos;
+            sub.start = length(from);
+            sub.len = Some(length(len));
+            sub.relative = true;
+            self.handle_data(t, &count_text(id), sub, depth - 1);
+            at = from.saturating_add(len);
+        }
+        at
+    }
+    pub(crate) fn process_fuji_dir(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        self.big = true;
+        let mut at = size(dir.start);
+        let Some(n) = self.u32(d, at) else { return false };
+        if n >= 256 {
+            return false;
+        }
+        at = at.saturating_add(4);
+        for _i in 0..n {
+            let (Some(id), Some(len)) = (self.u16(d, at), self.u16(d, at.saturating_add(2))) else { return false };
+            let len = len as usize;
+            let from = at.saturating_add(4);
+            let v = part(d, from, len);
+            if v.is_empty() {
+                return false;
+            }
+            if !self.spend(len, depth) {
+                return false;
+            }
+            at = from.saturating_add(len);
+            let id = int_text(id as i64);
+            let info = match self.tag_info(t, &id, None, b"", 0, depth) {
+                Lookup::Definition(i) => Some(i),
+                Lookup::NeedsValue => self.info_for(t, &id, v, depth),
+                Lookup::Nothing => None,
+            };
+            let Some(i) = info else { continue };
+            if self.s.has(i, field::SubDirectory) {
+                let mut sub = Dir::new(v);
+                sub.data_pos = length(from);
+                sub.relative = true;
+                self.handle_info(i, sub, t, depth);
+                continue;
+            }
+            let value = if let Some(f) = self.s.field_text(i, field::Format) {
+                let f = self.s.copy(f);
+                let count = match self.s.field_int(i, field::Count) {
+                    Some(n) => if n > 0 { Some(place(n)) } else { None },
+                    None => None,
+                };
+                self.read_value(v, 0, &f, count, len)
+            } else if len == 4 {
+                V::Int(self.n32(v, 0))
+            } else {
+                let b = self.s.text(v);
+                self.s.cell(b)
+            };
+            if value.is_def() {
+                self.found_tag(i, value, depth);
+            }
+        }
+        true
+    }
+}

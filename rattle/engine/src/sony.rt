@@ -1,0 +1,388 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Sony's maker notes and RAW directories, which are partly enciphered.
+
+use crate::tags::words_of;
+use crate::vm::length;
+use crate::{Dir, Et};
+use base::bytes::{at as byte_at, cat, copy, exact, is_word, part, place, size, tail, u32_at};
+use base::numbers::{count_text, int_text};
+use store::names::{field, table};
+use store::Field;
+
+/// What each byte of the notes stands for.
+const PLAIN: [u8; 256] = [
+    0x00, 0x01, 0x32, 0xb1, 0x0a, 0x0e, 0x87, 0x28, 0x02, 0xcc, 0xca, 0xad, 0x1b, 0xdc, 0x08, 0xed, 0x64, 0x86, 0xf0, 0x4f,
+    0x8c, 0x6c, 0xb8, 0xcb, 0x69, 0xc4, 0x2c, 0x03, 0x97, 0xb6, 0x93, 0x7c, 0x14, 0xf3, 0xe2, 0x3e, 0x30, 0x8e, 0xd7, 0x60,
+    0x1c, 0xa1, 0xab, 0x37, 0xec, 0x75, 0xbe, 0x23, 0x15, 0x6a, 0x59, 0x3f, 0xd0, 0xb9, 0x96, 0xb5, 0x50, 0x27, 0x88, 0xe3,
+    0x81, 0x94, 0xe0, 0xc0, 0x04, 0x5c, 0xc6, 0xe8, 0x5f, 0x4b, 0x70, 0x38, 0x9f, 0x82, 0x80, 0x51, 0x2b, 0xc5, 0x45, 0x49,
+    0x9b, 0x21, 0x52, 0x53, 0x54, 0x85, 0x0b, 0x5d, 0x61, 0xda, 0x7b, 0x55, 0x26, 0x24, 0x07, 0x6e, 0x36, 0x5b, 0x47, 0xb7,
+    0xd9, 0x4a, 0xa2, 0xdf, 0xbf, 0x12, 0x25, 0xbc, 0x1e, 0x7f, 0x56, 0xea, 0x10, 0xe6, 0xcf, 0x67, 0x4d, 0x3c, 0x91, 0x83,
+    0xe1, 0x31, 0xb3, 0x6f, 0xf4, 0x05, 0x8a, 0x46, 0xc8, 0x18, 0x76, 0x68, 0xbd, 0xac, 0x92, 0x2a, 0x13, 0xe9, 0x0f, 0xa3,
+    0x7a, 0xdb, 0x3d, 0xd4, 0xe7, 0x3a, 0x1a, 0x57, 0xaf, 0x20, 0x42, 0xb2, 0x9e, 0xc3, 0x8b, 0xf2, 0xd5, 0xd3, 0xa4, 0x7e,
+    0x1f, 0x98, 0x9c, 0xee, 0x74, 0xa5, 0xa6, 0xa7, 0xd8, 0x5e, 0xb0, 0xb4, 0x34, 0xce, 0xa8, 0x79, 0x77, 0x5a, 0xc1, 0x89,
+    0xae, 0x9a, 0x11, 0x33, 0x9d, 0xf5, 0x39, 0x19, 0x65, 0x78, 0x16, 0x71, 0xd2, 0xa9, 0x44, 0x63, 0x40, 0x29, 0xba, 0xa0,
+    0x8f, 0xe4, 0xd6, 0x3b, 0x84, 0x0d, 0xc2, 0x4e, 0x58, 0xdd, 0x99, 0x22, 0x6b, 0xc9, 0xbb, 0x17, 0x06, 0xe5, 0x7d, 0x66,
+    0x43, 0x62, 0xf6, 0xcd, 0x35, 0x90, 0x2e, 0x41, 0x8d, 0x6d, 0xaa, 0x09, 0x73, 0x95, 0x0c, 0xf1, 0x1d, 0xde, 0x4c, 0x2f,
+    0x2d, 0xf7, 0xd1, 0x72, 0xeb, 0xef, 0x48, 0xc7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+];
+/// A file has a few texts, and the oldest cameras seven directories in a chain.
+const MOST_TEXTS: usize = 1000;
+const MOST_SRF: i64 = 10;
+const MOST_SR2: i64 = 10;
+
+pub(crate) fn decipher(d: &mut Vec<u8>) {
+    for i in 0..d.len() {
+        if let Some(b) = d.get_mut(i) {
+            *b = PLAIN[*b as usize];
+        }
+    }
+}
+/// Adds the plain bytes of what has the stronger encryption of Sony's RAW directories. Bytes that don't fill the last
+/// group of four are not encrypted.
+fn decrypt(out: &mut Vec<u8>, d: &[u8], key: u32) {
+    let mut key = key;
+    let mut pad = [0u32; 128];
+    'start: for i in 0..4usize {
+        let low = (key & 0xffff) * 0x0edd + 1;
+        let high = (key >> 16).wrapping_mul(0x0edd).wrapping_add((key & 0xffff) * 0x02e9).wrapping_add(low >> 16);
+        key = ((high & 0xffff) << 16) | (low & 0xffff);
+        pad[i] = key;
+    }
+    pad[3] = (pad[3] << 1) | ((pad[0] ^ pad[2]) >> 31);
+    for i in 4..127usize {
+        pad[i] = ((pad[i - 4] ^ pad[i - 2]) << 1) | ((pad[i - 3] ^ pad[i - 1]) >> 31);
+    }
+    let mut i: usize = 127;
+    let words = d.len() / 4;
+    for k in 0..words {
+        pad[i & 127] = pad[i.wrapping_add(1) & 127] ^ pad[i.wrapping_add(65) & 127];
+        let v = u32_at(d, k.saturating_mul(4), true).unwrap_or(0) ^ pad[i & 127];
+        out.extend_from_slice(&v.to_be_bytes());
+        i = i.wrapping_add(1);
+    }
+    out.extend_from_slice(tail(d, words.saturating_mul(4)));
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_enciphered(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let mut d = copy(dir.bytes());
+        decipher(&mut d);
+        if self.s.truthy(self.get(b"DoubleCipher")) {
+            decipher(&mut d);
+            self.minor(b"Some Sony metadata is double-enciphered. Write any tag to fix", depth);
+        }
+        let mut sub = *dir;
+        sub.data = &d;
+        sub.data_pos = dir.data_pos.wrapping_add(dir.start);
+        sub.start = 0;
+        sub.len = None;
+        self.process_binary(&mut sub, t, depth)
+    }
+
+    /// A list of numbers and places. What is at a place ends where the next one starts.
+    pub(crate) fn process_more_info(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 4 {
+            return false;
+        }
+        let (count, mut len) = (self.size16(d, 0), self.size16(d, 2));
+        if d.len() < count.saturating_mul(4).saturating_add(4) {
+            self.minor(b"Truncated MoreInfo data", depth);
+            return false;
+        }
+        if count > 50 {
+            self.minor(b"Possibly corrupted MoreInfo data", depth);
+            return false;
+        }
+        if len > d.len() {
+            self.minor(b"MoreInfo data length too large", depth);
+            len = d.len();
+        }
+        let mut entries: Vec<(usize, usize)> = Vec::new();
+        for i in 0..count {
+            let e = i.saturating_mul(4).saturating_add(4);
+            let at = self.size16(d, e.saturating_add(2));
+            if at > len && at <= d.len() {
+                self.minor(b"MoreInfo data length too small", depth);
+                len = d.len();
+            }
+            entries.push((self.size16(d, e), at));
+        }
+        for &(id, at) in &entries {
+            if at > d.len() {
+                continue;
+            }
+            // Of two that start at the same place, one is empty. Nothing tells which, so neither is read.
+            let mut next: usize = 0xffff;
+            let mut same: usize = 0;
+            'others: for &(_, x) in &entries {
+                if x > at && x < next {
+                    next = x;
+                }
+                if x == at {
+                    same = same.saturating_add(1);
+                }
+            }
+            if same > 1 {
+                // Nobody can tell which of these has the data.
+                next = at;
+            }
+            let (most, left) = (next.saturating_sub(at), len.saturating_sub(at));
+            let mut sub = Dir::new(dir.data);
+            sub.data_pos = dir.data_pos;
+            sub.start = dir.start.wrapping_add(length(at));
+            sub.len = Some(length(if most < left { most } else { left }));
+            self.handle_data(t, &count_text(id), sub, depth);
+        }
+        true
+    }
+
+    /// The file that some phones store beside a photo: perhaps a directory, and a lot of text in between other data.
+    pub(crate) fn process_sony_pic(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() >= 26 {
+            let mut count = self.n16(d, 12);
+            if count > 256 {
+                self.big = !self.big;
+                count = self.n16(d, 12);
+            }
+            let format = self.n16(d, 16);
+            if count > 0 && count < 256 && format >= 1 && format <= 10 {
+                let mut sub = *dir;
+                sub.start = dir.start.wrapping_add(12);
+                sub.len = Some(length(d.len()).wrapping_sub(12));
+                self.process_exif(&mut sub, table::Sony_Main, depth);
+            }
+        }
+        // The tags whose ID is a word before a value in the text.
+        let mut keys = Vec::new();
+        'ids: for &id in &self.s.tag_ids(t) {
+            if self.s.bytes(id).ends_with(b":") {
+                keys.push((base::bytes::lower(self.s.bytes(id)), id));
+            }
+        }
+        let keys = sorted(keys);
+        let mut at: usize = 0;
+        let mut n: usize = 0;
+        // size: length .d - .at
+        'texts: while at < d.len() && n < MOST_TEXTS {
+            let from = at;
+            at += 1;
+            if !is_word(d[from]) || !is_shown(byte_at(d, at)) || at >= d.len() {
+                continue;
+            }
+            // inv: .from < .at
+            // size: length .d - .at
+            'shown: while at < d.len() && is_shown(d[at]) {
+                at += 1;
+            }
+            let v = part(d, from, at.saturating_sub(from));
+            if v.len() <= 32 {
+                continue;
+            }
+            n += 1;
+            let id = cat(&[b"TextInfo", &count_text(n)]);
+            self.add_unknown(t, &id, &id, &[(field::Binary, Field::Flag)]);
+            self.handle_text(t, &id, v, depth);
+            let text = self.s.keep(v);
+            'keys: for (_, key) in &keys {
+                let key = self.s.copy(*key);
+                let re = self.regex(&cat(&[b"\\b", &key, b"\\s*([^\\s;,:]+)"]), 0);
+                if self.find(re, text, 0) {
+                    let v = copy(self.matched.text(v, 1));
+                    self.handle_text(t, &key, &v, depth);
+                }
+            }
+        }
+        true
+    }
+
+    // ---- RAW directories
+
+    /// The directories of the oldest cameras, in a chain. The first has the key for the second, which has another one for
+    /// all that follow.
+    pub(crate) fn process_srf(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        self.next_srf(dir, t, 0, dir.start, depth - 1)
+    }
+    fn next_srf(&mut self, dir: &mut Dir<'_>, t: u32, number: i64, first: i64, depth: usize) -> bool {
+        if depth == 0 {
+            return true;
+        }
+        let depth = depth - 1;
+        let t = if number == 2 { table::Sony_SRF2 } else if number == 6 { table::Exif_Main } else { t };
+        dir.name = self.s.keep(&cat(&[b"SRF", &int_text(number)]));
+        self.set_group1 = Some(dir.name);
+        let ok = self.process_exif(dir, t, depth);
+        self.set_group1 = None;
+        if !ok {
+            return false;
+        }
+        let d = dir.data;
+        let end = dir.start.wrapping_add(2).wrapping_add(self.n16(d, dir.start) * 12);
+        let next = self.n32(d, end);
+        let start = next.wrapping_sub(dir.data_pos);
+        // The chain may lead back to a directory that was read before.
+        if next == 0 || start < 0 || start >= length(d.len()) || number >= MOST_SRF {
+            return true;
+        }
+        dir.start = start;
+        dir.len = None;
+        let at = place(first.saturating_add(0x8ddc));
+        let (key, len) = if number == 0 {
+            // The place of the key.
+            if at >= d.len() {
+                return true;
+            }
+            let at_key = at.saturating_add(4 * byte_at(d, at) as usize);
+            let Some(key) = u32_at(d, at_key, true) else { return true };
+            (key, at.saturating_add(size(start)))
+        } else {
+            let key = self.get(b"SRF2Key");
+            if number > 1 || !key.is_def() {
+                return self.next_srf(dir, t, number.wrapping_add(1), first, depth);
+            }
+            ((self.s.int(key) & 0xffff_ffff) as u32, d.len())
+        };
+        if !self.spend(d.len(), depth) {
+            return true;
+        }
+        let secret = part(d, size(start), len / 4 * 4);
+        let mut new = copy(part(d, 0, size(start)));
+        decrypt(&mut new, secret, key);
+        new.extend_from_slice(tail(d, size(start).saturating_add(secret.len())));
+        let mut sub = *dir;
+        sub.data = &new;
+        self.next_srf(&mut sub, t, number.wrapping_add(1), first, depth)
+    }
+
+    /// The directory of newer ones, which says where another one is and what its key is.
+    pub(crate) fn process_sr2(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        self.unset(b"SR2SubIFDOffset");
+        self.unset(b"SR2SubIFDLength");
+        self.unset(b"SR2SubIFDKey");
+        let position = dir.data_pos.wrapping_add(dir.start).wrapping_add(dir.base);
+        let (data, data_pos) = (dir.data, dir.data_pos);
+        let head = if data.len() >= 4 {
+            data
+        } else {
+            match dir.raf {
+                Some(r) => part(r, size(position), 4),
+                None => b"",
+            }
+        };
+        if head.starts_with(b"\0MRI") || head.starts_with(b"\0MRM") {
+            let end = self.int(b"A100DataOffset");
+            let Some(r) = dir.raf else {
+                self.warn(b"Unrecognized SR2 structure", depth);
+                return false;
+            };
+            if end == 0 {
+                self.warn(b"A100DataOffset tag is missing from A100 ARW image", depth);
+                return false;
+            }
+            if end > position && position >= 0 {
+                if let Some(d) = exact(r, place(position), size(end.wrapping_sub(position))) {
+                    return self.process_mrw(d, depth);
+                }
+            }
+            self.warn(b"Error reading MRW directory", depth);
+            return false;
+        }
+        if self.s.truthy(self.get(b"A100DataOffset")) {
+            self.warn(b"Unexpected A100DataOffset tag", depth);
+            return false;
+        }
+        if !self.process_exif(dir, t, depth) {
+            return false;
+        }
+        let places = self.text(b"SR2SubIFDOffset");
+        let (len, key) = (self.int(b"SR2SubIFDLength"), self.get(b"SR2SubIFDKey"));
+        let mut offsets = Vec::new();
+        for w in &words_of(&places) {
+            offsets.push(base::floats::read_number(part(&places, w.0, w.1)).0.int());
+        }
+        let first = match offsets.first() {
+            Some(&n) => n,
+            None => 0,
+        };
+        if first <= 0 || len <= 0 || !key.is_def() {
+            return true;
+        }
+        let mut source = None;
+        if let Some(r) = dir.raf {
+            let at = first.wrapping_add(dir.base);
+            source = if at >= 0 { exact(r, place(at), size(len)) } else { None };
+        }
+        if source.is_none() {
+            // What ends where the data does is refused.
+            let at = first.wrapping_sub(data_pos);
+            let fits = at >= 0 && at.saturating_add(len) < length(data.len());
+            source = if fits { exact(data, place(at), size(len)) } else { None };
+        }
+        let Some(source) = source else {
+            self.warn(b"Error reading SR2 data", depth);
+            return true;
+        };
+        if !self.spend(source.len(), depth) {
+            return true;
+        }
+        let mut d = Vec::new();
+        decrypt(&mut d, source, (self.s.int(key) & 0xffff_ffff) as u32);
+        let mut n: i64 = 0;
+        'directories: for &offset in &offsets {
+            if n >= MOST_SR2 {
+                break;
+            }
+            n = n.wrapping_add(1);
+            let mut sub = Dir::new(&d);
+            sub.base = dir.base;
+            sub.data_pos = first;
+            sub.start = offset.wrapping_sub(first);
+            let name = if n == 1 { copy(b"SR2SubIFD") } else { cat(&[b"SR2SubIFD", &int_text(n)]) };
+            sub.name = self.s.keep(&name);
+            self.process(&mut sub, table::Sony_SR2SubIFD, None, depth);
+        }
+        true
+    }
+}
+/// Text, or a space, a tab or the end of a line.
+fn is_shown(b: u8) -> bool {
+    (b >= 0x20 && b <= 0x7e) || b == 9 || b == 10 || b == 13
+}
+/// In the order of their first part.
+fn sorted(list: Vec<(Vec<u8>, store::Text)>) -> Vec<(Vec<u8>, store::Text)> {
+    let mut out: Vec<(Vec<u8>, store::Text)> = Vec::new();
+    for x in list {
+        let mut at = out.len();
+        // inv: .at ≤ length .out
+        // size: .at
+        'later: while at > 0 {
+            match base::bytes::order(&out[at - 1].0, &x.0) {
+                std::cmp::Ordering::Greater => at -= 1,
+                _ => break,
+            }
+        }
+        out.insert(at, x);
+    }
+    out
+}

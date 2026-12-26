@@ -1,0 +1,426 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Decompresses deflate data: PNG text, and the notes that Google puts in its photos.
+
+use crate::bytes::{byte, exact, find_byte, tail, u16_at};
+
+#[derive(Drop)]
+struct Bits<'a> {
+    d: &'a [u8],
+    at: usize,
+    hold: u32,
+    /// How many bits `hold` has.
+    n: u32,
+    ghost few: { n < 8 },
+    ghost inside: { at ≤ length d.now },
+}
+impl<'a> Bits<'a> {
+    /// The next bits.
+    fn take(&mut self, count: u32) -> Option<u32>
+        requires { count ≤ 16 }
+        ensures fits { (v : ℕ) → result ≡ Some v → v < 2 ^ count }
+        ensures moves { (v : ℕ) → result ≡ Some v → specs.left self.new + count ≤ specs.left self.old }
+    {
+        let mut hold = self.hold;
+        let mut n = self.n;
+        let mut at = self.at;
+        // inv: (.n < .count + 8) × (.at ≤ length .self.old.d.now)
+        //      × (8 * (length .self.old.d.now - .at) + .n ≡ specs.left .self.old)
+        // size: .count - .n
+        'bytes: while n < count {
+            let b = byte(self.d, at)?;
+            hold |= (b as u32) << n;
+            at += 1;
+            n += 8;
+        }
+        let v = hold & ((1 << count) - 1);
+        self.hold = hold >> count;
+        self.n = n - count;
+        self.at = at;
+        Some(v)
+    }
+}
+
+/// A canonical Huffman code: how many codes of each length, and the symbols in order.
+#[derive(Drop)]
+struct Code {
+    counts: [u16; 16],
+    symbols: Vec<u16>,
+}
+impl Code {
+    fn new(lengths: &[u8]) -> Code {
+        let mut counts = [0u16; 16];
+        for &l in lengths {
+            let l = (l & 15) as usize;
+            counts[l] = counts[l].wrapping_add(1);
+        }
+        counts[0] = 0;
+        let mut symbols = Vec::new();
+        // Shorter codes first, and by symbol within a length.
+        for size in 1..16u8 {
+            let mut s: u16 = 0;
+            for &l in lengths {
+                if l == size {
+                    symbols.push(s);
+                }
+                s = s.wrapping_add(1);
+            }
+        }
+        Code { counts, symbols }
+    }
+    /// Whether every row of bits means one thing. Only a code with a single symbol may leave some without a meaning.
+    fn is_complete(&self, may_be_short: bool) -> bool {
+        let mut left: i64 = 1;
+        let mut longest: usize = 0;
+        for len in 1..16usize {
+            let count = self.counts[len] as i64;
+            if count > 0 {
+                longest = len;
+            }
+            left = left.wrapping_mul(2).wrapping_sub(count);
+            if left < 0 {
+                return false;
+            }
+        }
+        left == 0 || longest == 0 || (may_be_short && longest == 1)
+    }
+    fn read(&self, b: &mut Bits<'_>) -> Option<u16>
+        ensures moves { (s : ℕ) → result ≡ Some s → specs.left b.new < specs.left b.old }
+    {
+        let mut code: u32 = 0;
+        let mut first: u32 = 0;
+        let mut index: u32 = 0;
+        // inv: (specs.left .b.old + .len ≤ specs.left .args.b.old + 1) × (1 ≤ .len)
+        for len in 1..16usize {
+            code |= b.take(1)?;
+            let count = self.counts[len] as u32;
+            let past = code.wrapping_sub(first);
+            if code >= first && past < count {
+                return match self.symbols.get(index.wrapping_add(past) as usize) {
+                    Some(&s) => Some(s),
+                    None => None,
+                };
+            }
+            index = index.wrapping_add(count);
+            first = first.wrapping_add(count).wrapping_shl(1);
+            code = code.wrapping_shl(1);
+        }
+        None
+    }
+}
+
+/// The length that a symbol from 257 stands for, and how many bits follow to add to it.
+const LENGTHS: [(u16, u8); 29] = [
+    (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), (10, 0), (11, 1), (13, 1), (15, 1), (17, 1), (19, 2),
+    (23, 2), (27, 2), (31, 2), (35, 3), (43, 3), (51, 3), (59, 3), (67, 4), (83, 4), (99, 4), (115, 4), (131, 5),
+    (163, 5), (195, 5), (227, 5), (258, 0),
+];
+/// The order in which a block lists the lengths of its code for lengths.
+const ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+/// Raw deflate, of which it needs no more than `limit` bytes. When the data is damaged it returns what it could read,
+/// with false.
+pub fn inflate(d: &[u8], limit: usize) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut b = Bits { d, at: 0, hold: 0, n: 0 };
+    let ok = run(&mut b, &mut out, limit).is_some();
+    (out, ok)
+}
+fn run(b: &mut Bits<'_>, out: &mut Vec<u8>, limit: usize) -> Option<()> {
+    // size: specs.left .b
+    'blocks: loop {
+        let last = b.take(1)?;
+        match b.take(2)? {
+            0 => stored(b, out)?,
+            1 => {
+                let (literals, distances) = fixed();
+                symbols(b, &literals, &distances, out, limit)?;
+            }
+            2 => {
+                let (literals, distances) = codes(b)?;
+                symbols(b, &literals, &distances, out, limit)?;
+            }
+            _ => return None,
+        }
+        if out.len() > limit {
+            return None;
+        }
+        if last == 1 {
+            return Some(());
+        }
+    }
+}
+fn stored(b: &mut Bits<'_>, out: &mut Vec<u8>) -> Option<()>
+    ensures moves { result ≡ Some tt → specs.left b.new ≤ specs.left b.old }
+{
+    let n = u16_at(b.d, b.at, false)? as usize;
+    if u16_at(b.d, b.at.checked_add(2)?, false)? as usize != 65535 - n {
+        return None;
+    }
+    let from = b.at.checked_add(4)?;
+    out.extend_from_slice(exact(b.d, from, n)?);
+    b.hold = 0;
+    b.n = 0;
+    b.at = from + n;
+    Some(())
+}
+fn fixed() -> (Code, Code) {
+    let mut l = Vec::new();
+    for s in 0..288u32 {
+        l.push(if s < 144 { 8 } else if s < 256 { 9 } else if s < 280 { 7 } else { 8 });
+    }
+    (Code::new(&l), Code::new(&[5; 30]))
+}
+fn codes(b: &mut Bits<'_>) -> Option<(Code, Code)>
+    ensures moves { (c : _) → result ≡ Some c → specs.left b.new ≤ specs.left b.old }
+{
+    let literals = b.take(5)? as usize + 257;
+    let distances = b.take(5)? as usize + 1;
+    let count = b.take(4)? + 4;
+    let mut l = [0u8; 19];
+    let mut done: u32 = 0;
+    // inv: specs.left .b.old ≤ specs.left .args.b.old
+    for &i in &ORDER {
+        if done < count && (i as usize) < l.len() {
+            l[i as usize] = b.take(3)? as u8;
+        }
+        done = done.wrapping_add(1);
+    }
+    if literals > 286 || distances > 30 {
+        return None;
+    }
+    let code = Code::new(&l);
+    if !code.is_complete(false) {
+        return None;
+    }
+    let mut l: Vec<u8> = Vec::new();
+    // inv: (.literals ≤ 288) × (.distances ≤ 32) × (specs.left .b.old ≤ specs.left .args.b.old)
+    // size: (.literals + .distances) - length .l
+    'lengths: while l.len() < literals + distances {
+        let s = code.read(b)?;
+        let (value, times) = match s {
+            16 => (*l.last()?, b.take(2)? + 3),
+            17 => (0, b.take(3)? + 3),
+            18 => (0, b.take(7)? + 11),
+            _ => ((s & 15) as u8, 1),
+        };
+        // inv: length .l ≡ length .l-initial + .step
+        'times: for step in 0..times {
+            l.push(value);
+        }
+    }
+    let (first, second) = l.split_at(literals);
+    // The symbol that ends the block has to be there.
+    if crate::bytes::at(first, 256) == 0 {
+        return None;
+    }
+    let (literals, distances) = (Code::new(first), Code::new(crate::bytes::part(second, 0, distances)));
+    if literals.is_complete(true) && distances.is_complete(true) { Some((literals, distances)) } else { None }
+}
+fn symbols(b: &mut Bits<'_>, literals: &Code, distances: &Code, out: &mut Vec<u8>, limit: usize) -> Option<()>
+    ensures moves { result ≡ Some tt → specs.left b.new ≤ specs.left b.old }
+{
+    if some_symbols(b, literals, distances, out, limit)? { Some(()) } else { None }
+}
+/// Reads symbols until the block ends, or until there are more than `limit` bytes. Whether it has ended.
+fn some_symbols(b: &mut Bits<'_>, literals: &Code, distances: &Code, out: &mut Vec<u8>, limit: usize) -> Option<bool>
+    ensures moves { (done : Bool) → result ≡ Some done → specs.left b.new ≤ specs.left b.old }
+    ensures some { result ≡ Some false → length out.old ≤ limit → specs.left b.new < specs.left b.old }
+{
+    // inv: (specs.left .b.old ≤ specs.left .args.b.old)
+    //      × ((specs.left .b.old < specs.left .args.b.old) ⊎ (length .out.old ≡ length .args.out.old))
+    // size: specs.left .b
+    'symbols: while out.len() <= limit {
+        let s = literals.read(b)?;
+        if s < 256 {
+            out.push(s as u8);
+        } else if s == 256 {
+            return Some(true);
+        } else {
+            let &(base, extra) = LENGTHS.get((s - 257) as usize)?;
+            if extra > 14 {
+                return None;
+            }
+            let len = (base as u32).wrapping_add(b.take(extra as u32)?);
+            let s = distances.read(b)? as u32;
+            let extra = (s / 2).saturating_sub(1);
+            if extra > 14 {
+                return None;
+            }
+            let base = if s < 4 { s + 1 } else { ((2 + (s & 1)) << extra) + 1 };
+            let back = base.wrapping_add(b.take(extra)?) as usize;
+            if back == 0 || back > out.len() {
+                return None;
+            }
+            copy_back(out, back, len);
+        }
+    }
+    Some(false)
+}
+fn copy_back(out: &mut Vec<u8>, back: usize, count: u32) {
+    'times: for _ in 0..count {
+        let from = out.len().wrapping_sub(back);
+        let b = crate::bytes::at(out, from);
+        out.push(b);
+    }
+}
+
+/// Data with a zlib header.
+pub fn zlib(d: &[u8], limit: usize) -> Option<Vec<u8>> {
+    let (out, _) = zlib_with_size(d, limit)?;
+    Some(out)
+}
+/// The same, and how long the data is without its checksum.
+pub fn zlib_with_size(d: &[u8], limit: usize) -> Option<(Vec<u8>, usize)> {
+    if d.len() < 2 || crate::bytes::at(d, 0) & 15 != 8 {
+        return None;
+    }
+    let mut b = Bits { d: tail(d, 2), at: 0, hold: 0, n: 0 };
+    let mut out = Vec::new();
+    run(&mut b, &mut out, limit)?;
+    Some((out, b.at.saturating_add(2)))
+}
+/// What compressed data stands for, without keeping it.
+#[derive(Clone, Copy)]
+pub struct Measured {
+    /// How many bytes it gives.
+    pub size: usize,
+    /// How long the data is, without a checksum after it, and how many bits of its last byte mean nothing.
+    pub used: usize,
+    pub rest: u32,
+    /// The checksum that belongs to it.
+    pub sum: u32,
+}
+/// The bytes that were read last, which later ones can repeat, and what came before them.
+#[derive(Drop)]
+struct Window {
+    out: Vec<u8>,
+    size: usize,
+    sum: (u32, u32),
+    ghost sums: { (sum.0 < 65521) × (sum.1 < 65521) },
+}
+impl Window {
+    /// Counts all bytes but the last `keep`, and forgets them.
+    fn settle(&mut self, keep: usize) {
+        let n = self.out.len().saturating_sub(keep);
+        self.sum = crate::checksum::adler_after(self.sum, crate::bytes::part(&self.out, 0, n));
+        self.size = self.size.saturating_add(n);
+        let kept = crate::bytes::copy(tail(&self.out, n));
+        self.out = kept;
+    }
+}
+/// Measures deflate data, with a header of two bytes for zlib before it or without. None if it is damaged, or gives far more
+/// than `most` bytes.
+pub fn measure(d: &[u8], raw: bool, most: usize) -> Option<Measured> {
+    let start: usize = if raw { 0 } else { 2 };
+    // Nor can it have a dictionary of its own.
+    if !raw && (crate::bytes::at(d, 0) & 15 != 8 || crate::bytes::at(d, 1) & 32 != 0) {
+        return None;
+    }
+    let mut b = Bits { d: tail(d, start), at: 0, hold: 0, n: 0 };
+    let mut w = Window { out: Vec::new(), size: 0, sum: (1, 0) };
+    // size: specs.left .b
+    'blocks: loop {
+        let last = b.take(1)?;
+        let (literals, distances) = match b.take(2)? {
+            0 => {
+                // The bits up to the next byte mean nothing, and all programs write zeros.
+                if b.hold != 0 {
+                    return None;
+                }
+                stored(&mut b, &mut w.out)?;
+                w.settle(FAR);
+                if last == 1 {
+                    break;
+                }
+                continue;
+            }
+            1 => fixed(),
+            2 => codes(&mut b)?,
+            _ => return None,
+        };
+        all_symbols(&mut b, &literals, &distances, &mut w, most)?;
+        if last == 1 {
+            break;
+        }
+    }
+    w.settle(0);
+    let (one, two) = w.sum;
+    Some(Measured { size: w.size, used: b.at.saturating_add(start), rest: b.n, sum: (two << 16) | one })
+}
+/// The data that was measured and no more: a header that says what all programs say, and zeros in the bits without a meaning.
+pub fn measured(d: &[u8], raw: bool, it: &Measured) -> Vec<u8> {
+    let mut out = crate::bytes::copy(crate::bytes::part(d, 0, it.used));
+    if !raw && out.len() >= 2 {
+        out[0] = 0x78;
+        out[1] = 0x9c;
+    }
+    if let Some(last) = out.last_mut() {
+        *last &= 255 >> it.rest % 8;
+    }
+    out
+}
+/// How far back a repeat can go.
+const FAR: usize = 32_768;
+fn all_symbols(b: &mut Bits<'_>, literals: &Code, distances: &Code, w: &mut Window, most: usize) -> Option<()>
+    ensures { result ≡ Some tt → specs.left b.new ≤ specs.left b.old }
+{
+    // inv: (specs.left .b.old ≤ specs.left .args.b.old) × (.w.old.sum.0 < 65521) × (.w.old.sum.1 < 65521)
+    // size: specs.left .b
+    'parts: loop {
+        if w.out.len() > 4 * FAR {
+            w.settle(FAR);
+            if w.size > most {
+                return None;
+            }
+        }
+        // It always has room for more, so that each turn reads something.
+        let room = w.out.len().saturating_add(4 * FAR);
+        if some_symbols(b, literals, distances, &mut w.out, room)? {
+            return Some(());
+        }
+    }
+}
+/// Data with a gzip header, or what Perl says is wrong with it. Perl takes data without that header as it is.
+pub fn gunzip(d: &[u8], limit: usize) -> Result<Vec<u8>, Vec<u8>> {
+    if !d.starts_with(b"\x1f\x8b") {
+        return Ok(crate::bytes::copy(d));
+    }
+    if d.len() < 10 {
+        return Err(crate::bytes::copy(b"Header Error: Minimum header size is 10 bytes"));
+    }
+    let method = crate::bytes::at(d, 2);
+    if method != 8 {
+        return Err(crate::bytes::cat(&[b"Header Error: Not Deflate (CM is ", &crate::numbers::count_text(method as usize), b")"]));
+    }
+    if crate::bytes::at(d, 3) & 0xe0 != 0 {
+        return Err(crate::bytes::copy(b"Header Error: Use of Reserved Bits in FLG field."));
+    }
+    let Some(from) = gzip_start(d) else { return Err(crate::bytes::copy(b"Header Error: Truncated in FNAME Section")) };
+    let mut b = Bits { d: tail(d, from), at: 0, hold: 0, n: 0 };
+    let mut out = Vec::new();
+    let ok = run(&mut b, &mut out, limit).is_some();
+    if ok {
+        return Ok(out);
+    }
+    let ended = b.at >= b.d.len() || out.len() > limit;
+    Err(crate::bytes::copy(if ended { b"unexpected end of file" } else { b"Inflation Error: data error" }))
+}
+/// Where the data starts after a gzip header.
+fn gzip_start(d: &[u8]) -> Option<usize> {
+    let flags = byte(d, 3)?;
+    let mut at = 10;
+    if flags & 4 != 0 {
+        at += 2 + u16_at(d, at, false)? as usize;
+    }
+    if flags & 8 != 0 {
+        at = find_byte(exact(d, at, d.len().checked_sub(at)?)?, 0)?.checked_add(at)?.checked_add(1)?;
+    }
+    if flags & 16 != 0 {
+        at = find_byte(exact(d, at, d.len().checked_sub(at)?)?, 0)?.checked_add(at)?.checked_add(1)?;
+    }
+    if flags & 2 != 0 {
+        at = at.checked_add(2)?;
+    }
+    Some(at)
+}

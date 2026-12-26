@@ -1,0 +1,351 @@
+-- Written by invariants.ts, from the comments above the loops in src/. Do not edit.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, cond, drop, eqb, false, length, ltb, leb, max, min, not, pos, take, true,
+    ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌,
+    ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, replicate
+use Rattle.base.specs as specs
+from Rattle.base.crate.given use
+    bytes-find_byte-given,
+    bytes-find_from-given,
+    bytes-rfind-given,
+    bytes-cat-given,
+    bytes-fill-given,
+    bytes-all_digits-given,
+    bytes-all_zero-given,
+    bytes-all_ascii-given,
+    bytes-trim_start-given,
+    bytes-trim_end-given,
+    bytes-order-given,
+    checksum-table-given,
+    checksum-crc-given,
+    checksum-adler_after-given,
+    checksum-all_blocks-given,
+    floats-next_digit-given,
+    floats-next_group-given,
+    floats-is_zero-given,
+    floats-shifted-given,
+    floats-decimal-given,
+    floats-round-given,
+    floats-push_digits-given,
+    floats-push_plain-given,
+    floats-push_mantissa-given,
+    floats-push_general-given,
+    floats-digits_end-given,
+    floats-read_number-given,
+    inflate-impl-Bits-a-take-given,
+    inflate-impl-Code-new-given,
+    inflate-impl-Code-is_complete-given,
+    inflate-impl-Code-read-given,
+    inflate-run-given,
+    inflate-fixed-given,
+    inflate-codes-given,
+    inflate-some_symbols-given,
+    inflate-copy_back-given,
+    inflate-measure-given,
+    inflate-all_symbols-given,
+    lists-text_of-given,
+    lists-after_zero-given,
+    lists-before_zero-given,
+    numbers-push_based-given,
+    numbers-read_unsigned-given,
+    numbers-read_based-given,
+    utf8-chars-given,
+    utf8-lossy-given,
+    utf8-is_valid-given,
+    utf8-kind-given,
+    utf8-push_fixed-given
+
+abbrev pub bytes-find_byte {𝓁} : bytes-find_byte-given {𝓁, _}
+bytes-find_byte = record {
+  bytes = λ now. now.i ≤ length now.d.now;
+  bytes-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub bytes-find_from {𝓁} : bytes-find_from-given {𝓁, _}
+bytes-find_from = record {
+  places = λ now. ⊤;
+  places-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub bytes-rfind {𝓁} : bytes-rfind-given {𝓁, _}
+bytes-rfind = record {
+  places = λ now. now.i + length now.what.now ≤ length now.d.now + 1;
+  places-measure = λ now. now.i;
+}
+
+abbrev pub bytes-cat {𝓁} : bytes-cat-given {𝓁, _}
+bytes-cat = record {
+  loop-p = λ now. ⊤;
+}
+
+abbrev pub bytes-fill {𝓁} : bytes-fill-given {𝓁, _}
+bytes-fill = record {
+  times = λ now. ⊤;
+}
+
+abbrev pub bytes-all_digits {𝓁} : bytes-all_digits-given {𝓁, _}
+bytes-all_digits = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub bytes-all_zero {𝓁} : bytes-all_zero-given {𝓁, _}
+bytes-all_zero = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub bytes-all_ascii {𝓁} : bytes-all_ascii-given {𝓁, _}
+bytes-all_ascii = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub bytes-trim_start {𝓁} : bytes-trim_start-given {𝓁, _}
+bytes-trim_start = record {
+  spaces = λ now. now.i ≤ length now.d.now;
+  spaces-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub bytes-trim_end {𝓁} : bytes-trim_end-given {𝓁, _}
+bytes-trim_end = record {
+  spaces = λ now. ⊤;
+  spaces-measure = λ now. now.n;
+}
+
+abbrev pub bytes-order {𝓁} : bytes-order-given {𝓁, _}
+bytes-order = record {
+  bytes = λ now. now.i ≤ length now.a.now;
+  bytes-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub checksum-table {𝓁} : checksum-table-given {𝓁, _}
+checksum-table = record {
+  bytes = λ now. length now.t ≡ 256;
+  bytes-measure = λ now. 256 - now.i;
+  bits = λ now. ⊤;
+  bits-measure = λ now. 8 - now.k;
+}
+
+abbrev pub checksum-crc {𝓁} : checksum-crc-given {𝓁, _}
+checksum-crc = record {
+  loop-b = λ now. specs.crc_after now.c now.b-iterator ≡ specs.crc_after 4294967295 now.d.now;
+}
+
+abbrev pub checksum-adler_after {𝓁} : checksum-adler_after-given {𝓁, _}
+checksum-adler_after = record {
+  loop-x = λ now. (now.a < 65521) × (now.b < 65521) × (specs.adler_after now.a now.b now.x-iterator ≡ specs.adler_after now.sums.0 now.sums.1 now.d.now);
+}
+
+abbrev pub checksum-all_blocks {𝓁} : checksum-all_blocks-given {𝓁, _}
+checksum-all_blocks = record {
+  loop-_i = λ now. now.out ++ specs.blocks (now._i-end - now._i) now.left.now ≡ specs.blocks now.count now.d.now;
+}
+
+abbrev pub floats-next_digit {𝓁} : floats-next_digit-given {𝓁, _}
+floats-next_digit = record {
+  limbs = λ now. ⊤;
+  limbs-measure = λ now. length now.limbs - now.i;
+}
+
+abbrev pub floats-next_group {𝓁} : floats-next_group-given {𝓁, _}
+floats-next_group = record {
+  limbs = λ now. now.rest < 1000000000;
+  limbs-measure = λ now. now.i;
+}
+
+abbrev pub floats-is_zero {𝓁} : floats-is_zero-given {𝓁, _}
+floats-is_zero = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub floats-shifted {𝓁} : floats-shifted-given {𝓁, _}
+floats-shifted = record {
+  zeros = λ now. ⊤;
+}
+
+abbrev pub floats-decimal {𝓁} : floats-decimal-given {𝓁, _}
+floats-decimal = record {
+  split = λ now. ⊤;
+  split-measure = λ now. (length now.all - now.i) + (now.limbs - now.i);
+  groups = λ now. ⊤;
+  groups-measure = λ now. 40 - now.turns;
+  before = λ now. ⊤;
+  before-measure = λ now. now.i;
+  nine = λ now. ⊤;
+  nine-measure = λ now. now.unit;
+  after = λ now. now.wanted ≤ 1101;
+  after-measure = λ now. now.wanted + (1100 - now.leading);
+}
+
+abbrev pub floats-round {𝓁} : floats-round-given {𝓁, _}
+floats-round = record {
+  rest = λ now. ⊤;
+  rest-measure = λ now. length now.digits - now.i;
+  carry = λ now. ⊤;
+  carry-measure = λ now. now.i;
+}
+
+abbrev pub floats-push_digits {𝓁} : floats-push_digits-given {𝓁, _}
+floats-push_digits = record {
+  loop-d = λ now. ⊤;
+}
+
+abbrev pub floats-push_plain {𝓁} : floats-push_plain-given {𝓁, _}
+floats-push_plain = record {
+  before = λ now. ⊤;
+  before-measure = λ now. now.before - now.i;
+  after = λ now. ⊤;
+  after-measure = λ now. now.places - now.i;
+}
+
+abbrev pub floats-push_mantissa {𝓁} : floats-push_mantissa-given {𝓁, _}
+floats-push_mantissa = record {
+  places = λ now. ⊤;
+  places-measure = λ now. now.places - now.i;
+}
+
+abbrev pub floats-push_general {𝓁} : floats-push_general-given {𝓁, _}
+floats-push_general = record {
+  zeros = λ now. ⊤;
+  zeros-measure = λ now. length now.d.digits;
+}
+
+abbrev pub floats-digits_end {𝓁} : floats-digits_end-given {𝓁, _}
+floats-digits_end = record {
+  digits = λ now. ⊤;
+  digits-measure = λ now. length now.b - now.i;
+}
+
+abbrev pub floats-read_number {𝓁} : floats-read_number-given {𝓁, _}
+floats-read_number = record {
+  spaces = λ now. ⊤;
+  spaces-measure = λ now. length now.b - now.start;
+}
+
+abbrev pub inflate-impl-Bits-a-take {𝓁} : inflate-impl-Bits-a-take-given {𝓁, _}
+inflate-impl-Bits-a-take = record {
+  bytes = λ now. (now.n < now.count + 8) × (now.at ≤ length now.self.old.d.now) × (8 * (length now.self.old.d.now - now.at) + now.n ≡ specs.left now.self.old);
+  bytes-measure = λ now. now.count - now.n;
+}
+
+abbrev pub inflate-impl-Code-new {𝓁} : inflate-impl-Code-new-given {𝓁, _}
+inflate-impl-Code-new = record {
+  loop-l = λ now. ⊤;
+  loop-size = λ now. ⊤;
+  loop-l-2 = λ now. ⊤;
+}
+
+abbrev pub inflate-impl-Code-is_complete {𝓁} : inflate-impl-Code-is_complete-given {𝓁, _}
+inflate-impl-Code-is_complete = record {
+  loop-len = λ now. ⊤;
+}
+
+abbrev pub inflate-impl-Code-read {𝓁} : inflate-impl-Code-read-given {𝓁, _}
+inflate-impl-Code-read = record {
+  loop-len = λ now. (specs.left now.b.old + now.len ≤ specs.left now.args.b.old + 1) × (1 ≤ now.len);
+}
+
+abbrev pub inflate-run {𝓁} : inflate-run-given {𝓁, _}
+inflate-run = record {
+  blocks = λ now. ⊤;
+  blocks-measure = λ now. specs.left now.b;
+}
+
+abbrev pub inflate-fixed {𝓁} : inflate-fixed-given {𝓁, _}
+inflate-fixed = record {
+  loop-s = λ now. ⊤;
+}
+
+abbrev pub inflate-codes {𝓁} : inflate-codes-given {𝓁, _}
+inflate-codes = record {
+  loop-i = λ now. specs.left now.b.old ≤ specs.left now.args.b.old;
+  lengths = λ now. (now.literals ≤ 288) × (now.distances ≤ 32) × (specs.left now.b.old ≤ specs.left now.args.b.old);
+  lengths-measure = λ now. (now.literals + now.distances) - length now.l;
+  times = λ now. length now.l ≡ length now.l-initial + now.step;
+}
+
+abbrev pub inflate-some_symbols {𝓁} : inflate-some_symbols-given {𝓁, _}
+inflate-some_symbols = record {
+  symbols = λ now. (specs.left now.b.old ≤ specs.left now.args.b.old) × ((specs.left now.b.old < specs.left now.args.b.old) ⊎ (length now.out.old ≡ length now.args.out.old));
+  symbols-measure = λ now. specs.left now.b;
+}
+
+abbrev pub inflate-copy_back {𝓁} : inflate-copy_back-given {𝓁, _}
+inflate-copy_back = record {
+  times = λ now. ⊤;
+}
+
+abbrev pub inflate-measure {𝓁} : inflate-measure-given {𝓁, _}
+inflate-measure = record {
+  blocks = λ now. ⊤;
+  blocks-measure = λ now. specs.left now.b;
+}
+
+abbrev pub inflate-all_symbols {𝓁} : inflate-all_symbols-given {𝓁, _}
+inflate-all_symbols = record {
+  parts = λ now. (specs.left now.b.old ≤ specs.left now.args.b.old) × (now.w.old.sum.0 < 65521) × (now.w.old.sum.1 < 65521);
+  parts-measure = λ now. specs.left now.b;
+}
+
+abbrev pub lists-text_of {𝓁} : lists-text_of-given {𝓁, _}
+lists-text_of = record {
+  loop-_i = λ now. specs.text_of now.rest.now (now._i-end - now._i) ≡ specs.text_of now.list.now now.n;
+}
+
+abbrev pub lists-after_zero {𝓁} : lists-after_zero-given {𝓁, _}
+lists-after_zero = record {
+  bytes = λ now. specs.after_zero now.rest.now ≡ specs.after_zero now.d.now;
+  bytes-measure = λ now. length now.rest;
+}
+
+abbrev pub lists-before_zero {𝓁} : lists-before_zero-given {𝓁, _}
+lists-before_zero = record {
+  loop-b = λ now. now.out ++ specs.before_zero now.b-iterator ≡ specs.before_zero now.d.now;
+}
+
+abbrev pub numbers-push_based {𝓁} : numbers-push_based-given {𝓁, _}
+numbers-push_based = record {
+  digits = λ now. (now.from ≤ 64) × (2 ≤ now.base) × (now.base ≤ 16) × (length now.digits ≡ 64);
+  digits-measure = λ now. now.from;
+}
+
+abbrev pub numbers-read_unsigned {𝓁} : numbers-read_unsigned-given {𝓁, _}
+numbers-read_unsigned = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub numbers-read_based {𝓁} : numbers-read_based-given {𝓁, _}
+numbers-read_based = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub utf8-chars {𝓁} : utf8-chars-given {𝓁, _}
+utf8-chars = record {
+  chars = λ now. ⊤;
+  chars-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub utf8-lossy {𝓁} : utf8-lossy-given {𝓁, _}
+utf8-lossy = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub utf8-is_valid {𝓁} : utf8-is_valid-given {𝓁, _}
+utf8-is_valid = record {
+  chars = λ now. ⊤;
+  chars-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub utf8-kind {𝓁} : utf8-kind-given {𝓁, _}
+utf8-kind = record {
+  chars = λ now. ⊤;
+  chars-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub utf8-push_fixed {𝓁} : utf8-push_fixed-given {𝓁, _}
+utf8-push_fixed = record {
+  chars = λ now. ⊤;
+  chars-measure = λ now. length now.d - now.i;
+}

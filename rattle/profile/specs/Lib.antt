@@ -1,0 +1,283 @@
+-- What a clean colour profile is.
+--
+-- `IsTidy` at the end says it: a profile is clean if it is `write p` for some `p` that `IsSound`. So read what a `Profile`
+-- can hold (`../src/lib.rt`), what `IsSound` asks of it, and what `write` makes of it. Nothing here mentions the profile
+-- that a person gives, since nothing of it gets into the new one but by way of `p`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, false, length, ltb, take, true, ℕ, ⊤, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.base.specs use big16, big32, text_of
+from Rattle.profile.types use
+    CLASSES, Colour, Curve, Field, Formula, Light, Matrix, NAMES, New, Old, Points, Profile, Registered, SPACES, Steps,
+    TAGS, Table, Value
+from native.List use get_or, set
+from text.TextBytes use bytes
+
+-- ---------------------------------------------------------------- what a sound profile is
+
+-- A fraction from -limit to limit, in steps of 1/65536. Those below zero count from 2^32 downwards.
+abbrev pub IsWithin : (limit n : ℕ) → Type 0
+IsWithin limit n = (n ≤ limit * 65536) ⊎ (4294967296 ≤ n + limit * 65536)
+
+abbrev pub AreWithin : (limit : ℕ) → List ℕ → Type 0
+AreWithin limit [] = ⊤
+AreWithin limit (n ∷ ns) = IsWithin limit n × AreWithin limit ns
+
+-- Points of a curve that never goes down, from `least` on, and that goes up by at most `step` each time.
+abbrev pub AreRising : (step least : ℕ) → List ℕ → Type 0
+AreRising step least [] = ⊤
+AreRising step least (n ∷ ns) = (least ≤ n) × (n ≤ least + step) × AreRising step n ns
+
+-- Nothing for a straight line, an exponent of up to 5 in steps of 1/256, or enough points to be smooth. The first of two
+-- bytes goes up by 5 at most, so a word fits only if every second letter comes from a run as in the alphabet.
+abbrev pub ArePoints : List ℕ → Type 0
+ArePoints [] = ⊤
+ArePoints (n ∷ []) = n ≤ 1280
+ArePoints (n ∷ m ∷ ns) = (256 ≤ length (n ∷ m ∷ ns)) × AreRising 1028 0 (n ∷ m ∷ ns)
+
+-- How many fractions each formula has.
+abbrev pub fractions : ℕ → ℕ
+fractions kind = get_or [ 1, 3, 4, 5, 7 ] kind 0
+
+abbrev pub IsCurve : Curve → Type 0
+IsCurve (Points points) = ArePoints points
+IsCurve (Formula kind values) = (kind ≤ 4) × (length values ≡ fractions kind) × AreWithin 16 values
+
+abbrev pub AreCurves : List Curve → Type 0
+AreCurves [] = ⊤
+AreCurves (it ∷ rest) = IsCurve it × AreCurves rest
+
+abbrev pub zeros : ℕ → List ℕ
+zeros zero = []
+zeros (suc n) = 0 ∷ zeros n
+
+-- How many numbers a table has: the curves before it, a point for each combination, and the curves after it.
+abbrev pub power : (base times : ℕ) → ℕ
+power base zero = 1
+power base (suc times) = base * power base times
+
+abbrev pub product : List ℕ → ℕ
+product [] = 1
+product (n ∷ ns) = n * product ns
+
+abbrev pub width : Bool → ℕ
+width wide = cond wide 2 1
+
+abbrev pub IsTable : Table → Type 0
+IsTable it =
+    (it.inputs ≤ 4) × (it.outputs ≤ 4) × (2 ≤ it.grid) × (length it.matrix ≡ 9) × AreWithin 4 it.matrix
+    × ((it.wide ≡ true) ⊎ ((it.before ≡ 256) × (it.after ≡ 256))) × (it.before ≤ 4096) × (it.after ≤ 4096)
+    × (length it.numbers
+        ≡ width it.wide * (it.inputs * it.before + power it.grid it.inputs * it.outputs + it.outputs * it.after))
+
+-- One for each colour, or none.
+abbrev pub AreEach : (count length : ℕ) → Type 0
+AreEach count length = (length ≡ 0) ⊎ (length ≡ count)
+
+abbrev pub AreSteps : Steps → Type 0
+AreSteps it =
+    (it.inputs ≤ 4) × (it.outputs ≤ 4) × AreEach (cond it.back it.inputs it.outputs) (length it.b)
+    × AreEach (cond it.back it.inputs it.outputs) (length it.m) × AreEach (cond it.back it.outputs it.inputs) (length it.a)
+    × AreCurves it.b × AreCurves it.m × AreCurves it.a
+    × ((it.matrix ≡ []) ⊎ ((length it.matrix ≡ 12) × AreWithin 4 it.matrix))
+    × (((it.grid ≡ []) × (it.numbers ≡ []))
+        ⊎ ((length it.grid ≡ 16) × (drop it.inputs it.grid ≡ zeros (16 - it.inputs))
+          × (length it.numbers ≡ width it.wide * (product (take it.inputs it.grid) * it.outputs))))
+
+abbrev pub IsValue : Value → Type 0
+IsValue (Colour x y z) = IsWithin 4 x × IsWithin 4 y × IsWithin 4 z
+IsValue (Matrix numbers) = (length numbers ≡ 9) × AreWithin 4 numbers
+IsValue (Light it) = IsCurve it
+IsValue (Registered colours light matrix full) = (colours ≤ 22) × (light ≤ 18) × (matrix ≤ 17) × (full ≤ 1)
+IsValue (Old it) = IsTable it
+IsValue (New it) = AreSteps it
+
+-- How many numbers a colour has in each of `SPACES`.
+abbrev pub channels : (space : ℕ) → ℕ
+channels space = get_or [ 3, 1, 4, 3, 3 ] space 0
+
+-- What each of `TAGS` has: a colour (1), a matrix (2), a curve (3), registered numbers (4), or a table from the colours of
+-- the device to those of the profile (5) or back (6).
+abbrev pub kind_of : (tag : ℕ) → ℕ
+kind_of tag = get_or [ 1, 1, 2, 1, 1, 1, 3, 3, 3, 3, 4, 5, 5, 5, 6, 6, 6 ] tag 0
+
+abbrev pub DoesTurn : (kind from to inputs outputs : ℕ) → Type 0
+DoesTurn kind from to inputs outputs =
+    ((kind ≡ 5) × (inputs ≡ from) × (outputs ≡ to)) ⊎ ((kind ≡ 6) × (inputs ≡ to) × (outputs ≡ from))
+
+-- Whether a value is what a tag of this kind has. `from` and `to` are the numbers of colours of the two spaces.
+abbrev pub DoesFit : (kind from to : ℕ) → Value → Type 0
+DoesFit kind from to (Colour _ _ _) = kind ≡ 1
+DoesFit kind from to (Matrix _) = kind ≡ 2
+DoesFit kind from to (Light _) = kind ≡ 3
+DoesFit kind from to (Registered _ _ _ _) = kind ≡ 4
+DoesFit kind from to (Old it) = DoesTurn kind from to it.inputs it.outputs
+DoesFit kind from to (New it) = DoesTurn kind from to it.inputs it.outputs
+
+abbrev pub DoAllFit : (from to : ℕ) (it : Value) (tags : List ℕ) → Type 0
+DoAllFit from to it [] = ⊤
+DoAllFit from to it (t ∷ ts) = DoesFit (kind_of t) from to it × DoAllFit from to it ts
+
+abbrev pub AreFields : (from to : ℕ) → List Field → Type 0
+AreFields from to [] = ⊤
+AreFields from to (it ∷ rest) =
+    ((1 ≤ length it.tags) × DoAllFit from to it.value it.tags × IsValue it.value) × AreFields from to rest
+
+-- The number of entries for fields. One value can have several.
+abbrev pub count : List Field → ℕ
+count [] = 0
+count (it ∷ rest) = length it.tags + count rest
+
+abbrev pub all_tags : List Field → List ℕ
+all_tags [] = []
+all_tags (it ∷ rest) = it.tags ++ all_tags rest
+
+abbrev pub none : ℕ → List Bool
+none zero = []
+none (suc n) = false ∷ none n
+
+-- No tag is there twice. `seen` says which ones came before.
+abbrev pub AreNew : (seen : List Bool) (tags : List ℕ) → Type 0
+AreNew seen [] = ⊤
+AreNew seen (t ∷ ts) = (get_or seen t true ≡ false) × AreNew (set seen t true) ts
+
+abbrev pub IsSound : Profile → Type 0
+IsSound p =
+    ((p.version ≡ 2) ⊎ (p.version ≡ 4)) × (p.minor ≤ 64) × (p.intent ≤ 3) × (count p.fields ≤ 17) × AreNew (none 17) (all_tags p.fields)
+    × AreFields (channels p.space) (channels p.connection) p.fields
+
+-- ---------------------------------------------------------------- the bytes of a profile
+
+-- Every part starts at a multiple of four bytes.
+abbrev pub padded : List ℕ → List ℕ
+padded v = v ++ zeros ((4 - length v % 4) % 4)
+
+-- Name `n` of a list of names with four letters each.
+abbrev pub letters : (list : List ℕ) (n : ℕ) → List ℕ
+letters list n = take 4 (drop (4 * n) list)
+
+abbrev pub numbers16 : List ℕ → List ℕ
+numbers16 [] = []
+numbers16 (n ∷ ns) = big16 n ++ numbers16 ns
+
+abbrev pub numbers32 : List ℕ → List ℕ
+numbers32 [] = []
+numbers32 (n ∷ ns) = big32 n ++ numbers32 ns
+
+abbrev pub curve : Curve → List ℕ
+curve (Points points) = padded (bytes "curv" ++ ([ 0, 0, 0, 0 ] ++ (big32 (length points) ++ numbers16 points)))
+curve (Formula kind values) = padded (bytes "para" ++ ([ 0, 0, 0, 0, 0 ] ++ ([ kind ] ++ ([ 0, 0 ] ++ numbers32 values))))
+
+abbrev pub curves : List Curve → List ℕ
+curves [] = []
+curves (it ∷ rest) = curve it ++ curves rest
+
+abbrev pub table : Table → List ℕ
+table it = padded
+    (cond it.wide (bytes "mft2") (bytes "mft1") ++ ([ 0, 0, 0, 0 ]
+      ++ ([ it.inputs, it.outputs, it.grid, 0 ] ++ (numbers32 it.matrix
+      ++ (cond it.wide (big16 it.before ++ big16 it.after) [] ++ it.numbers)))))
+
+abbrev pub is_empty : List ℕ → Bool
+is_empty [] = true
+is_empty (_ ∷ _) = false
+
+abbrev pub points : Steps → List ℕ
+points it = cond (is_empty it.grid) [] (padded (it.grid ++ ([ width it.wide, 0, 0, 0 ] ++ it.numbers)))
+
+-- Where a step is, or 0 if it is missing.
+abbrev pub place : (step : List ℕ) (at : ℕ) → List ℕ
+place step at = big32 (cond (is_empty step) 0 at)
+
+abbrev pub steps : Steps → List ℕ
+steps it =
+    let b = curves it.b in
+    let matrix = numbers32 it.matrix in
+    let m = curves it.m in
+    let table = points it in
+    let a = curves it.a in
+    cond it.back (bytes "mBA ") (bytes "mAB ") ++ ([ 0, 0, 0, 0, it.inputs, it.outputs, 0, 0 ]
+      ++ (place b 32
+      ++ (place matrix (32 + length b)
+      ++ (place m (32 + length (b ++ matrix))
+      ++ (place table (32 + length (b ++ (matrix ++ m)))
+      ++ (place a (32 + length (b ++ (matrix ++ (m ++ table))))
+      ++ (b ++ (matrix ++ (m ++ (table ++ a))))))))))
+
+abbrev pub value : Value → List ℕ
+value (Colour x y z) = bytes "XYZ " ++ ([ 0, 0, 0, 0 ] ++ (big32 x ++ (big32 y ++ big32 z)))
+value (Matrix numbers) = bytes "sf32" ++ ([ 0, 0, 0, 0 ] ++ numbers32 numbers)
+value (Light it) = curve it
+value (Registered colours light matrix full) = bytes "cicp" ++ [ 0, 0, 0, 0, colours, light, matrix, full ]
+value (Old it) = table it
+value (New it) = steps it
+
+-- A name as text of two bytes for each letter.
+abbrev pub wide : List ℕ → List ℕ
+wide [] = []
+wide (b ∷ rest) = 0 ∷ b ∷ wide rest
+
+-- The name in the form of older profiles, with empty texts in two other forms after it, and as a list of one language.
+abbrev pub short_name : List ℕ → List ℕ
+short_name name = padded (bytes "desc" ++ ([ 0, 0, 0, 0 ] ++ (big32 (length name + 1) ++ (name ++ zeros 79))))
+
+abbrev pub long_text : List ℕ → List ℕ
+long_text name =
+    bytes "mluc" ++ ([ 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 12 ] ++ (bytes "enUS" ++ (big32 (length name * 2) ++ (big32 28 ++ wide name))))
+
+abbrev pub long_name : List ℕ → List ℕ
+long_name name = padded (long_text name)
+
+abbrev pub name : (version : ℕ) → List ℕ → List ℕ
+name version text = cond (ltb version 4) (short_name text) (long_name text)
+
+abbrev pub rights : (version : ℕ) → List ℕ
+rights version = cond (ltb version 4) (padded (bytes "text" ++ ([ 0, 0, 0, 0 ] ++ (bytes "Unknown" ++ [ 0 ])))) (long_name (bytes "Unknown"))
+
+abbrev pub entry : (tag : List ℕ) (at len : ℕ) → List ℕ
+entry tag at len = tag ++ (big32 at ++ big32 len)
+
+abbrev pub entries : (tags : List ℕ) (at len : ℕ) → List ℕ
+entries [] at len = []
+entries (t ∷ ts) at len = entry (letters TAGS t) at len ++ entries ts at len
+
+-- The entries of all fields, whose values are one after the other from `at`, and those values.
+abbrev pub lists : List Field → (at : ℕ) → List ℕ
+lists [] at = []
+lists (it ∷ rest) at = entries it.tags at (length (value it.value)) ++ lists rest (at + length (value it.value))
+
+abbrev pub values : List Field → List ℕ
+values [] = []
+values (it ∷ rest) = value it.value ++ values rest
+
+abbrev pub header : (p : Profile) (size : ℕ) → List ℕ
+header p size =
+    big32 size ++ (zeros 4 ++ ([ p.version, p.minor, 0, 0 ]
+      ++ (letters CLASSES p.class ++ (letters SPACES p.space ++ (letters SPACES p.connection
+      ++ (zeros 12 ++ (bytes "acsp" ++ (zeros 27 ++ ([ p.intent ]
+      ++ ([ 0, 0, 246, 214, 0, 1, 0, 0, 0, 0, 211, 45 ] ++ zeros 48))))))))))
+
+-- Where the values start: after the header and the list of fields, which has two fields more, for the name and the rights.
+abbrev pub start : Profile → ℕ
+start p = 132 + 12 * (count p.fields + 2)
+
+abbrev pub title : Profile → List ℕ
+title p = name p.version (text_of NAMES p.name)
+
+abbrev pub all_lists : Profile → List ℕ
+all_lists p =
+    let at = start p + length (title p) in
+    entry (bytes "desc") (start p) (length (title p)) ++ (entry (bytes "cprt") at (length (rights p.version))
+      ++ lists p.fields (at + length (rights p.version)))
+
+abbrev pub all_values : Profile → List ℕ
+all_values p = title p ++ (rights p.version ++ values p.fields)
+
+abbrev pub write : Profile → List ℕ
+write p =
+    header p (start p + length (all_values p)) ++ (big32 (count p.fields + 2) ++ (all_lists p ++ all_values p))
+
+-- A clean profile.
+abbrev pub IsTidy : List ℕ → Type 0
+IsTidy out = (p : Profile) × IsSound p × (out ≡ write p)

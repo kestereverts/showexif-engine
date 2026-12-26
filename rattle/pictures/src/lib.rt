@@ -1,0 +1,186 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The flattened picture that most Photoshop files hold, as a PNG file.
+
+#![total]
+
+mod colour;
+mod png;
+mod rows;
+
+use base::bytes::{exact, starts_at, tail, u64_at};
+use colour::Colours;
+use rows::Rows;
+
+ghost { from Rattle.core.specs.Numbers.Bits use of_big_endian };
+
+/// Larger pictures become smaller by a whole factor. A screen shows no more than this anyway.
+const MOST_PIXELS: u64 = 16_000_000;
+/// Photoshop makes no larger ones.
+const LONGEST_SIDE: usize = 300_000;
+/// By this factor even the largest picture is small enough.
+const MOST_SMALLER: usize = 75;
+
+/// The size of a picture, and of what it becomes.
+#[derive(Clone, Copy)]
+struct Shape {
+    width: usize,
+    height: usize,
+    /// How many bits a pixel of one channel has: 1, 8, 16 or 32.
+    depth: usize,
+    factor: usize,
+    /// The size that it becomes.
+    w: usize,
+    h: usize,
+    /// Whether a pixel becomes the average of those that it stands for, and not one of them.
+    average: bool,
+    ghost depths: { (depth ≡ 1) ⊎ (depth ≡ 8) ⊎ (depth ≡ 16) ⊎ (depth ≡ 32) },
+    ghost sides: { (0 < width) × (width ≤ 300000) × (0 < height) × (height ≤ 300000) },
+    ghost factors: { (0 < factor) × (factor ≤ 75) },
+    ghost smaller: { (w ≡ width / factor) × (h ≡ height / factor) },
+    ghost pixels: { (0 < w) × (0 < h) × (h ≤ 300000) × (w * h ≤ 16000000) },
+}
+impl Shape {
+    fn new(width: usize, height: usize, depth: usize, average: bool) -> Option<Shape>
+        ensures { (s : types.Shape) → result ≡ Some s → (s.width ≡ width) × (s.height ≡ height) }
+    {
+        if width == 0 || height == 0 || width > LONGEST_SIDE || height > LONGEST_SIDE {
+            return None;
+        }
+        if depth != 1 && depth != 8 && depth != 16 && depth != 32 {
+            return None;
+        }
+        let mut factor: usize = 1;
+        // inv: (0 < .factor) × (.factor ≤ 75)
+        // size: 75 - .factor
+        'factor: while factor < MOST_SMALLER && (width / factor) as u64 * (height / factor) as u64 > MOST_PIXELS {
+            factor += 1;
+        }
+        // Only a picture that is far too long is less than a pixel wide by then, and those are too small for a factor.
+        let (w, h) = (width / factor, height / factor);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        Some(Shape { width, height, depth, factor, w, h, average })
+    }
+    /// How many bytes a row of one channel has.
+    fn row_size(&self) -> usize
+        ensures { self.now.width * self.now.depth ≤ 8 * result }
+    {
+        (self.width * self.depth).div_ceil(8)
+    }
+}
+
+/// The flattened picture as a PNG file. None if Photoshop did not store one, or if it uses a rare way to store it.
+pub fn picture(d: &[u8]) -> Option<Vec<u8>>
+    ensures { (png : List ℕ) → result ≡ Some png → specs.IsPicture d.now png }
+{
+    if !starts_at(d, 0, b"8BPS\0") {
+        return None;
+    }
+    let large = base::bytes::at(d, 5) == 2;
+    let channels = number16(d, 12)?;
+    let height = number32(d, 14)?;
+    let width = number32(d, 18)?;
+    let depth = number16(d, 22)?;
+    let mode = number16(d, 24)?;
+    // Averages would mix up the numbers of colours in a palette.
+    let shape = Shape::new(width, height, depth, mode != 2)?;
+    if (depth == 1) != (mode == 0) {
+        return None;
+    }
+    let palette = sized(d, 26)?;
+    let at = 30 + palette.len();
+    let resources = sized(d, at)?;
+    if let Some(v) = resource(resources, 1057) {
+        // Saved without a flattened picture: what is there is blank.
+        if v.len() > 4 && v[4] == 0 {
+            return None;
+        }
+    }
+    let at = at + 4 + resources.len();
+    let (sections, wide) = if large { (u64_at(d, at, true)?, 8) } else { (number32(d, at)? as u64, 4) };
+    let left = tail(d, at.checked_add(wide)?);
+    if sections > left.len() as u64 {
+        return None;
+    }
+    let data = tail(left, sections as usize);
+
+    let (used, colours) = match mode {
+        2 => (1, Colours::Palette),
+        3 => (3, Colours::Rgb),
+        4 => (4, Colours::Ink),
+        7 => if channels > 3 { (4, Colours::Ink) } else if channels == 3 { (3, Colours::Ink) } else { (1, Colours::Grey) },
+        9 => (3, Colours::Lab),
+        _ => (1, Colours::Grey),
+    };
+    if channels < used || (mode == 2 && palette.len() < 768) {
+        return None;
+    }
+    let mut rows = Rows::new(data, &shape, channels, used, large)?;
+    let size = shape.w * shape.h;
+    let mut samples = Vec::with_capacity(used * size);
+    // inv: length .samples ≡ .channel * .size
+    'channels: for channel in 0..used {
+        rows.read_channel(&shape, &mut samples)?;
+    }
+    // A profile only fits the numbers when they are not converted.
+    let space: &[u8] = match mode {
+        1 => b"GRAY",
+        2 => b"RGB ",
+        3 => b"RGB ",
+        _ => b"",
+    };
+    let profile = if depth == 32 || space.is_empty() { None } else { profile(resources, space) };
+    let pixels = colour::lines(samples, used, colours, palette, shape.w, shape.h);
+    prove! { length pixels ≤ 48300000 };
+    let png = png::png(shape.w, shape.h, colours.count(), &pixels, profile);
+    prove! { length png ≤ 48400000 + 2 * length d.now };
+    Some(png)
+}
+
+fn number16(d: &[u8], at: usize) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → n < 2 ^ 16 }
+{
+    let [a, b] = exact(d, at, 2)? else { return None };
+    Some(u16::from_be_bytes([*a, *b]) as usize)
+}
+fn number32(d: &[u8], at: usize) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → n ≡ specs.number d.now at }
+{
+    let [a, b, c, e] = exact(d, at, 4)? else { return None };
+    Some(u32::from_be_bytes([*a, *b, *c, *e]) as usize)
+}
+/// A part of the file that has its size in front.
+fn sized(d: &[u8], at: usize) -> Option<&[u8]>
+    ensures { (b : _) → result ≡ Some b → at + 4 + length b.now ≤ length d.now }
+{
+    let size = number32(d, at)?;
+    exact(d, at.checked_add(4)?, size)
+}
+
+fn profile<'a>(resources: &'a [u8], space: &[u8]) -> Option<&'a [u8]>
+    ensures { (b : _) → result ≡ Some b → length b.now ≤ length resources.now }
+{
+    let v = resource(resources, 1039)?;
+    if starts_at(v, 16, space) { Some(v) } else { None }
+}
+/// A block of the section with resources.
+fn resource(d: &[u8], wanted: usize) -> Option<&[u8]>
+    ensures { (b : _) → result ≡ Some b → length b.now ≤ length d.now }
+{
+    let mut at = 0;
+    // size: length .d - .at
+    'blocks: while at < d.len() {
+        let kind = number16(d, at.checked_add(4)?)?;
+        // The name has an even size, with its length in front.
+        let name = *d.get(at.checked_add(6)?)? as usize;
+        let start = at.checked_add(7 + name + (1 - name % 2))?;
+        let v = sized(d, start)?;
+        if kind == wanted {
+            return Some(v);
+        }
+        at = start.checked_add(4)?.checked_add(v.len())?.checked_add(v.len() % 2)?;
+    }
+    None
+}

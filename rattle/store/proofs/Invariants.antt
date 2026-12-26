@@ -1,0 +1,294 @@
+-- Written by invariants.ts, from the comments above the loops in src/. Do not edit.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, cond, drop, eqb, false, length, ltb, leb, max, min, not, pos, take, true,
+    ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌,
+    ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, replicate
+from Rattle.store.crate.given use
+    code-impl-Store-read_node-given,
+    code-impl-Store-add_nodes-given,
+    code-impl-Store-read_nodes-given,
+    convert-impl-Store-sprintf-given,
+    convert-impl-Store-width-given,
+    convert-impl-Store-format_one-given,
+    convert-template-given,
+    convert-whole-given,
+    convert-impl-Store-2-unpack-given,
+    convert-impl-Store-2-pack-given,
+    convert-trimmed-given,
+    heap-impl-Store-copy_list-given,
+    heap-impl-Store-copy_members-given,
+    heap-impl-Store-place-given,
+    packed-number-given,
+    packed-section-given,
+    packed-blank-given,
+    packed-impl-Store-new-given,
+    packed-impl-Store-reset-given,
+    packed-impl-Store-number_of-given,
+    packed-impl-Store-table_named-given,
+    tables-impl-Store-read_conv-given,
+    tables-impl-Store-read_tags-given,
+    tables-impl-Store-find_tag-given,
+    tables-impl-Store-infos-given,
+    tables-impl-Store-read_info-given,
+    tables-impl-Store-new_info-given,
+    tables-impl-Store-with_field-given,
+    tables-impl-Store-without_field-given,
+    tables-impl-Store-copy_fields-given,
+    tables-impl-Store-field-given,
+    tables-impl-Store-tag_ids-given,
+    tables-impl-Store-numbered-given,
+    tables-impl-Store-struct_fields-given,
+    values-impl-Store-shared_in-given,
+    values-impl-Store-shared_member-given,
+    values-skip-given
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.store.contracts use Store-Value
+
+abbrev pub code-impl-Store-read_node-size : (MutValue Store-Value) → (MutValue ℕ) → ℕ → ℕ → ℕ
+code-impl-Store-read_node-size _ _ _ depth = depth * 2 + 1
+
+abbrev pub code-impl-Store-read_nodes-size : (MutValue Store-Value) → (MutValue ℕ) → ℕ → ℕ → ℕ → ℕ
+code-impl-Store-read_nodes-size _ _ _ _ depth = depth * 2
+
+abbrev pub tables-impl-Store-read_conv-size : (MutValue Store-Value) → (MutValue ℕ) → ℕ → ℕ
+tables-impl-Store-read_conv-size _ _ depth = depth
+
+abbrev pub values-impl-Store-read_value-size : (MutValue Store-Value) → (MutValue ℕ) → ℕ → ℕ
+values-impl-Store-read_value-size _ _ depth = depth
+
+abbrev pub values-impl-Store-shared_in-size : (MutValue Store-Value) → ℕ → ℕ → ℕ
+values-impl-Store-shared_in-size _ _ depth = depth
+
+abbrev pub code-impl-Store-read_node {𝓁} : code-impl-Store-read_node-given {𝓁, _}
+code-impl-Store-read_node = record {
+  loop-k = λ now. ⊤;
+  captured = λ now. ⊤;
+}
+
+abbrev pub code-impl-Store-add_nodes {𝓁} : code-impl-Store-add_nodes-given {𝓁, _}
+code-impl-Store-add_nodes = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub code-impl-Store-read_nodes {𝓁} : code-impl-Store-read_nodes-given {𝓁, _}
+code-impl-Store-read_nodes = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub convert-impl-Store-sprintf {𝓁} : convert-impl-Store-sprintf-given {𝓁, _}
+convert-impl-Store-sprintf = record {
+  format = λ now. ⊤;
+  format-measure = λ now. length now.format - now.i;
+}
+
+abbrev pub convert-impl-Store-width {𝓁} : convert-impl-Store-width-given {𝓁, _}
+convert-impl-Store-width = record {
+  digits = λ now. ⊤;
+  digits-measure = λ now. length now.f - now.i;
+}
+
+abbrev pub convert-impl-Store-format_one {𝓁} : convert-impl-Store-format_one-given {𝓁, _}
+convert-impl-Store-format_one = record {
+  flags = λ now. ⊤;
+  flags-measure = λ now. length now.f - now.i;
+  sizes = λ now. ⊤;
+  sizes-measure = λ now. length now.f - now.i;
+}
+
+abbrev pub convert-template {𝓁} : convert-template-given {𝓁, _}
+convert-template = record {
+  items = λ now. ⊤;
+  items-measure = λ now. length now.t - now.i;
+  orders = λ now. now.i-initial ≤ now.i;
+  orders-measure = λ now. length now.t - now.i;
+  digits = λ now. now.i-initial ≤ now.i;
+  digits-measure = λ now. length now.t - now.i;
+}
+
+abbrev pub convert-whole {𝓁} : convert-whole-given {𝓁, _}
+convert-whole = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. length now.b - now.i;
+}
+
+abbrev pub convert-impl-Store-2-unpack {𝓁} : convert-impl-Store-2-unpack-given {𝓁, _}
+convert-impl-Store-2-unpack = record {
+  loop-item = λ now. ⊤;
+  numbers = λ now. ⊤;
+  nibbles = λ now. ⊤;
+  bits = λ now. ⊤;
+  floats = λ now. ⊤;
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub convert-impl-Store-2-pack {𝓁} : convert-impl-Store-2-pack-given {𝓁, _}
+convert-impl-Store-2-pack = record {
+  loop-item = λ now. ⊤;
+  numbers = λ now. ⊤;
+  pairs = λ now. ⊤;
+  groups = λ now. ⊤;
+  loop-i = λ now. ⊤;
+  floats = λ now. ⊤;
+  characters = λ now. ⊤;
+}
+
+abbrev pub convert-trimmed {𝓁} : convert-trimmed-given {𝓁, _}
+convert-trimmed = record {
+  last = λ now. ⊤;
+  last-measure = λ now. now.n;
+}
+
+abbrev pub heap-impl-Store-copy_list {𝓁} : heap-impl-Store-copy_list-given {𝓁, _}
+heap-impl-Store-copy_list = record {
+  loop-v = λ now. ⊤;
+}
+
+abbrev pub heap-impl-Store-copy_members {𝓁} : heap-impl-Store-copy_members-given {𝓁, _}
+heap-impl-Store-copy_members = record {
+  loop-m = λ now. ⊤;
+}
+
+abbrev pub heap-impl-Store-place {𝓁} : heap-impl-Store-place-given {𝓁, _}
+heap-impl-Store-place = record {
+  halves = λ now. now.high ≤ length now.members.now;
+  halves-measure = λ now. now.high - now.low;
+}
+
+abbrev pub packed-number {𝓁} : packed-number-given {𝓁, _}
+packed-number = record {
+  groups = λ now. ⊤;
+  groups-measure = λ now. 70 - now.shift;
+}
+
+abbrev pub packed-section {𝓁} : packed-section-given {𝓁, _}
+packed-section = record {
+  loop-_i = λ now. ⊤;
+  loop-size = λ now. ⊤;
+}
+
+abbrev pub packed-blank {𝓁} : packed-blank-given {𝓁, _}
+packed-blank = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub packed-impl-Store-new {𝓁} : packed-impl-Store-new-given {𝓁, _}
+packed-impl-Store-new = record {
+  loop-_i = λ now. ⊤;
+  loop-_i-2 = λ now. ⊤;
+}
+
+abbrev pub packed-impl-Store-reset {𝓁} : packed-impl-Store-reset-given {𝓁, _}
+packed-impl-Store-reset = record {
+  loop-_i = λ now. ⊤;
+  loop-_j = λ now. ⊤;
+}
+
+abbrev pub packed-impl-Store-number_of {𝓁} : packed-impl-Store-number_of-given {𝓁, _}
+packed-impl-Store-number_of = record {
+  halves = λ now. ⊤;
+  halves-measure = λ now. now.high - now.low;
+}
+
+abbrev pub packed-impl-Store-table_named {𝓁} : packed-impl-Store-table_named-given {𝓁, _}
+packed-impl-Store-table_named = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub tables-impl-Store-read_conv {𝓁} : tables-impl-Store-read_conv-given {𝓁, _}
+tables-impl-Store-read_conv = record {
+  loop-_i = λ now. ⊤;
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub tables-impl-Store-read_tags {𝓁} : tables-impl-Store-read_tags-given {𝓁, _}
+tables-impl-Store-read_tags = record {
+  loop-_i = λ now. ⊤;
+  loop-_j = λ now. ⊤;
+  places = λ now. ⊤;
+  places-measure = λ now. length now.tags - now.k;
+}
+
+abbrev pub tables-impl-Store-find_tag {𝓁} : tables-impl-Store-find_tag-given {𝓁, _}
+tables-impl-Store-find_tag = record {
+  halves = λ now. now.high ≤ length now.tags.now;
+  halves-measure = λ now. now.high - now.low;
+}
+
+abbrev pub tables-impl-Store-infos {𝓁} : tables-impl-Store-infos-given {𝓁, _}
+tables-impl-Store-infos = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub tables-impl-Store-read_info {𝓁} : tables-impl-Store-read_info-given {𝓁, _}
+tables-impl-Store-read_info = record {
+  loop-_i = λ now. ⊤;
+  loop-f = λ now. ⊤;
+}
+
+abbrev pub tables-impl-Store-new_info {𝓁} : tables-impl-Store-new_info-given {𝓁, _}
+tables-impl-Store-new_info = record {
+  loop-f = λ now. ⊤;
+}
+
+abbrev pub tables-impl-Store-with_field {𝓁} : tables-impl-Store-with_field-given {𝓁, _}
+tables-impl-Store-with_field = record {
+  loop-g = λ now. ⊤;
+}
+
+abbrev pub tables-impl-Store-without_field {𝓁} : tables-impl-Store-without_field-given {𝓁, _}
+tables-impl-Store-without_field = record {
+  loop-g = λ now. ⊤;
+}
+
+abbrev pub tables-impl-Store-copy_fields {𝓁} : tables-impl-Store-copy_fields-given {𝓁, _}
+tables-impl-Store-copy_fields = record {
+  loop-f = λ now. ⊤;
+}
+
+abbrev pub tables-impl-Store-field {𝓁} : tables-impl-Store-field-given {𝓁, _}
+tables-impl-Store-field = record {
+  loop-g = λ now. ⊤;
+}
+
+abbrev pub tables-impl-Store-tag_ids {𝓁} : tables-impl-Store-tag_ids-given {𝓁, _}
+tables-impl-Store-tag_ids = record {
+  loop-tag = λ now. ⊤;
+}
+
+abbrev pub tables-impl-Store-numbered {𝓁} : tables-impl-Store-numbered-given {𝓁, _}
+tables-impl-Store-numbered = record {
+  loop-x = λ now. ⊤;
+  loop-id = λ now. ⊤;
+  earlier = λ now. now.at ≤ length now.out;
+  earlier-measure = λ now. now.at;
+  loop-x-2 = λ now. ⊤;
+}
+
+abbrev pub tables-impl-Store-struct_fields {𝓁} : tables-impl-Store-struct_fields-given {𝓁, _}
+tables-impl-Store-struct_fields = record {
+  loop-tag = λ now. ⊤;
+}
+
+abbrev pub values-impl-Store-shared_in {𝓁} : values-impl-Store-shared_in-given {𝓁, _}
+values-impl-Store-shared_in = record {
+  keys = λ now. ⊤;
+  items = λ now. ⊤;
+  pairs = λ now. ⊤;
+  pairs-measure = λ now. length now.items - now.k;
+}
+
+abbrev pub values-impl-Store-shared_member {𝓁} : values-impl-Store-shared_member-given {𝓁, _}
+values-impl-Store-shared_member = record {
+  keys = λ now. ⊤;
+  others = λ now. ⊤;
+}
+
+abbrev pub values-skip {𝓁} : values-skip-given {𝓁, _}
+values-skip = record {
+  nested = λ now. ⊤;
+  nested-measure = λ now. now.turns;
+}

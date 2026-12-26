@@ -1,0 +1,508 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! HEIC, HEIF and AVIF: a list of items, such as pictures and metadata, and tables of what and where they are.
+//!
+//! Here it is no list, but the main picture and what it needs, each in a place of its own: its parts, what says how much of it
+//! can be seen through, how far away things are and how bright, and the other one of a pair for two eyes. All others go, also
+//! small ones for a preview, because they can show what was cut away. The writer makes the list and all numbers in it, so
+//! that there is nothing to choose in them. `heif_read` takes the picture out of a file and `heif_write` makes a new one.
+
+use crate::about::{self, About};
+use crate::av1::{Av1, Frame};
+use crate::fail::{Read, fail};
+use crate::gain_map::{Fact, Tone};
+use crate::hevc::Hevc;
+use crate::jpeg::Jpeg;
+use crate::{av1, gain_map, heif_read, heif_write, hevc, jpeg};
+use base::bytes::u16_at;
+
+/// What a file can say about which programs can read it, with four letters each.
+pub const BRANDS: [u8; 60] = *b"heicheixheimheismif1avifaviomiafMiHAMiHBMiHEMiPrMA1AMA1Btmap";
+/// What a helper picture is for, each with a zero after it: transparency by two names, depth by two, and brightness by three.
+pub const USES: [u8; 253] = *b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0urn:mpeg:hevc:2015:auxid:1\0urn:mpeg:mpegB:cicp:systems:auxiliary:depth\0urn:mpeg:hevc:2015:auxid:2\0urn:com:photo:aux:hdrgainmap\0urn:com:apple:photo:2020:aux:hdrgainmap\0urn:com:samsung:photo:2024:aux:hdrgainmap\0";
+/// The colours that a screen can show: its red, green, blue and white, as in the standards BT.709, P3 and BT.2020. In parts of
+/// 50,000, two bytes each, in the order green, blue, red, white.
+pub const SCREENS: [u8; 48] = *b"\x3a\x98\x75\x30\x1d\x4c\x0b\xb8\x7d\x00\x40\x74\x3d\x13\x40\x42\x33\xc2\x86\xc4\x1d\x4c\x0b\xb8\x84\xd0\x3e\x80\x3d\x13\x40\x42\x21\x34\x9b\xaa\x19\x96\x08\xfc\x8a\x48\x39\x08\x3d\x13\x40\x42";
+
+/// The screen with almost these colours, if it is a common one.
+pub(crate) fn screen(v: &[u8]) -> Option<u8> {
+    for n in 0..3u8 {
+        let mut near = true;
+        'colours: for i in 0..8usize {
+            let one = u16_at(v, 2 * i, true)? as i32;
+            let two = u16_at(&SCREENS, 16 * n as usize + 2 * i, true)? as i32;
+            near = near && one - two < 100 && two - one < 100;
+        }
+        if near {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// What a copy is made from.
+#[derive(Drop)]
+pub struct Heif {
+    /// Which of `BRANDS` it is before all, and which others, in the order of the list.
+    pub brand: u8,
+    pub brands: Vec<u8>,
+    /// Colour profiles, in the order in which pictures first have them. Several can have the same.
+    pub profiles: Vec<profile::Profile>,
+    pub main: View,
+    /// The one for the other eye, and whether the main one is for the left eye.
+    pub other: Option<View>,
+    pub is_left: bool,
+}
+/// A picture with its helpers.
+#[derive(Drop)]
+pub struct View {
+    pub picture: Picture,
+    /// At most one of each kind.
+    pub helpers: Vec<Helper>,
+    pub toned: Option<Toned>,
+}
+#[derive(Drop)]
+pub struct Helper {
+    /// Which of `USES`.
+    pub name: u8,
+    /// Whether the colours of the picture were already darkened by it.
+    pub darkens: bool,
+    pub picture: Picture,
+    /// What XMP says about it.
+    pub facts: Vec<Fact>,
+}
+/// The picture once more, made brighter by another one.
+#[derive(Drop)]
+pub struct Toned {
+    pub tone: Tone,
+    pub looks: Style,
+    /// The one that makes it brighter. None if it is the last helper.
+    pub map: Option<Picture>,
+    /// Whether programs are told to choose between the two: 0 for no, 1 for this one before the other, and 2 for after it.
+    pub choice: u8,
+}
+#[derive(Drop)]
+pub struct Picture {
+    pub looks: Style,
+    /// How it is put together, if it is made of parts.
+    pub grid: Option<Grid>,
+    /// All its parts, row by row, or the only one.
+    pub coded: Coded,
+}
+#[derive(Drop)]
+pub struct Grid {
+    /// Less 1. The parts just cover the picture.
+    pub rows: u8,
+    pub columns: u8,
+    /// Of each part.
+    pub looks: Style,
+}
+/// Coded data. Every part has the same settings.
+#[derive(Drop)]
+pub enum Coded {
+    /// For each part its pieces.
+    Slices(Hevc, Vec<Vec<Vec<u8>>>),
+    /// For each part its layers.
+    Layers(Av1, Vec<Vec<Frame>>),
+    Photo(Jpeg),
+}
+/// How a picture looks, in the order in which a program has to follow it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Style {
+    /// Its width and height.
+    pub extent: Option<(u32, u32)>,
+    /// How many colours it has, and how many bits each number has.
+    pub depths: Option<(u8, u8)>,
+    /// The shape of a pixel.
+    pub shape: Option<(u32, u32)>,
+    /// Registered numbers for the colours, the light and the matrix, and whether all values are used.
+    pub coloured: Option<(u8, u8, u8, bool)>,
+    /// Which of the profiles.
+    pub profile: Option<u8>,
+    /// The brightest pixel, and the brightest picture.
+    pub shine: Option<(u16, u16)>,
+    /// The screen that it was made on: which of `SCREENS`, how bright it gets, and how dark in ten-thousandths of that unit.
+    pub screen: Option<(u8, u16, u16)>,
+    /// Which layer to show, and which choice of layers. 65535 is for all.
+    pub layer: Option<u16>,
+    pub choice: Option<u8>,
+    pub clip: Option<Clip>,
+    /// Quarters of a turn against the clock.
+    pub turn: Option<u8>,
+    pub mirror: Option<u8>,
+}
+/// What is cut off: a width, a height, and how far the middle moves to the right and down. Each is a number of pixels, or of
+/// halves of a pixel. Those below zero count from 2^32 downwards.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Clip {
+    pub width: (u32, bool),
+    pub height: (u32, bool),
+    pub right: (u32, bool),
+    pub down: (u32, bool),
+}
+
+// ---------------------------------------------------------------- whether it is sound
+
+/// The most pixels in a row, and more than there will ever be.
+const LARGE: u32 = 200_000;
+
+fn is_signed(n: u32) -> bool
+    ensures { result ≡ true → specs.heif.IsSigned n }
+{
+    n <= LARGE || n >= 0xffff_ffff - LARGE
+}
+/// Whether these go up.
+fn are_brands(list: &[u8]) -> bool
+    ensures { result ≡ true → specs.heif.AreBrands 0 list.now }
+{
+    let mut least: u8 = 0;
+    // inv: specs.heif.AreBrands .least .n-iterator → specs.heif.AreBrands 0 .list.now
+    for &n in list {
+        if n < least || n > 14 {
+            return false;
+        }
+        least = n + 1;
+    }
+    true
+}
+fn is_pair(it: Option<(u32, u32)>, most: u32) -> bool
+    ensures { result ≡ true → specs.heif.IsPair it most }
+{
+    match it {
+        Some(it) => it.0 <= most && it.1 <= most,
+        None => true,
+    }
+}
+fn is_clip(it: Option<Clip>) -> bool
+    ensures { result ≡ true → specs.heif.IsClip it }
+{
+    match it {
+        Some(it) => it.width.0 <= LARGE && it.height.0 <= LARGE && is_signed(it.right.0) && is_signed(it.down.0),
+        None => true,
+    }
+}
+fn is_up_to(it: Option<u8>, most: u8) -> bool
+    ensures { result ≡ true → specs.heif.IsUpTo it most }
+{
+    match it {
+        Some(n) => n <= most,
+        None => true,
+    }
+}
+fn is_painted(it: &Style) -> bool
+    ensures { result ≡ true → specs.heif.IsPainted it.now }
+{
+    let depths = match it.depths {
+        Some(d) => d.0 <= 4 && d.1 <= 16,
+        None => true,
+    };
+    let coloured = match it.coloured {
+        Some(c) => c.0 <= 22 && c.1 <= 18 && c.2 <= 17,
+        None => true,
+    };
+    depths && coloured
+}
+fn is_lit(it: &Style) -> bool
+    ensures { result ≡ true → specs.heif.IsLit it.now }
+{
+    let shine = match it.shine {
+        Some(s) => s.0 <= 10_000 && s.1 <= 10_000,
+        None => true,
+    };
+    let screen = match it.screen {
+        Some(s) => s.0 <= 2 && s.1 <= 10_000 && s.2 <= 50_000,
+        None => true,
+    };
+    shine && screen
+}
+/// `count` is how many profiles there are.
+fn is_style(count: usize, it: &Style) -> bool
+    ensures { result ≡ true → specs.heif.IsStyle count it.now }
+{
+    let profile = match it.profile {
+        Some(n) => (n as usize) < count,
+        None => true,
+    };
+    let layer = match it.layer {
+        Some(n) => n <= 3 || n == 65535,
+        None => true,
+    };
+    profile
+        && layer
+        && is_pair(it.extent, LARGE)
+        && is_pair(it.shape, 10_000)
+        && is_painted(it)
+        && is_lit(it)
+        && is_up_to(it.choice, 3)
+        && is_clip(it.clip)
+        && is_up_to(it.turn, 3)
+        && is_up_to(it.mirror, 1)
+}
+/// The bit that says whether a piece is the first of its picture is set in that one, and in no other.
+fn are_slices(list: &[Vec<u8>]) -> bool
+    ensures { result ≡ true → specs.heif.AreSlices list.now }
+{
+    let mut first = true;
+    // inv: specs.heif.AreMarked .first .v-iterator → specs.heif.AreMarked true .list.now
+    for v in list {
+        let [b, ..] = &v[..] else { return false };
+        if (*b >= 128) != first {
+            return false;
+        }
+        first = false;
+    }
+    !list.is_empty() && list.len() <= 600
+}
+fn are_all_slices(list: &[Vec<Vec<u8>>]) -> bool
+    ensures { result ≡ true → specs.heif.AreAllSlices list.now }
+{
+    // inv: specs.heif.AreAllSlices .it-iterator → specs.heif.AreAllSlices .list.now
+    for it in list {
+        if !are_slices(it) {
+            return false;
+        }
+    }
+    true
+}
+fn are_layers(layers: u8, list: &[Vec<Frame>]) -> bool
+    ensures { result ≡ true → specs.heif.AreLayers layers list.now }
+{
+    // inv: specs.heif.AreLayers .layers .it-iterator → specs.heif.AreLayers .layers .list.now
+    for it in list {
+        if !av1::are_frames(layers, it) {
+            return false;
+        }
+    }
+    true
+}
+fn is_coded(count: usize, it: &Coded) -> bool
+    ensures { result ≡ true → specs.heif.IsCoded count it.now }
+{
+    match it {
+        Coded::Slices(it, parts) => {
+            hevc::is_sound(it) && parts.len() == count && are_all_slices(parts) && hevc::do_match(it, parts)
+        }
+        Coded::Layers(it, parts) => av1::is_sound(it) && parts.len() == count && are_layers(it.layers, parts),
+        Coded::Photo(it) => count == 1 && jpeg::is_sound(it),
+    }
+}
+/// Whether a picture has the size of what is coded, or up to `more` pixels less.
+fn has_size(count: usize, it: &Coded, size: (u32, u32), more: u32) -> bool
+    requires { specs.heif.IsCoded count it.now × (more ≤ 1000) }
+    ensures { result ≡ true → specs.heif.HasSize it.now size more }
+{
+    match it {
+        Coded::Slices(it, _) => hevc::is_size(it, size, more),
+        Coded::Layers(it, _) => av1::is_size(it, size, more),
+        Coded::Photo(it) => it.frame.width as u32 == size.0 && it.frame.height as u32 == size.1,
+    }
+}
+/// Whether this many parts and one more are as wide as the whole, but this many aren't.
+fn does_cover(count: u8, part: u32, all: u32) -> bool
+    requires { part ≤ 200000 }
+    ensures { result ≡ true → specs.heif.DoesCover count part all }
+{
+    let before = count as u32 * part;
+    before < all && all <= before + part
+}
+/// The size of a part without what is cut off, in whole pixels.
+fn part_size(size: (u32, u32), clip: Option<Clip>) -> Option<(u32, u32)>
+    ensures { result ≡ specs.heif.part_size size clip }
+{
+    match clip {
+        None => Some(size),
+        Some(it) => if it.width.1 || it.height.1 { None } else { Some((it.width.0, it.height.0)) },
+    }
+}
+/// Whether the parts of a grid just cover a picture of this size, and are as large as what is coded.
+fn is_covered(count: usize, it: &Grid, whole: Option<(u32, u32)>, coded: &Coded) -> bool
+    requires { specs.heif.IsCoded count coded.now }
+    ensures { result ≡ true → specs.heif.IsCovered it.now whole coded.now }
+{
+    let Some(whole) = whole else { return false };
+    let Some(size) = it.looks.extent else { return false };
+    let Some(part) = part_size(size, it.looks.clip) else { return false };
+    if part.0 > LARGE || part.1 > LARGE || it.looks.turn.is_some() || it.looks.mirror.is_some() {
+        return false;
+    }
+    does_cover(it.columns, part.0, whole.0) && does_cover(it.rows, part.1, whole.1) && has_size(count, coded, size, 0)
+}
+/// Whether a picture that is no grid is as large as it says. Some programs leave out the last pixels of a block.
+fn is_whole(it: &Picture) -> bool
+    requires { specs.heif.IsCoded 1 it.now.coded }
+    ensures { result ≡ true → specs.heif.IsWhole it.now.looks.extent it.now.coded }
+{
+    match it.looks.extent {
+        None => true,
+        Some(size) => has_size(1, &it.coded, size, 63),
+    }
+}
+fn is_picture(count: usize, it: &Picture) -> bool
+    ensures { result ≡ true → specs.heif.IsPicture count it.now }
+{
+    if !is_style(count, &it.looks) {
+        return false;
+    }
+    match &it.grid {
+        None => is_coded(1, &it.coded) && is_whole(it),
+        Some(g) => {
+            let parts = (g.rows as usize + 1) * (g.columns as usize + 1);
+            is_style(count, &g.looks) && is_coded(parts, &it.coded) && is_covered(parts, g, it.looks.extent, &it.coded)
+        }
+    }
+}
+/// What a helper is for: transparency, depth and brightness.
+fn use_of(name: u8) -> u8
+    ensures { result ≡ specs.heif.use_of name }
+{
+    if name < 2 {
+        0
+    } else if name < 4 {
+        1
+    } else {
+        2
+    }
+}
+fn are_helpers(count: usize, list: &[Helper]) -> bool
+    ensures { result ≡ true → specs.heif.AreHelpers count 0 list.now }
+{
+    let mut least: u8 = 0;
+    // inv: specs.heif.AreHelpers .count .least .it-iterator → specs.heif.AreHelpers .count 0 .list.now
+    for it in list {
+        let kind = use_of(it.name);
+        if kind < least || it.name > 6 || (it.darkens && it.name > 1) {
+            return false;
+        }
+        if !is_picture(count, &it.picture) || !gain_map::are_facts(&it.facts) {
+            return false;
+        }
+        least = kind + 1;
+    }
+    true
+}
+fn is_toned(count: usize, it: &Option<Toned>) -> bool
+    ensures { result ≡ true → specs.heif.IsToned count it.now }
+{
+    let Some(it) = it else { return true };
+    let map = match &it.map {
+        Some(it) => is_picture(count, it),
+        None => true,
+    };
+    map && it.choice <= 2 && is_style(count, &it.looks) && gain_map::is_tone(&it.tone)
+}
+fn is_view(count: usize, it: &View) -> bool
+    ensures { result ≡ true → specs.heif.IsView count it.now }
+{
+    is_picture(count, &it.picture)
+        && are_helpers(count, &it.helpers)
+        && is_toned(count, &it.toned)
+        && is_same_size(&it.toned, it.picture.looks.extent)
+}
+/// Whether the brighter picture is as large as the first one, if it says so.
+fn is_same_size(it: &Option<Toned>, size: Option<(u32, u32)>) -> bool
+    ensures { result ≡ true → specs.heif.IsSameSize it.now size }
+{
+    let Some(it) = it else { return true };
+    let Some(own) = it.looks.extent else { return true };
+    match size {
+        None => false,
+        Some(size) => own.0 == size.0 && own.1 == size.1,
+    }
+}
+
+// Each profile is there for something, and their order says nothing: the first picture with one has the first, and each other
+// one that comes up for the first time is the next. These functions give how many came up so far, and none if that isn't so.
+
+fn seen_style(seen: usize, it: &Style) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → specs.heif.IsNext seen it.now.profile × (n ≡ specs.heif.after seen it.now.profile) }
+{
+    let Some(n) = it.profile else { return Some(seen) };
+    if n as usize > seen || seen > 100 {
+        return None;
+    }
+    Some(if n as usize == seen { seen + 1 } else { seen })
+}
+fn seen_picture(seen: usize, it: &Picture) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → specs.heif.IsNextPicture seen it.now × (n ≡ specs.heif.after_picture seen it.now) }
+{
+    let seen = seen_style(seen, &it.looks)?;
+    match &it.grid {
+        None => Some(seen),
+        Some(g) => seen_style(seen, &g.looks),
+    }
+}
+fn seen_helpers(seen: usize, list: &[Helper]) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → specs.heif.AreNext seen list.now × (n ≡ specs.heif.after_helpers seen list.now) }
+{
+    let mut now = seen;
+    // inv: (specs.heif.AreNext .now .it-iterator → specs.heif.AreNext .seen .list.now)
+    //      × (specs.heif.after_helpers .now .it-iterator ≡ specs.heif.after_helpers .seen .list.now)
+    for it in list {
+        now = seen_picture(now, &it.picture)?;
+    }
+    Some(now)
+}
+fn seen_toned(seen: usize, it: &Option<Toned>) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → specs.heif.IsNextToned seen it.now × (n ≡ specs.heif.after_toned seen it.now) }
+{
+    let Some(it) = it else { return Some(seen) };
+    let seen = seen_style(seen, &it.looks)?;
+    match &it.map {
+        None => Some(seen),
+        Some(map) => seen_picture(seen, map),
+    }
+}
+fn seen_view(seen: usize, it: &View) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → specs.heif.IsNextView seen it.now × (n ≡ specs.heif.after_view seen it.now) }
+{
+    let seen = seen_picture(seen, &it.picture)?;
+    let seen = seen_helpers(seen, &it.helpers)?;
+    seen_toned(seen, &it.toned)
+}
+fn seen_all(it: &Heif) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → specs.heif.IsNextAll it.now × (n ≡ specs.heif.after_all it.now) }
+{
+    let seen = seen_view(0, &it.main)?;
+    match &it.other {
+        None => Some(seen),
+        Some(other) => seen_view(seen, other),
+    }
+}
+fn are_profiles(list: &[profile::Profile]) -> bool
+    ensures { result ≡ true → specs.heif.AreProfiles list.now }
+{
+    // inv: specs.heif.AreProfiles .it-iterator → specs.heif.AreProfiles .list.now
+    for it in list {
+        if !profile::is_sound(it) {
+            return false;
+        }
+    }
+    true
+}
+fn is_sound(it: &Heif) -> bool
+    ensures { result ≡ true → specs.heif.IsSound it.now }
+{
+    let count = it.profiles.len();
+    let Some(seen) = seen_all(it) else { return false };
+    if seen != count {
+        return false;
+    }
+    let other = match &it.other {
+        Some(it) => is_view(count, it),
+        None => true,
+    };
+    other && it.brand <= 14 && are_brands(&it.brands) && count <= 8 && are_profiles(&it.profiles) && is_view(count, &it.main)
+}
+
+pub(crate) fn clean(d: &[u8], about: &About) -> Read<Vec<u8>>
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.IsCopy types.Heif out }
+{
+    let it = heif_read::read(d)?;
+    if !is_sound(&it) || !about::is_sound(about) {
+        return fail(b"The file has settings that are out of range");
+    }
+    match heif_write::write(&it, about) {
+        Some(out) => Ok(out),
+        None => fail(b"The file is too large"),
+    }
+}

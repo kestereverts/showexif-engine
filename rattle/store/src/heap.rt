@@ -1,0 +1,344 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Texts, and the lists that hold everything else.
+
+use crate::{EMPTY, Function, MOST_ITEMS, MOST_TEXT, PACKED, Store, Text, V};
+use base::bytes::{copy, order, part};
+use base::floats::{F, Number};
+use std::cmp::Ordering;
+
+impl Store {
+    pub fn bytes(&self, t: Text) -> &[u8] {
+        if t.at >= PACKED {
+            part(self.blob(), (t.at - PACKED) as usize, t.len as usize)
+        } else {
+            part(&self.heap, t.at as usize, t.len as usize)
+        }
+    }
+    pub fn copy(&self, t: Text) -> Vec<u8> {
+        copy(self.bytes(t))
+    }
+    pub fn is(&self, t: Text, what: &[u8]) -> bool {
+        self.bytes(t) == what
+    }
+    /// Keeps a text for as long as the file is read.
+    pub fn keep(&mut self, d: &[u8]) -> Text {
+        let at = self.heap.len();
+        if d.is_empty() || at >= MOST_TEXT || d.len() >= MOST_TEXT {
+            if !d.is_empty() {
+                self.full = true;
+            }
+            return EMPTY;
+        }
+        self.heap.extend_from_slice(d);
+        Text { at: at as u32, len: d.len() as u32 }
+    }
+    pub fn text(&mut self, d: &[u8]) -> V {
+        V::Str(self.keep(d))
+    }
+    /// A part of a text, cut short where it ends.
+    pub fn slice(&self, t: Text, from: usize, len: usize) -> Text {
+        let size = t.len as usize;
+        let from = if from < size { from } else { size };
+        let len = if len < size - from { len } else { size - from };
+        Text { at: t.at.saturating_add(from as u32), len: len as u32 }
+    }
+    /// One text after another. If the first is the last on the heap, it grows where it is, so that a text that is made
+    /// piece by piece isn't copied each time.
+    pub fn join(&mut self, a: Text, b: Text) -> Text {
+        if a.len == 0 {
+            return b;
+        }
+        if b.len == 0 {
+            return a;
+        }
+        let more = self.copy(b);
+        if a.at < PACKED && (a.at as usize).saturating_add(a.len as usize) == self.heap.len() {
+            let added = self.keep(&more);
+            return Text { at: a.at, len: a.len.saturating_add(added.len) };
+        }
+        let mut all = self.copy(a);
+        all.extend_from_slice(&more);
+        self.keep(&all)
+    }
+
+    // ---- The other lists. Each has room for a limited number, beyond which nothing is added.
+
+    fn has_room(&mut self, more: usize) -> bool {
+        self.items = self.items.saturating_add(more);
+        if self.items >= MOST_ITEMS {
+            self.full = true;
+        }
+        self.items < MOST_ITEMS
+    }
+    pub fn cell(&mut self, v: V) -> V {
+        let i = self.cells.len();
+        if !self.has_room(1) || i >= 0xffff_ffff {
+            return V::Undef;
+        }
+        self.cells.push(v);
+        V::Ref(i as u32)
+    }
+    pub fn load(&self, cell: u32) -> V {
+        match self.cells.get(cell as usize) {
+            Some(&v) => v,
+            None => V::Undef,
+        }
+    }
+    pub fn set_cell(&mut self, cell: u32, v: V) {
+        if let Some(x) = self.cells.get_mut(cell as usize) {
+            *x = v;
+        }
+    }
+    /// The number of a new list. Without room it is one that doesn't exist, which reads as empty.
+    pub fn add_list(&mut self, items: Vec<V>) -> u32 {
+        let i = self.lists.len();
+        if !self.has_room(items.len().saturating_add(2)) || i >= 0xffff_ffff {
+            return 0xffff_ffff;
+        }
+        self.lists.push(items);
+        i as u32
+    }
+    pub fn arr(&mut self, items: Vec<V>) -> V {
+        V::Arr(self.add_list(items))
+    }
+    pub fn list(&self, i: u32) -> &[V] {
+        match self.lists.get(i as usize) {
+            Some(l) => l,
+            None => &[],
+        }
+    }
+    pub fn copy_list(&self, i: u32) -> Vec<V> {
+        let mut out = Vec::new();
+        for &v in self.list(i) {
+            out.push(v);
+        }
+        out
+    }
+    pub fn item(&self, i: u32, at: usize) -> V {
+        match self.list(i).get(at) {
+            Some(&v) => v,
+            None => V::Undef,
+        }
+    }
+    pub fn set_list(&mut self, i: u32, items: Vec<V>) {
+        if !self.has_room(items.len()) {
+            return;
+        }
+        if let Some(l) = self.lists.get_mut(i as usize) {
+            *l = items;
+        }
+    }
+    pub fn push(&mut self, i: u32, v: V) {
+        if !self.has_room(1) {
+            return;
+        }
+        if let Some(l) = self.lists.get_mut(i as usize) {
+            l.push(v);
+        }
+    }
+    /// Sets an item, and makes the list longer if need be. False if it would be far too long.
+    pub fn set_item(&mut self, i: u32, at: usize, v: V) -> bool {
+        let len = self.list(i).len();
+        if at >= len {
+            if at > 1_000_000 || !self.has_room(at.saturating_sub(len)) {
+                return false;
+            }
+            self.resize_list(i, at.saturating_add(1));
+        }
+        if let Some(l) = self.lists.get_mut(i as usize) {
+            if let Some(x) = l.get_mut(at) {
+                *x = v;
+            }
+        }
+        true
+    }
+    pub fn resize_list(&mut self, i: u32, len: usize) {
+        let len = if len < 1_000_002 { len } else { 1_000_002 };
+        if let Some(l) = self.lists.get_mut(i as usize) {
+            l.resize(len, V::Undef);
+        }
+    }
+
+    pub fn hash(&mut self) -> V {
+        let i = self.hashes.len();
+        if !self.has_room(2) || i >= 0xffff_ffff {
+            return V::Hash(0xffff_ffff);
+        }
+        self.hashes.push(Vec::new());
+        V::Hash(i as u32)
+    }
+    pub fn members(&self, i: u32) -> &[(Text, V)] {
+        match self.hashes.get(i as usize) {
+            Some(h) => h,
+            None => &[],
+        }
+    }
+    pub fn copy_members(&self, i: u32) -> Vec<(Text, V)> {
+        let mut out = Vec::new();
+        for &m in self.members(i) {
+            out.push(m);
+        }
+        out
+    }
+    /// Where a key is, or would be, and whether it is there.
+    fn place(&self, i: u32, key: &[u8]) -> (usize, bool) {
+        let members = self.members(i);
+        let mut low = 0;
+        let mut high = members.len();
+        // inv: .high ≤ length .members.now
+        // size: .high - .low
+        'halves: while low < high {
+            let middle = low + (high - low) / 2;
+            match order(self.bytes(members[middle].0), key) {
+                Ordering::Less => low = middle + 1,
+                Ordering::Greater => high = middle,
+                Ordering::Equal => return (middle, true),
+            }
+        }
+        (low, false)
+    }
+    pub fn look(&self, i: u32, key: &[u8]) -> Option<V> {
+        let (at, found) = self.place(i, key);
+        if !found {
+            return None;
+        }
+        match self.members(i).get(at) {
+            Some(&(_, v)) => Some(v),
+            None => None,
+        }
+    }
+    pub fn insert(&mut self, i: u32, key: Text, v: V) {
+        let name = self.copy(key);
+        let (at, found) = self.place(i, &name);
+        if !self.has_room(1) {
+            return;
+        }
+        if let Some(h) = self.hashes.get_mut(i as usize) {
+            if found {
+                if let Some(m) = h.get_mut(at) {
+                    m.1 = v;
+                }
+            } else if at <= h.len() {
+                h.insert(at, (key, v));
+            }
+        }
+    }
+    pub fn put(&mut self, i: u32, key: &[u8], v: V) {
+        let key = self.keep(key);
+        self.insert(i, key, v);
+    }
+    pub fn remove(&mut self, i: u32, key: &[u8]) -> V {
+        let (at, found) = self.place(i, key);
+        if let Some(h) = self.hashes.get_mut(i as usize) {
+            if found && at < h.len() {
+                let (_, v) = h.remove(at);
+                return v;
+            }
+        }
+        V::Undef
+    }
+    pub fn clear_hash(&mut self, i: u32) {
+        if let Some(h) = self.hashes.get_mut(i as usize) {
+            h.clear();
+        }
+    }
+
+    pub fn function(&mut self, f: Function) -> V {
+        let i = self.functions.len();
+        if !self.has_room(1) || i >= 0xffff_ffff {
+            return V::Undef;
+        }
+        self.functions.push(f);
+        V::Code(i as u32)
+    }
+
+    // ---- What values are to Perl
+
+    pub fn truthy(&self, v: V) -> bool {
+        match v {
+            V::Undef => false,
+            V::Int(n) => n != 0,
+            V::Num(n) => n != 0.0,
+            V::Str(t) => t.len != 0 && !self.is(t, b"0"),
+            _ => true,
+        }
+    }
+    /// Adds the text of a value to `out`.
+    pub fn push_text(&self, out: &mut Vec<u8>, v: V) {
+        match v {
+            V::Undef => {}
+            V::Str(t) => out.extend_from_slice(self.bytes(t)),
+            V::Int(n) => base::numbers::push_int(out, n),
+            V::Num(n) => base::floats::push_number(out, n),
+            V::Ref(_) => out.extend_from_slice(b"SCALAR(0x0)"),
+            V::Arr(_) => out.extend_from_slice(b"ARRAY(0x0)"),
+            V::Code(_) => out.extend_from_slice(b"CODE(0x0)"),
+            _ => out.extend_from_slice(b"HASH(0x0)"),
+        }
+    }
+    pub fn text_of(&self, v: V) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.push_text(&mut out, v);
+        out
+    }
+    /// The text of a value, kept.
+    pub fn str(&mut self, v: V) -> Text {
+        match v {
+            V::Str(t) => t,
+            V::Undef => EMPTY,
+            _ => {
+                let t = self.text_of(v);
+                self.keep(&t)
+            }
+        }
+    }
+    /// The value as Perl counts with it.
+    pub fn number(&self, v: V) -> Number {
+        match v {
+            V::Int(n) => Number::Int(n),
+            V::Num(n) => Number::Float(n),
+            V::Str(t) => base::floats::read_number(self.bytes(t)).0,
+            V::Undef => Number::Int(0),
+            _ => Number::Int(1),
+        }
+    }
+    pub fn num(&self, v: V) -> F {
+        self.number(v).float()
+    }
+    pub fn int(&self, v: V) -> i64 {
+        let n = self.number(v);
+        if let V::Str(_) = v {
+            // To Perl the text "inf" is endless as a float, but 0 as a whole number.
+            if !base::floats::is_finite(n.float()) {
+                return 0;
+            }
+        }
+        n.int()
+    }
+    /// A number of bytes or items. Negative ones are 0.
+    pub fn count(&self, v: V) -> usize {
+        base::bytes::size(self.int(v))
+    }
+    pub fn equals(&self, v: V, what: &[u8]) -> bool {
+        match v {
+            V::Str(t) => self.is(t, what),
+            V::Undef => what.is_empty(),
+            _ => self.text_of(v) == what,
+        }
+    }
+    /// The contents of a binary reference, or a plain value itself.
+    pub fn deref(&self, v: V) -> V {
+        match v {
+            V::Ref(c) => self.load(c),
+            _ => v,
+        }
+    }
+    /// A member of a hash, by a name that code has.
+    pub fn member(&self, v: V, key: &[u8]) -> V {
+        match v {
+            V::Hash(h) => self.look(h, key).unwrap_or(V::Undef),
+            _ => V::Undef,
+        }
+    }
+}

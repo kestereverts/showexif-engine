@@ -1,0 +1,616 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Tables of tags. A definition is read from the packed tables when it is first asked for.
+
+use crate::names::field;
+use crate::packed::{byte, offset, signed, small};
+use crate::{EMPTY, Store, Text, V};
+use base::bytes::order;
+use base::floats::F;
+use std::cmp::Ordering;
+
+#[derive(Clone, Copy)]
+pub enum Conv {
+    None,
+    /// A piece of code.
+    Snippet(u32),
+    /// A hash of the tables.
+    Dict(u32),
+    Func(V),
+    /// The first and the number of its conversions.
+    List(u32, u32),
+}
+#[derive(Clone, Copy)]
+pub enum Field {
+    Flag,
+    S(Text),
+    I(i64),
+    C(Conv),
+    Value(V),
+}
+
+/// Settings of a whole table.
+#[derive(Clone, Copy)]
+pub struct Meta {
+    pub g0: Text,
+    pub g1: Text,
+    pub process: Text,
+    pub format: Text,
+    pub prefix: Text,
+    pub namespace: Text,
+    /// Below zero for none.
+    pub priority: i64,
+    pub avoid: bool,
+    pub set_group1: bool,
+    pub first_entry: bool,
+    pub has_namespace: bool,
+    pub allow_reprocess: bool,
+    pub map_format: V,
+    /// Where Nikon keeps the list of offsets of an encrypted block.
+    pub nikon_offsets: i64,
+    pub has_print_conv: bool,
+    pub print_conv: Conv,
+}
+const NO_META: Meta = Meta {
+    g0: EMPTY,
+    g1: EMPTY,
+    process: EMPTY,
+    format: EMPTY,
+    prefix: EMPTY,
+    namespace: EMPTY,
+    priority: -1,
+    avoid: false,
+    set_group1: false,
+    first_entry: false,
+    has_namespace: false,
+    allow_reprocess: false,
+    map_format: V::Undef,
+    nikon_offsets: 0,
+    has_print_conv: false,
+    print_conv: Conv::None,
+};
+
+/// One definition of a tag.
+#[derive(Clone, Copy)]
+pub struct Info {
+    pub id: Text,
+    pub name: Text,
+    pub g0: Text,
+    pub g1: Text,
+    pub table: u32,
+    /// The first and the number of its fields.
+    pub first: u32,
+    pub count: u32,
+}
+const NO_INFO: Info = Info { id: EMPTY, name: EMPTY, g0: EMPTY, g1: EMPTY, table: 0xffff_ffff, first: 0, count: 0 };
+
+/// The definitions under one ID: the first and the number of them, once they are read.
+#[derive(Clone, Copy)]
+pub struct Tag {
+    pub id: Text,
+    at: u32,
+    open: bool,
+    pub first: u32,
+    pub count: u32,
+}
+#[derive(Drop)]
+pub(crate) struct Table {
+    open: bool,
+    meta: Meta,
+    /// Sorted by ID.
+    tags: Vec<Tag>,
+    /// The numbers among the IDs in order, and which tag each is of. For binary data.
+    numbered: Option<Vec<(F, Text)>>,
+}
+impl Table {
+    pub(crate) fn new() -> Table {
+        Table { open: false, meta: NO_META, tags: Vec::new(), numbered: None }
+    }
+}
+/// A structure of XMP. Its fields are definitions too.
+#[derive(Drop)]
+pub(crate) struct Struct {
+    open: bool,
+    name: Text,
+    namespace: Option<Text>,
+    tags: Vec<Tag>,
+}
+impl Struct {
+    pub(crate) fn new() -> Struct {
+        Struct { open: false, name: EMPTY, namespace: None, tags: Vec::new() }
+    }
+}
+
+/// How many tags a table may grow to with those that a file brings. Each has to be put in its place among the others.
+const MOST_TAGS: usize = 20_000;
+/// How deeply conversions nest: a list of code or hashes.
+const DEPTH: usize = 6;
+
+impl Store {
+    // depth: depth
+    fn read_conv(&mut self, from: &mut usize, depth: usize) -> Conv {
+        let blob = self.blob();
+        match byte(blob, from) {
+            1 => Conv::Snippet(small(blob, from)),
+            2 => Conv::Dict(small(blob, from)),
+            3 => Conv::Func(self.read_value(from, DEPTH)),
+            4 => {
+                let count = small(blob, from);
+                let mut found = Vec::new();
+                if depth > 0 {
+                    for _i in 0..count {
+                        if *from >= blob.len() {
+                            break;
+                        }
+                        found.push(self.read_conv(from, depth - 1));
+                    }
+                }
+                let first = offset(self.convs.len());
+                let count = offset(found.len());
+                for &c in &found {
+                    self.convs.push(c);
+                }
+                Conv::List(first, count)
+            }
+            _ => Conv::None,
+        }
+    }
+    pub fn conv_item(&self, first: u32, i: u32) -> Conv {
+        match self.convs.get(first.saturating_add(i) as usize) {
+            Some(&c) => c,
+            None => Conv::None,
+        }
+    }
+
+    /// Reads the IDs of a sorted list of tags, and where each has its definitions.
+    fn read_tags(&mut self, from: &mut usize) -> Vec<Tag> {
+        let blob = self.blob();
+        let count = small(blob, from);
+        let mut tags = Vec::new();
+        let mut id: u32 = 0;
+        for _i in 0..count {
+            if *from >= blob.len() {
+                break;
+            }
+            id = id.saturating_add(small(blob, from));
+            tags.push(Tag { id: self.string(id), at: 0, open: false, first: 0, count: 0 });
+        }
+        let mut sizes = Vec::new();
+        for _j in 0..tags.len() {
+            sizes.push(small(blob, from));
+        }
+        let mut start = offset(*from);
+        let mut k = 0;
+        // size: length .tags - .k
+        'places: while k < tags.len() && k < sizes.len() {
+            tags[k].at = start;
+            start = start.saturating_add(sizes[k]);
+            k += 1;
+        }
+        tags
+    }
+    fn open_table(&mut self, table: u32) {
+        match self.tables.get(table as usize) {
+            Some(t) => {
+                if t.open {
+                    return;
+                }
+            }
+            None => return,
+        }
+        let blob = self.blob();
+        let mut from = self.table_start(table);
+        let mut meta = NO_META;
+        meta.g0 = self.string(small(blob, &mut from));
+        meta.g1 = self.string(small(blob, &mut from));
+        meta.process = self.string(small(blob, &mut from));
+        meta.format = self.string(small(blob, &mut from));
+        meta.prefix = self.string(small(blob, &mut from));
+        meta.namespace = self.string(small(blob, &mut from));
+        meta.priority = signed(blob, &mut from);
+        let flags = small(blob, &mut from);
+        meta.avoid = flags & 1 != 0;
+        meta.set_group1 = flags & 2 != 0;
+        meta.first_entry = flags & 4 != 0;
+        meta.has_namespace = flags & 8 != 0;
+        meta.allow_reprocess = flags & 16 != 0;
+        meta.map_format = self.read_value(&mut from, DEPTH);
+        meta.nikon_offsets = small(blob, &mut from) as i64;
+        if base::bytes::at(blob, from) == 255 {
+            from = from.saturating_add(1);
+        } else {
+            meta.has_print_conv = true;
+            meta.print_conv = self.read_conv(&mut from, DEPTH);
+        }
+        let tags = self.read_tags(&mut from);
+        if let Some(t) = self.tables.get_mut(table as usize) {
+            *t = Table { open: true, meta, tags, numbered: None };
+        }
+    }
+    pub fn meta(&mut self, table: u32) -> Meta {
+        self.open_table(table);
+        match self.tables.get(table as usize) {
+            Some(t) => t.meta,
+            None => NO_META,
+        }
+    }
+    pub fn name_of_table(&self, table: u32) -> Text {
+        self.table_name(table)
+    }
+
+    fn find_tag(&self, tags: &[Tag], id: &[u8]) -> (usize, bool) {
+        let mut low = 0;
+        let mut high = tags.len();
+        // inv: .high ≤ length .tags.now
+        // size: .high - .low
+        'halves: while low < high {
+            let middle = low + (high - low) / 2;
+            match order(self.bytes(tags[middle].id), id) {
+                Ordering::Less => low = middle + 1,
+                Ordering::Greater => high = middle,
+                Ordering::Equal => return (middle, true),
+            }
+        }
+        (low, false)
+    }
+    /// The definitions of a tag: the first and the number of them.
+    pub fn infos(&mut self, table: u32, id: &[u8]) -> (u32, u32) {
+        self.open_table(table);
+        let (i, tag) = match self.tables.get(table as usize) {
+            Some(t) => {
+                let (i, found) = self.find_tag(&t.tags, id);
+                if !found {
+                    return (0, 0);
+                }
+                match t.tags.get(i) {
+                    Some(&tag) => (i, tag),
+                    None => return (0, 0),
+                }
+            }
+            None => return (0, 0),
+        };
+        if tag.open {
+            return (tag.first, tag.count);
+        }
+        let blob = self.blob();
+        let mut from = tag.at as usize;
+        let count = small(blob, &mut from);
+        let first = offset(self.infos.len());
+        let mut done: u32 = 0;
+        for _i in 0..count {
+            if from >= blob.len() {
+                break;
+            }
+            let info = self.read_info(&mut from, tag.id, table);
+            self.infos.push(info);
+            done = done.saturating_add(1);
+        }
+        if let Some(t) = self.tables.get_mut(table as usize) {
+            if let Some(x) = t.tags.get_mut(i) {
+                *x = Tag { id: tag.id, at: tag.at, open: true, first, count: done };
+            }
+        }
+        (first, done)
+    }
+    fn read_info(&mut self, from: &mut usize, id: Text, table: u32) -> Info {
+        let blob = self.blob();
+        let meta = if table == 0xffff_ffff { NO_META } else { self.meta(table) };
+        let mut info = Info { id, name: id, g0: meta.g0, g1: meta.g1, table, first: 0, count: 0 };
+        let mut found = Vec::new();
+        for _i in 0..120u32 {
+            let f = byte(blob, from);
+            if f == 0 {
+                break;
+            }
+            if f == field::Name {
+                info.name = self.string(small(blob, from));
+            } else if f == field::Group0 {
+                info.g0 = self.string(small(blob, from));
+            } else if f == field::Group1 {
+                info.g1 = self.string(small(blob, from));
+            } else {
+                found.push((f, self.read_field(from, f)));
+            }
+        }
+        info.first = offset(self.fields.len());
+        info.count = offset(found.len());
+        for &f in &found {
+            self.fields.push(f);
+        }
+        info
+    }
+    fn read_field(&mut self, from: &mut usize, f: u8) -> Field {
+        let blob = self.blob();
+        match f {
+            field::Description..=field::MediaType | field::ProcessProc..=field::Order | field::Magic => {
+                Field::S(self.string(small(blob, from)))
+            }
+            field::Priority..=field::Unknown
+            | field::IsOffsetValue
+            | field::TagTable
+            | field::StartAt
+            | field::ShiftTo
+            | field::MaxSubdirs
+            | field::DecryptStart
+            | field::DirOffset
+            | field::FixBase => Field::I(signed(blob, from)),
+            field::Condition..=field::FormatCount
+            | field::Start
+            | field::Base
+            | field::OffsetPt
+            | field::Valid
+            | field::FixOffsets => Field::C(self.read_conv(from, DEPTH)),
+            field::Relist..=field::JUMBF_Suffix | field::IgnoreProp => Field::Value(self.read_value(from, DEPTH)),
+            _ => Field::Flag,
+        }
+    }
+
+    /// Adds a definition that isn't in ExifTool's tables, and returns its number.
+    pub fn new_info(&mut self, info: Info, fields: &[(u8, Field)]) -> u32 {
+        let first = offset(self.fields.len());
+        for &f in fields {
+            self.fields.push(f);
+        }
+        let i = offset(self.infos.len());
+        self.infos.push(Info { first, count: offset(fields.len()), ..info });
+        i
+    }
+    /// The start of such a definition.
+    pub fn draft(&mut self, table: u32, id: Text, name: Text) -> Info {
+        let meta = self.meta(table);
+        Info { id, name, g0: meta.g0, g1: meta.g1, table, first: 0, count: 0 }
+    }
+    /// The same definition with one field more, or another value for it.
+    pub fn with_field(&mut self, i: u32, f: u8, x: Field) -> u32 {
+        let info = self.info(i);
+        let mut fields = Vec::new();
+        for &(g, y) in self.fields_of(info) {
+            if g != f {
+                fields.push((g, y));
+            }
+        }
+        fields.push((f, x));
+        self.new_info(info, &fields)
+    }
+    /// The same definition without one of its fields.
+    pub fn without_field(&mut self, i: u32, f: u8) -> u32 {
+        let info = self.info(i);
+        let mut fields = Vec::new();
+        for &(g, y) in self.fields_of(info) {
+            if g != f {
+                fields.push((g, y));
+            }
+        }
+        self.new_info(info, &fields)
+    }
+    /// The same definition under another name.
+    pub fn with_name(&mut self, i: u32, name: Text) -> u32 {
+        let info = self.info(i);
+        let n = offset(self.infos.len());
+        self.infos.push(Info { name, ..info });
+        n
+    }
+    /// Puts a definition in its table, in place of any others with its ID.
+    pub fn add_info(&mut self, table: u32, i: u32) {
+        self.open_table(table);
+        let id = self.info(i).id;
+        let name = self.copy(id);
+        let (at, found) = match self.tables.get(table as usize) {
+            Some(t) => self.find_tag(&t.tags, &name),
+            None => return,
+        };
+        let tag = Tag { id, at: 0, open: true, first: i, count: 1 };
+        if let Some(t) = self.tables.get_mut(table as usize) {
+            t.numbered = None;
+            if found {
+                if let Some(x) = t.tags.get_mut(at) {
+                    *x = tag;
+                }
+            } else if at <= t.tags.len() && t.tags.len() < MOST_TAGS {
+                t.tags.insert(at, tag);
+            }
+        }
+    }
+    pub fn info(&self, i: u32) -> Info {
+        match self.infos.get(i as usize) {
+            Some(&x) => x,
+            None => NO_INFO,
+        }
+    }
+    fn fields_of(&self, info: Info) -> &[(u8, Field)] {
+        let first = info.first as usize;
+        match self.fields.get(first..first.saturating_add(info.count as usize)) {
+            Some(f) => f,
+            None => &[],
+        }
+    }
+    pub fn copy_fields(&self, i: u32) -> Vec<(u8, Field)> {
+        let mut out = Vec::new();
+        for &f in self.fields_of(self.info(i)) {
+            out.push(f);
+        }
+        out
+    }
+    pub fn field(&self, i: u32, f: u8) -> Option<Field> {
+        for &(g, x) in self.fields_of(self.info(i)) {
+            if g == f {
+                return Some(x);
+            }
+        }
+        None
+    }
+    pub fn has(&self, i: u32, f: u8) -> bool {
+        self.field(i, f).is_some()
+    }
+    /// A field that is a text.
+    pub fn field_text(&self, i: u32, f: u8) -> Option<Text> {
+        match self.field(i, f) {
+            Some(Field::S(t)) => Some(t),
+            _ => None,
+        }
+    }
+    pub fn field_int(&self, i: u32, f: u8) -> Option<i64> {
+        match self.field(i, f) {
+            Some(Field::I(n)) => Some(n),
+            _ => None,
+        }
+    }
+    pub fn field_conv(&self, i: u32, f: u8) -> Option<Conv> {
+        match self.field(i, f) {
+            Some(Field::C(c)) => Some(c),
+            _ => None,
+        }
+    }
+    pub fn field_value(&self, i: u32, f: u8) -> V {
+        match self.field(i, f) {
+            Some(Field::Value(v)) => v,
+            _ => V::Undef,
+        }
+    }
+    /// The table that a subdirectory has its tags in.
+    pub fn sub_table(&self, i: u32) -> Option<u32> {
+        let n = self.field_int(i, field::TagTable)?;
+        if n >= 0 && n < 0xffff_ffff { Some(n as u32) } else { None }
+    }
+    pub fn unknown(&self, i: u32) -> i64 {
+        self.field_int(i, field::Unknown).unwrap_or(0)
+    }
+
+    /// The IDs of all tags of a table, in order.
+    pub fn tag_ids(&mut self, table: u32) -> Vec<Text> {
+        self.open_table(table);
+        let mut out = Vec::new();
+        if let Some(t) = self.tables.get(table as usize) {
+            for &tag in &t.tags {
+                out.push(tag.id);
+            }
+        }
+        out
+    }
+    /// The IDs that are numbers, by size. Those below zero, which count from the end, come last.
+    pub fn numbered(&mut self, table: u32) -> Vec<(F, Text)> {
+        self.open_table(table);
+        if let Some(t) = self.tables.get(table as usize) {
+            if let Some(known) = &t.numbered {
+                let mut out = Vec::with_capacity(known.len());
+                for &x in known {
+                    out.push(x);
+                }
+                return out;
+            }
+        }
+        let mut out: Vec<(F, Text)> = Vec::new();
+        for &id in &self.tag_ids(table) {
+            let name = self.bytes(id);
+            if !base::floats::is_float(name) {
+                continue;
+            }
+            let n = base::floats::read_number(name).0.float();
+            // They come in the order of text, so most belong near the end.
+            let mut at = out.len();
+            // inv: .at ≤ length .out
+            // size: .at
+            'earlier: while at > 0 {
+                if rank(out[at - 1].0) <= rank(n) {
+                    break;
+                }
+                at -= 1;
+            }
+            out.insert(at, (n, id));
+        }
+        let mut kept = Vec::with_capacity(out.len());
+        for &x in &out {
+            kept.push(x);
+        }
+        if let Some(t) = self.tables.get_mut(table as usize) {
+            t.numbered = Some(kept);
+        }
+        out
+    }
+
+    fn open_struct(&mut self, i: u32) {
+        match self.structs.get(i as usize) {
+            Some(s) => {
+                if s.open {
+                    return;
+                }
+            }
+            None => return,
+        }
+        let blob = self.blob();
+        let mut from = self.struct_start(i);
+        let name = self.string(small(blob, &mut from));
+        let space = small(blob, &mut from);
+        let namespace = if space > 0 { Some(self.string(space - 1)) } else { None };
+        let tags = self.read_tags(&mut from);
+        if let Some(s) = self.structs.get_mut(i as usize) {
+            *s = Struct { open: true, name, namespace, tags };
+        }
+    }
+    pub fn struct_name(&mut self, i: u32) -> Text {
+        self.open_struct(i);
+        match self.structs.get(i as usize) {
+            Some(s) => s.name,
+            None => EMPTY,
+        }
+    }
+    /// None if the structure doesn't say. An empty one means that its fields have none.
+    pub fn struct_namespace(&mut self, i: u32) -> Option<Text> {
+        self.open_struct(i);
+        match self.structs.get(i as usize) {
+            Some(s) => s.namespace,
+            None => None,
+        }
+    }
+    pub fn struct_fields(&mut self, i: u32) -> Vec<Text> {
+        self.open_struct(i);
+        let mut out = Vec::new();
+        if let Some(s) = self.structs.get(i as usize) {
+            for &tag in &s.tags {
+                out.push(tag.id);
+            }
+        }
+        out
+    }
+    /// The definition of a structure's field.
+    pub fn struct_field(&mut self, i: u32, id: &[u8]) -> Option<u32> {
+        self.open_struct(i);
+        let (at, tag) = match self.structs.get(i as usize) {
+            Some(s) => {
+                let (at, found) = self.find_tag(&s.tags, id);
+                if !found {
+                    return None;
+                }
+                match s.tags.get(at) {
+                    Some(&tag) => (at, tag),
+                    None => return None,
+                }
+            }
+            None => return None,
+        };
+        if tag.open {
+            return Some(tag.first);
+        }
+        let mut from = tag.at as usize;
+        let mut info = self.read_info(&mut from, tag.id, 0xffff_ffff);
+        if self.bytes(info.name) == id && !id.is_empty() {
+            // Without a name of its own, it has its ID's, with a capital.
+            let mut name = base::bytes::copy(id);
+            if let Some(b) = name.first_mut() {
+                *b = b.to_ascii_uppercase();
+            }
+            info.name = self.keep(&name);
+        }
+        let n = offset(self.infos.len());
+        self.infos.push(info);
+        if let Some(s) = self.structs.get_mut(i as usize) {
+            if let Some(x) = s.tags.get_mut(at) {
+                *x = Tag { id: tag.id, at: tag.at, open: true, first: n, count: 1 };
+            }
+        }
+        Some(n)
+    }
+}
+fn rank(n: F) -> F {
+    if n < 0.0 { n + 1e9 } else { n }
+}

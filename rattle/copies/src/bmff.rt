@@ -1,0 +1,123 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The boxes that files of the MPEG family are made of: a length, a kind and contents.
+
+use crate::fail::{Read, damaged, or_damaged};
+use base::bytes::{at, exact, part, u32_at, u64_at};
+
+/// Where a box is.
+#[derive(Clone, Copy)]
+pub(crate) struct Place {
+    /// Where the contents start, and where they end.
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) kind: [u8; 4],
+}
+impl Place {
+    pub(crate) fn is(self, kind: &[u8]) -> bool {
+        self.kind[..] == *kind
+    }
+    pub(crate) fn body(self, d: &[u8]) -> &[u8] {
+        match self.end.checked_sub(self.start) {
+            Some(len) => part(d, self.start, len),
+            None => &[],
+        }
+    }
+}
+/// The box at `from`, which may go no further than `end`.
+fn box_at(d: &[u8], from: usize, end: usize) -> Option<Place>
+    ensures {
+        elim result [ Some b ↦ (from + 8 ≤ b.start) × (b.start ≤ b.end) × (b.end ≤ end) | None ↦ ⊤ ]
+    }
+{
+    if from > end || end - from < 8 {
+        return None;
+    }
+    let size = u32_at(d, from, true)? as usize;
+    let [a, b, c, e] = exact(d, from + 4, 4)? else { return None };
+    let kind = [*a, *b, *c, *e];
+    let mut start = from + 8;
+    let size = match size {
+        0 => end - from,
+        1 => {
+            start = start.checked_add(8)?;
+            usize::try_from(u64_at(d, from + 8, true)?).ok()?
+        }
+        _ => size,
+    };
+    let to = from.checked_add(size)?;
+    if to > end || to < start { None } else { Some(Place { start, end: to, kind }) }
+}
+/// All boxes from `from` to `end`.
+pub(crate) fn boxes(d: &[u8], from: usize, end: usize) -> Read<Vec<Place>> {
+    let mut out: Vec<Place> = Vec::new();
+    let mut at = from;
+    // size: .end - .at
+    'boxes: while at < end {
+        let Some(b) = box_at(d, at, end) else { return damaged() };
+        at = b.end;
+        out.push(b);
+    }
+    Ok(out)
+}
+/// The boxes in another one, after so many bytes.
+pub(crate) fn inside(d: &[u8], b: Place, after: usize) -> Read<Vec<Place>> {
+    boxes(d, or_damaged(b.start.checked_add(after))?, b.end)
+}
+/// The version that a box starts with.
+pub(crate) fn version(d: &[u8], b: Place) -> u8 {
+    at(d, b.start)
+}
+
+/// Reads numbers one after the other. None past the end.
+#[derive(Drop)]
+pub(crate) struct Cursor<'a> {
+    d: &'a [u8],
+    pub(crate) at: usize,
+}
+impl<'a> Cursor<'a> {
+    pub(crate) fn of(d: &'a [u8]) -> Cursor<'a> {
+        Cursor { d, at: 0 }
+    }
+    /// A number of at most 8 bytes, the largest part first.
+    pub(crate) fn number(&mut self, size: usize) -> Option<usize>
+        ensures {
+            (v : _) → result ≡ Some v
+            → (self.new.d ≡ self.old.d) × (self.new.at ≡ self.old.at + size) × (self.new.at ≤ length self.old.d.now)
+        }
+    {
+        let mut n: u64 = 0;
+        for &b in self.bytes(size)? {
+            n = n % 0x100_0000_0000_0000 * 256 + b as u64;
+        }
+        usize::try_from(n).ok()
+    }
+    /// A number of at most four bytes.
+    pub(crate) fn small(&mut self, size: usize) -> Option<u32> {
+        let n = self.number(size)?;
+        u32::try_from(n).ok()
+    }
+    pub(crate) fn u8(&mut self) -> Option<u8> {
+        let n = self.number(1)?;
+        u8::try_from(n).ok()
+    }
+    pub(crate) fn bytes(&mut self, size: usize) -> Option<&'a [u8]>
+        ensures {
+            (v : _) → result ≡ Some v
+            → (self.new.d ≡ self.old.d) × (self.new.at ≡ self.old.at + size) × (self.new.at ≤ length self.old.d.now)
+        }
+    {
+        let v = exact(self.d, self.at, size)?;
+        self.at = self.at.checked_add(size)?;
+        Some(v)
+    }
+    /// All that is left.
+    pub(crate) fn rest(&self) -> &'a [u8] {
+        base::bytes::tail(self.d, self.at)
+    }
+    pub(crate) fn is_done(&self) -> bool
+        ensures { result ≡ false → self.now.at < length self.now.d.now }
+    {
+        self.at >= self.d.len()
+    }
+}

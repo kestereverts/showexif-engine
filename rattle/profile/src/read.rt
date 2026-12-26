@@ -1,0 +1,269 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Takes what decides colours out of a profile. What this gives is checked again, so a mistake here can only lose
+//! something, or put wrong numbers into a table.
+
+use crate::{CLASSES, Curve, Field, NAMES, Profile, SPACES, Steps, TAGS, Table, Value, odd};
+use base::bytes::{at, be16, be32, copy, exact, part, starts_at, trim_end};
+
+type Read<T> = Result<T, Vec<u8>>;
+
+/// The largest profile to look at. Those for printers have a few million bytes.
+const MOST: usize = 32 << 20;
+
+/// Which of these letters are at `from`.
+fn which(list: &[u8], p: &[u8], from: usize) -> Option<u8> {
+    let four = exact(p, from, 4)?;
+    for n in 0..64u8 {
+        if exact(list, 4 * n as usize, 4)? == four {
+            return Some(n);
+        }
+    }
+    None
+}
+fn or_odd<T: Drop>(v: Option<T>) -> Read<T> {
+    match v {
+        Some(v) => Ok(v),
+        None => odd(),
+    }
+}
+/// Whole numbers of 1/65536.
+fn fractions(v: &[u8], from: usize, count: usize) -> Option<Vec<u32>> {
+    let v = exact(v, from, count.checked_mul(4)?)?;
+    let mut out: Vec<u32> = Vec::with_capacity(count);
+    for i in 0..count {
+        out.push(base::bytes::u32_at(v, i.checked_mul(4)?, true)?);
+    }
+    Some(out)
+}
+/// Points between those of a curve with few, so that it has at least 256. Programs draw straight lines between points, so
+/// that changes nothing.
+fn filled(points: Vec<u16>) -> Option<Vec<u16>> {
+    let count = points.len().checked_sub(1)?;
+    if count == 0 || count >= 255 {
+        return Some(points);
+    }
+    let times = (254 / count + 1) as u32;
+    let mut out: Vec<u16> = Vec::new();
+    let mut last: u32 = 0;
+    for (i, &n) in points.iter().enumerate() {
+        let n = n as u32;
+        if i > 0 {
+            for k in 1..times {
+                // Halves go up.
+                let sum = last.checked_mul(times.checked_sub(k)?)?.checked_add(n.checked_mul(k)?)?.checked_add(times / 2)?;
+                out.push((sum / times % 0x1_0000) as u16);
+            }
+        }
+        out.push((n % 0x1_0000) as u16);
+        last = n;
+    }
+    Some(out)
+}
+/// A curve, and how many bytes it takes.
+fn curve(v: &[u8]) -> Option<(Curve, usize)> {
+    match part(v, 0, 4) {
+        b"curv" => {
+            let count = be32(v, 8)?;
+            let len = count.checked_mul(2)?;
+            let numbers = exact(v, 12, len)?;
+            let mut points: Vec<u16> = Vec::with_capacity(count);
+            // Measured curves can go down a little now and then, by chance.
+            let mut most: u16 = 0;
+            for i in 0..count {
+                let n = base::bytes::u16_at(numbers, i.checked_mul(2)?, true)?;
+                most = if n > most { n } else { most };
+                points.push(most);
+            }
+            Some((Curve::Points(filled(points)?), len.checked_add(12)?))
+        }
+        b"para" => {
+            let kind = be16(v, 8)?;
+            let count: usize = match kind {
+                0 => 1,
+                1 => 3,
+                2 => 4,
+                3 => 5,
+                4 => 7,
+                _ => return None,
+            };
+            Some((Curve::Formula(at(v, 9), fractions(v, 12, count)?), 12 + 4 * count))
+        }
+        _ => None,
+    }
+}
+/// The curves for each colour, one after the other at multiples of four bytes. None of them if `from` is 0.
+fn curves(v: &[u8], from: usize, count: usize) -> Option<Vec<Curve>> {
+    let mut out: Vec<Curve> = Vec::new();
+    if from == 0 {
+        return Some(out);
+    }
+    let mut from = from;
+    for _i in 0..count {
+        let (it, len) = curve(base::bytes::tail(v, from))?;
+        out.push(it);
+        from = from.checked_add(len)?.checked_add(3)? / 4 * 4;
+    }
+    Some(out)
+}
+fn table(v: &[u8]) -> Option<Table> {
+    let wide = starts_at(v, 0, b"mft2");
+    let (inputs, outputs, grid) = (at(v, 8), at(v, 9), at(v, 10));
+    let matrix = fractions(v, 12, 9)?;
+    let (before, after, from) = if wide { (be16(v, 48)?, be16(v, 50)?, 52) } else { (256, 256, 48) };
+    if inputs > 4 || outputs > 4 {
+        return None;
+    }
+    let mut points: usize = 1;
+    for _i in 0..inputs {
+        points = points.checked_mul(grid as usize)?;
+    }
+    let curves = (inputs as usize).checked_mul(before)?.checked_add((outputs as usize).checked_mul(after)?)?;
+    let count = points.checked_mul(outputs as usize)?.checked_add(curves)?;
+    let numbers = copy(exact(v, from, if wide { count.checked_mul(2)? } else { count })?);
+    Some(Table { wide, inputs, outputs, grid, matrix, before: (before % 65536) as u16, after: (after % 65536) as u16, numbers })
+}
+fn steps(v: &[u8]) -> Option<Steps> {
+    let back = starts_at(v, 0, b"mBA ");
+    let (inputs, outputs) = (at(v, 8), at(v, 9));
+    if inputs > 4 || outputs > 4 {
+        return None;
+    }
+    // B curves have the colours of the profile, A curves those of the device.
+    let (near, far) = if back { (inputs, outputs) } else { (outputs, inputs) };
+    let b = curves(v, be32(v, 12)?, near as usize)?;
+    let from = be32(v, 16)?;
+    let matrix = if from == 0 { Vec::new() } else { fractions(v, from, 12)? };
+    let m = curves(v, be32(v, 20)?, near as usize)?;
+    let from = be32(v, 24)?;
+    let mut grid: Vec<u8> = Vec::new();
+    let mut numbers: Vec<u8> = Vec::new();
+    let mut wide = false;
+    if from != 0 {
+        let head = exact(v, from, 20)?;
+        wide = at(head, 16) == 2;
+        if !wide && at(head, 16) != 1 {
+            return None;
+        }
+        let mut count = outputs as usize;
+        for &n in part(head, 0, inputs as usize) {
+            count = count.checked_mul(n as usize)?;
+            grid.push(n);
+        }
+        grid.resize(16, 0);
+        numbers = copy(exact(v, from.checked_add(20)?, if wide { count.checked_mul(2)? } else { count })?);
+    }
+    let a = curves(v, be32(v, 28)?, far as usize)?;
+    Some(Steps { back, inputs, outputs, b, matrix, m, grid, wide, numbers, a })
+}
+/// The value of a field, if it is stored in one of the ways that belong to the field.
+fn value(tag: u8, v: &[u8]) -> Option<Value> {
+    let kind = part(v, 0, 4);
+    if tag < 2 || (tag >= 3 && tag < 6) {
+        let n = fractions(v, 8, 3)?;
+        let [x, y, z] = n[..] else { return None };
+        return if kind == b"XYZ " { Some(Value::Colour(x, y, z)) } else { None };
+    }
+    if tag == 2 {
+        return if kind == b"sf32" { Some(Value::Matrix(fractions(v, 8, 9)?)) } else { None };
+    }
+    if tag < 10 {
+        return Some(Value::Light(curve(v)?.0));
+    }
+    if tag == 10 {
+        let [a, b, c, d] = exact(v, 8, 4)? else { return None };
+        return if kind == b"cicp" { Some(Value::Registered(*a, *b, *c, *d)) } else { None };
+    }
+    match kind {
+        b"mft1" | b"mft2" => Some(Value::Old(table(v)?)),
+        b"mAB " | b"mBA " => Some(Value::New(steps(v)?)),
+        _ => None,
+    }
+}
+/// Which of the known names this is. Texts have zeros and spaces behind them, or are in UTF-16.
+fn name(v: &[u8]) -> Option<u8> {
+    let text = match part(v, 0, 4) {
+        b"desc" => copy(exact(v, 12, be32(v, 8)?)?),
+        b"mluc" => {
+            let wide = exact(v, be32(v, 24)?, be32(v, 20)?)?;
+            let mut text: Vec<u8> = Vec::new();
+            let mut i = 0;
+            // size: length .wide - .i
+            'letters: while i < wide.len() {
+                if at(wide, i) != 0 {
+                    return None;
+                }
+                text.push(at(wide, i + 1));
+                i += 2;
+            }
+            text
+        }
+        _ => return None,
+    };
+    let text = trim_end(base::bytes::cut(&text, 0).0);
+    let mut list: &[u8] = &NAMES;
+    for n in 0..=255u8 {
+        let (it, rest) = base::bytes::cut(list, 0);
+        if it == text {
+            return Some(n);
+        }
+        list = rest?;
+    }
+    None
+}
+
+/// What there is of a profile in these bytes. None for data that no program can use as one, and an error for a profile
+/// that is not understood.
+pub fn read(p: &[u8]) -> Read<Option<Profile>> {
+    let Some(size) = be32(p, 0) else { return Ok(None) };
+    if size < 132 || !starts_at(p, 36, b"acsp") {
+        return Ok(None);
+    }
+    let Some(p) = exact(p, 0, size) else { return Ok(None) };
+    let count = or_odd(be32(p, 128))?;
+    if count > 200 || size > MOST {
+        return odd();
+    }
+    let (class, space, connection) = (or_odd(which(&CLASSES, p, 12))?, or_odd(which(&SPACES, p, 16))?, or_odd(which(&SPACES, p, 20))?);
+    let mut it = Profile { version: at(p, 8), minor: at(p, 9), class, space, connection, intent: at(p, 67), name: 0, fields: Vec::new() };
+    if it.version < 4 {
+        it.version = 2;
+    }
+    if it.minor > 0x40 {
+        it.minor = 0x40;
+    }
+    // Where the value of each field was, so that the same value isn't read twice. Together they can't have more bytes than
+    // the profile, or this could be made to take very long.
+    let mut places: Vec<(usize, usize)> = Vec::new();
+    let mut left = size;
+    'fields: for i in 0..count {
+        let e = 132 + 12 * i;
+        let (from, len) = (or_odd(be32(p, e + 4))?, or_odd(be32(p, e + 8))?);
+        if part(p, e, 4) == b"desc" {
+            if let Some(v) = exact(p, from, if len < 1000 { len } else { 1000 }) {
+                it.name = name(v).unwrap_or(0);
+            }
+            continue;
+        }
+        let Some(tag) = which(&TAGS, p, e) else { continue };
+        // A second one is of no use.
+        if it.fields.iter().any(|f| f.tags.contains(&tag)) {
+            continue;
+        }
+        let mut n = 0;
+        // size: length .places - .n
+        'known: while n < places.len() && places[n] != (from, len) {
+            n += 1;
+        }
+        if let Some(f) = it.fields.get_mut(n) {
+            f.tags.push(tag);
+            continue;
+        }
+        let v = or_odd(exact(p, from, len))?;
+        left = or_odd(left.checked_sub(len))?;
+        let value = or_odd(value(tag, v))?;
+        places.push((from, len));
+        it.fields.push(Field { tags: vec![tag], value });
+    }
+    Ok(Some(it))
+}

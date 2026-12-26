@@ -1,0 +1,227 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! What Perl warns of while it runs a conversion. ExifTool turns such a warning into a tag, so it shows in the output.
+
+use crate::Et;
+use crate::named::is_gap;
+use base::bytes::{part, tail};
+use store::code::Node;
+use store::names::{env, op};
+use store::{Notes, Text, V};
+
+/// How many texts are remembered of which Perl warned.
+const MOST_KNOWN: usize = 1000;
+
+/// Whether all of a text is a number to Perl, with or without spaces around it.
+pub(crate) fn is_numeric(t: &[u8]) -> bool {
+    let mut from = 0;
+    let mut to = t.len();
+    // size: length .t - .from
+    'start: while from < t.len() && is_gap(t[from]) {
+        from += 1;
+    }
+    // inv: .to ≤ length .t.now
+    // size: .to
+    'end: while to > from && is_gap(base::bytes::at(t, to - 1)) {
+        to -= 1;
+    }
+    let t = part(t, from, to.saturating_sub(from));
+    let plain = if t.starts_with(b"-") || t.starts_with(b"+") { tail(t, 1) } else { t };
+    base::floats::is_float(t) || plain.eq_ignore_ascii_case(b"inf") || plain.eq_ignore_ascii_case(b"infinity") || plain.eq_ignore_ascii_case(b"nan")
+}
+/// A text as Perl shows it in a warning: the start of it, with marks for what can't be printed.
+fn shown_argument(t: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &b in t {
+        if out.len() >= 56 {
+            out.extend_from_slice(b"...");
+            break;
+        }
+        let mut b = b;
+        if b >= 128 {
+            out.extend_from_slice(b"M-");
+            b &= 127;
+        }
+        match b {
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            12 => out.extend_from_slice(b"\\f"),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            0 => out.extend_from_slice(b"\\0"),
+            _ => {
+                if b < 32 || b == 127 {
+                    out.push(b'^');
+                    out.push(b ^ 64);
+                } else {
+                    out.push(b);
+                }
+            }
+        }
+    }
+    out
+}
+/// What Perl calls an operator that takes numbers. Empty for one that doesn't.
+fn operator(o: u8) -> &'static [u8] {
+    match o {
+        op::add => b"addition (+)",
+        op::sub => b"subtraction (-)",
+        op::mul => b"multiplication (*)",
+        op::div => b"division (/)",
+        op::mod_ => b"modulus (%)",
+        op::pow => b"exponentiation (**)",
+        op::lt => b"numeric lt (<)",
+        op::gt => b"numeric gt (>)",
+        op::le => b"numeric le (<=)",
+        op::ge => b"numeric ge (>=)",
+        op::eq => b"numeric eq (==)",
+        op::ne => b"numeric ne (!=)",
+        op::cmp => b"numeric comparison (<=>)",
+        op::band => b"bitwise and (&)",
+        op::bor => b"bitwise or (|)",
+        op::bxor => b"bitwise xor (^)",
+        op::shl => b"left bitshift (<<)",
+        op::shr => b"right bitshift (>>)",
+        _ => b"",
+    }
+}
+/// The same for one that takes texts.
+fn text_operator(o: u8) -> &'static [u8] {
+    match o {
+        op::seq => b"string eq",
+        op::sne => b"string ne",
+        op::slt => b"string lt",
+        op::sgt => b"string gt",
+        op::sle => b"string le",
+        op::sge => b"string ge",
+        op::scmp => b"string comparison (cmp)",
+        op::cat => b"concatenation (.) or string",
+        _ => b"",
+    }
+}
+
+fn is_fixed(n: Node) -> bool {
+    n.op == op::int || n.op == op::str || n.op == op::float
+}
+
+impl<'f> Et<'f> {
+    /// Notes that a value is used as a number, if it isn't one. `by` is what uses it.
+    pub(crate) fn as_number(&mut self, v: V, by: &[u8]) {
+        let V::Str(t) = v else { return };
+        if is_numeric(self.s.bytes(t)) || self.is_known_text(t) {
+            return;
+        }
+        let new = base::bytes::cat(&[b"Argument \"", &shown_argument(self.s.bytes(t)), b"\" isn't numeric in ", by]);
+        self.doubt(&new);
+    }
+    /// Perl remembers the number of a text, and then doesn't warn of it again.
+    fn is_known_text(&mut self, t: Text) -> bool {
+        // All empty texts are the same one here, so that is remembered per tag.
+        let key = if t.len == 0 { self.converted } else { t };
+        for &known in &self.numbers_of {
+            if known.at == key.at && known.len == key.len {
+                return true;
+            }
+        }
+        if self.numbers_of.len() < MOST_KNOWN {
+            self.numbers_of.push(key);
+        }
+        false
+    }
+    pub(crate) fn as_numbers(&mut self, o: u8, a: V, c: V) {
+        let by = operator(o);
+        if !by.is_empty() {
+            self.as_number(c, by);
+            self.as_number(a, by);
+        }
+    }
+    pub(crate) fn doubt(&mut self, message: &[u8]) {
+        self.warning = Some(self.s.keep(message));
+    }
+    /// Notes that one side of an operator has no value, or both.
+    pub(crate) fn undefined_side(&mut self, o: u8, left: (Node, V), right: (Node, V)) {
+        let numbers = operator(o);
+        let by = if numbers.is_empty() { text_operator(o) } else { numbers };
+        if by.is_empty() {
+            return;
+        }
+        // Perl starts at the right for numbers. The last message counts.
+        let (first, second) = if numbers.is_empty() { (left, right) } else { (right, left) };
+        if !first.1.is_def() {
+            self.undefined(first.0, is_fixed(second.0), by);
+        }
+        if !second.1.is_def() {
+            self.undefined(second.0, is_fixed(first.0), by);
+        }
+    }
+    /// Notes that something without a value was used. Perl gives the name of a variable, but not that of a member of
+    /// another thing, or of an item of a list if there is something else that it could be. Names of variables in functions
+    /// aren't known here, so nothing is said of those.
+    pub(crate) fn undefined(&mut self, n: Node, is_only: bool, by: &[u8]) {
+        let inner = self.s.operand(n, 0);
+        let mut name = Vec::new();
+        match n.op {
+            op::elem => if inner.op != op::derefh {
+                return;
+            },
+            op::lexs => {
+                if n.x as usize != env::s_val {
+                    return;
+                }
+                name = base::bytes::copy(b" $val");
+            }
+            op::index => {
+                let list: &[u8] = match inner.x as usize {
+                    env::a_val => b"val",
+                    env::a_prt => b"prt",
+                    env::a_raw => b"raw",
+                    _ => return,
+                };
+                let at = self.s.operand(n, 1);
+                if inner.op != op::lexa || at.op != op::int {
+                    return;
+                }
+                if is_only {
+                    name = base::bytes::cat(&[b" $", list, b"[", &self.s.text_of(at.value), b"]"]);
+                }
+            }
+            _ => return,
+        }
+        self.doubt(&base::bytes::cat(&[b"Use of uninitialized value", &name, b" in ", by]));
+    }
+    /// The same for what `sprintf` and `pack` noted.
+    pub(crate) fn take_notes(&mut self, notes: &Notes, by: &[u8]) {
+        for &v in &notes.numbers {
+            self.as_number(v, by);
+        }
+        if !notes.message.is_empty() {
+            self.doubt(notes.message);
+        }
+    }
+    /// The number that `hex` (or `oct`, for a base of 8) reads. It stops at the first byte that doesn't fit.
+    pub(crate) fn based_number(&mut self, t: &[u8], base: u64) -> u64 {
+        let mut digits = Vec::new();
+        let mut i = 0;
+        // size: length .t - .i
+        'digits: while i < t.len() {
+            let b = t[i];
+            let gap = b == b'_' && base::bytes::is_hex(base::bytes::at(t, i.saturating_add(1)));
+            i += 1;
+            if gap {
+                continue;
+            }
+            let fits = match base::bytes::hex_value(b) {
+                Some(x) => (x as u64) < base,
+                None => false,
+            };
+            if !fits {
+                let kind: &[u8] = if base == 16 { b"hexadecimal" } else if base == 2 { b"binary" } else { b"octal" };
+                if base != 8 || b == b'8' || b == b'9' {
+                    self.doubt(&base::bytes::cat(&[b"Illegal ", kind, b" digit '", &[b], b"' ignored"]));
+                }
+                break;
+            }
+            digits.push(b);
+        }
+        base::numbers::read_based(&digits, base)
+    }
+}

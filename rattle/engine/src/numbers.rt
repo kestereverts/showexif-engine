@@ -1,0 +1,294 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Numbers in a file, in the byte order of the moment and in all of ExifTool's formats.
+
+use crate::Et;
+use base::bytes::{at, part, size, u16_at, u32_at, u64_at};
+use base::floats::{F, unsigned, whole};
+use store::V;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Format {
+    U8,
+    S8,
+    U16,
+    S16,
+    U16Rev,
+    U32,
+    S32,
+    U32Rev,
+    U64,
+    S64,
+    Rational32u,
+    Rational32s,
+    Rational64u,
+    Rational64s,
+    Fixed16u,
+    Fixed16s,
+    Fixed32u,
+    Fixed32s,
+    Fixed64s,
+    Float,
+    Double,
+    Extended,
+    Str,
+    /// Bytes as they are, in units of this size.
+    Bytes(usize),
+    Unknown,
+}
+pub(crate) fn format(name: &[u8]) -> Format {
+    match name {
+        b"int8u" => Format::U8,
+        b"int8s" => Format::S8,
+        b"int16u" => Format::U16,
+        b"int16s" => Format::S16,
+        b"int16uRev" => Format::U16Rev,
+        b"int32u" | b"ifd" => Format::U32,
+        b"int32s" => Format::S32,
+        b"int32uRev" => Format::U32Rev,
+        b"int64u" | b"ifd64" => Format::U64,
+        b"int64s" => Format::S64,
+        b"rational32u" => Format::Rational32u,
+        b"rational32s" => Format::Rational32s,
+        b"rational64u" => Format::Rational64u,
+        b"rational64s" => Format::Rational64s,
+        b"fixed16u" => Format::Fixed16u,
+        b"fixed16s" => Format::Fixed16s,
+        b"fixed32u" => Format::Fixed32u,
+        b"fixed32s" => Format::Fixed32s,
+        b"fixed64s" => Format::Fixed64s,
+        b"float" => Format::Float,
+        b"double" => Format::Double,
+        b"extended" => Format::Extended,
+        b"string" => Format::Str,
+        b"binary" | b"undef" | b"ue7" | b"utf8" => Format::Bytes(1),
+        b"unicode" => Format::Bytes(2),
+        b"complex" => Format::Bytes(8),
+        _ => Format::Unknown,
+    }
+}
+impl Format {
+    /// The size of one value in bytes. 0 if the format isn't known.
+    pub(crate) fn size(self) -> usize
+        ensures { result ≤ 10 }
+    {
+        match self {
+            Format::U8 | Format::S8 | Format::Str => 1,
+            Format::U16 | Format::S16 | Format::U16Rev | Format::Fixed16u | Format::Fixed16s => 2,
+            Format::U32 | Format::S32 | Format::U32Rev | Format::Rational32u | Format::Rational32s | Format::Fixed32u | Format::Fixed32s | Format::Float => 4,
+            Format::U64 | Format::S64 | Format::Rational64u | Format::Rational64s | Format::Fixed64s | Format::Double => 8,
+            Format::Extended => 10,
+            Format::Bytes(n) => if n <= 8 { n } else { 8 },
+            Format::Unknown => 0,
+        }
+    }
+}
+pub(crate) fn format_size(name: &[u8]) -> usize
+    ensures { result ≤ 10 }
+{
+    format(name).size()
+}
+
+fn s8(n: u8) -> i64 {
+    n.cast_signed() as i64
+}
+fn s16(n: u16) -> i64 {
+    n.cast_signed() as i64
+}
+fn s32(n: u32) -> i64 {
+    n.cast_signed() as i64
+}
+/// Rounded to a number of places, given as a power of ten.
+fn rounded(v: F, places: F) -> F {
+    let half: F = if v < 0.0 { -0.5 } else { 0.5 };
+    (v * places + half).trunc() / places
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn u16(&self, d: &[u8], at: usize) -> Option<u16> {
+        u16_at(d, at, self.big)
+    }
+    pub(crate) fn u32(&self, d: &[u8], at: usize) -> Option<u32> {
+        u32_at(d, at, self.big)
+    }
+    pub(crate) fn u64(&self, d: &[u8], at: usize) -> Option<u64> {
+        u64_at(d, at, self.big)
+    }
+    /// The number at a position that comes from a file, or 0 if it isn't there.
+    pub(crate) fn n16(&self, d: &[u8], at: i64) -> i64
+        ensures low { pos 0 ≤ℤ result }
+        ensures high { result ≤ℤ pos 65535 }
+    {
+        match self.u16(d, base::bytes::place(at)) {
+            Some(n) => n as i64,
+            None => 0,
+        }
+    }
+    pub(crate) fn n32(&self, d: &[u8], at: i64) -> i64
+        ensures low { pos 0 ≤ℤ result }
+        ensures high { result ≤ℤ pos 4294967295 }
+    {
+        match self.u32(d, base::bytes::place(at)) {
+            Some(n) => n as i64,
+            None => 0,
+        }
+    }
+    pub(crate) fn set_order(&mut self, order: &[u8]) -> bool {
+        match order {
+            b"MM" | b"BigEndian" | b"Big-endian" => self.big = true,
+            b"II" | b"LittleEndian" | b"Little-endian" => self.big = false,
+            _ => return false,
+        }
+        true
+    }
+    pub(crate) fn order(&self) -> &'static [u8] {
+        if self.big { b"MM" } else { b"II" }
+    }
+
+    fn push_fraction(&self, out: &mut Vec<u8>, n: i64, d: i64, digits: usize) {
+        if d == 0 {
+            out.extend_from_slice(if n != 0 { b"inf" } else { b"undef" });
+            return;
+        }
+        let v = whole(n) / whole(d);
+        if v < 0.0 || (v == 0.0 && base::floats::is_negative(v)) {
+            out.push(b'-');
+        }
+        base::floats::push_general(out, v, digits, false, false);
+    }
+    /// A fraction of two numbers, if that is the format.
+    fn fraction(&self, out: &mut Vec<u8>, d: &[u8], at: usize, f: Format) -> Option<bool> {
+        let (a, b, digits) = match f {
+            Format::Rational32u => (self.u16(d, at)? as i64, self.u16(d, at.saturating_add(2))? as i64, 7),
+            Format::Rational32s => (s16(self.u16(d, at)?), s16(self.u16(d, at.saturating_add(2))?), 7),
+            Format::Rational64u => (self.u32(d, at)? as i64, self.u32(d, at.saturating_add(4))? as i64, 10),
+            Format::Rational64s => (s32(self.u32(d, at)?), s32(self.u32(d, at.saturating_add(4))?), 10),
+            _ => return Some(false),
+        };
+        self.push_fraction(out, a, b, digits);
+        Some(true)
+    }
+    /// One value of the given format. None when the data ends before it.
+    pub(crate) fn number(&mut self, d: &[u8], at: usize, f: Format) -> Option<V> {
+        let mut t = Vec::new();
+        if self.fraction(&mut t, d, at, f)? {
+            return Some(self.s.text(&t));
+        }
+        match f {
+            Format::U64 => Some(self.whole_number(self.u64(d, at)?)),
+            _ => self.plain_number(d, at, f),
+        }
+    }
+    /// A positive number with all of its digits. The largest ones don't fit in an integer here, so they are texts.
+    pub(crate) fn whole_number(&mut self, n: u64) -> V {
+        if n < 0x8000_0000_0000_0000 {
+            return V::unsigned(n);
+        }
+        let mut t = Vec::new();
+        base::numbers::push_unsigned(&mut t, n);
+        self.s.text(&t)
+    }
+    fn plain_number(&self, d: &[u8], at: usize, f: Format) -> Option<V> {
+        match f {
+            Format::U8 => Some(V::Int(base::bytes::byte(d, at)? as i64)),
+            Format::S8 => Some(V::Int(s8(base::bytes::byte(d, at)?))),
+            Format::U16 => Some(V::Int(self.u16(d, at)? as i64)),
+            Format::S16 => Some(V::Int(s16(self.u16(d, at)?))),
+            Format::U16Rev => Some(V::Int(u16_at(d, at, !self.big)? as i64)),
+            Format::U32 => Some(V::Int(self.u32(d, at)? as i64)),
+            Format::S32 => Some(V::Int(s32(self.u32(d, at)?))),
+            Format::U32Rev => Some(V::Int(u32_at(d, at, !self.big)? as i64)),
+            Format::S64 => Some(V::Int(self.u64(d, at)?.cast_signed())),
+            Format::U64 => Some(V::unsigned(self.u64(d, at)?)),
+            Format::Fixed16u => Some(V::Num(rounded(whole(self.u16(d, at)? as i64) / 256.0, 1000.0))),
+            Format::Fixed16s => Some(V::Num(rounded(whole(s16(self.u16(d, at)?)) / 256.0, 1000.0))),
+            Format::Fixed32u => Some(V::Num(rounded(whole(self.u32(d, at)? as i64) / 65536.0, 1e5))),
+            Format::Fixed32s => {
+                // ExifTool rounds 0 down here, which gives a negative zero.
+                let v = whole(s32(self.u32(d, at)?)) / 65536.0;
+                let half: F = if v > 0.0 { 0.5 } else { -0.5 };
+                Some(V::Num((v * 1e5 + half).trunc() / 1e5))
+            }
+            Format::Fixed64s => {
+                let v = whole(self.u64(d, at)?.cast_signed()) / 4_294_967_296.0;
+                let half: F = if v > 0.0 { 0.5 } else { -0.5 };
+                Some(V::Num((v * 1e10 + half).trunc() / 1e10))
+            }
+            Format::Float => Some(V::Num(base::floats::from_single_bits(self.u32(d, at)?))),
+            Format::Double => Some(V::Num(base::floats::from_bits(self.u64(d, at)?))),
+            Format::Extended => {
+                // In little-endian data ExifTool takes the exponent from after the first two bytes.
+                let (first, rest) = if self.big { (0, 2) } else { (2, 0) };
+                let e = self.u16(d, at.saturating_add(first))?;
+                let m = self.u64(d, at.saturating_add(rest))?;
+                let power = (e & 0x7fff) as i64 - 16383 - 63;
+                let two: F = 2.0;
+                let v = unsigned(m) * base::floats::power(two, whole(power));
+                Some(V::Num(if e & 0x8000 != 0 { -v } else { v }))
+            }
+            _ => None,
+        }
+    }
+    /// ExifTool's ReadValue: `count` values joined by spaces, shortened to what `size` holds.
+    pub(crate) fn read_value(&mut self, d: &[u8], from: usize, name: &[u8], count: Option<usize>, size: usize) -> V {
+        self.read_as(d, from, format(name), count, size)
+    }
+    pub(crate) fn read_as(&mut self, d: &[u8], from: usize, f: Format, count: Option<usize>, size: usize) -> V {
+        let len = f.size();
+        let len = if len == 0 { 1 } else { len };
+        let left = d.len().saturating_sub(from);
+        let size = if size < left { size } else { left };
+        let mut count = match count {
+            Some(n) => n,
+            None => size / len,
+        };
+        if count == 0 {
+            return V::Str(store::EMPTY);
+        }
+        if len.saturating_mul(count) > size {
+            count = size / len;
+            if count < 1 {
+                return V::Undef;
+            }
+        }
+        match f {
+            Format::Str => return self.s.text(base::bytes::text(part(d, from, count))),
+            Format::Bytes(_) => return self.s.text(part(d, from, count.saturating_mul(len))),
+            _ => {}
+        }
+        if count == 1 {
+            return self.number(d, from, f).unwrap_or(V::Undef);
+        }
+        let mut out = Vec::new();
+        let mut i = from;
+        for k in 0..count {
+            if k > 0 {
+                out.push(b' ');
+            }
+            match self.fraction(&mut out, d, i, f) {
+                Some(true) => {}
+                Some(false) => if let (Format::U64, Some(n)) = (f, self.u64(d, i)) {
+                    base::numbers::push_unsigned(&mut out, n);
+                } else if let Some(v) = self.plain_number(d, i, f) {
+                    self.s.push_text(&mut out, v);
+                },
+                None => {}
+            }
+            i = i.saturating_add(len);
+        }
+        self.s.text(&out)
+    }
+}
+/// A position for `read_value` from a signed one: the start of the data if it is negative.
+pub(crate) fn from_start(n: i64) -> usize {
+    size(n)
+}
+/// Whether a text starts with one of the digits, and what comes before the digits at its end.
+pub(crate) fn split_number(d: &[u8]) -> (&[u8], i64) {
+    let mut i = d.len();
+    // size: .i
+    'digits: while i > 0 && base::bytes::is_digit(at(d, i - 1)) {
+        i -= 1;
+    }
+    (part(d, 0, i), base::numbers::read_int(base::bytes::tail(d, i)).unwrap_or(0))
+}

@@ -1,0 +1,299 @@
+-- What a decoder of HEVC has to know, as numbers, and the headers that say it. The names of the standard stand beside them.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, ltb, not, true, ℕ, ⊤, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌&&◌, ◌||◌,
+    ◌≤◌, ◌⊎◌
+from native.List use get_or
+from Rattle.base.specs use big16, big32
+from Rattle.copies.specs.Bits use bytes, ended, escaped, fixed, flag, golomb, golombs
+from Rattle.copies.specs.Numbers use AreUpTo
+from Rattle.copies.types use
+    Steps, hevc-Demands as Demands, hevc-Details as Details, hevc-Edges as Edges, hevc-Film as Film, hevc-Hevc as Hevc,
+    hevc-Sequence as Sequence, hevc-Tiles as Tiles, hevc-Weights as Weights
+use Rattle.copies.types as types
+
+-- ---------------------------------------------------------------- what sound settings are
+
+-- How many numbers list `at` of weights has: more for larger blocks.
+abbrev pub room : (at : ℕ) → ℕ
+room at = cond (ltb at 6) 16 (cond (ltb at 12) 64 65)
+
+abbrev pub IsWeights : (at : ℕ) → Weights → Type 0
+IsWeights at (types.Again n) = n ≤ 6
+IsWeights at (Steps list) = (length list ≡ room at) × AreUpTo 256 list
+
+abbrev pub AreWeights : (at : ℕ) → List Weights → Type 0
+AreWeights at [] = ⊤
+AreWeights at (it ∷ rest) = IsWeights at it × AreWeights (at + 1) rest
+
+-- Either all twenty lists or none.
+abbrev pub AreWhole : List Weights → Type 0
+AreWhole list = ((length list ≡ 0) ⊎ (length list ≡ 20)) × AreWeights 0 list
+
+abbrev pub AreDemands : Demands → Type 0
+AreDemands it = (it.profile ≤ 11) × (it.others ≤ 2047) × (it.source ≤ 15) × (it.limits ≤ 1023)
+
+abbrev pub IsFilm : Option Film → Type 0
+IsFilm None = ⊤
+IsFilm (Some it) = (it.count ≤ 12) × (it.near ≤ 64)
+
+abbrev pub IsLayout : Sequence → Type 0
+IsLayout it =
+    (it.chroma ≤ 3) × (it.width ≤ 65535) × (it.height ≤ 65535) × (length it.cut ≡ 4) × AreUpTo 128 it.cut
+    × (it.luma ≤ 8) × (it.colours ≤ 8) × IsFilm it.film
+
+abbrev pub IsCoding : Sequence → Type 0
+IsCoding it =
+    (it.block ≤ 3) × (it.blocks ≤ 3) × (it.part ≤ 3) × (it.parts ≤ 3) × (it.depth ≤ 4) × AreWhole it.weights
+
+abbrev pub IsShown : Sequence → Type 0
+IsShown it = (it.primaries ≤ 22) × (it.light ≤ 18) × (it.matrix ≤ 17) × (it.place ≤ 5)
+
+abbrev pub IsSequence : Sequence → Type 0
+IsSequence it = IsShown it × AreDemands it.demands × IsLayout it × IsCoding it
+
+-- The parts of a picture are as large as each other, so there is only how many they are.
+abbrev pub AreTiles : Option Tiles → Type 0
+AreTiles None = ⊤
+AreTiles (Some it) = (it.columns ≤ 19) × (it.rows ≤ 21)
+
+abbrev pub AreEdges : Option Edges → Type 0
+AreEdges None = ⊤
+AreEdges (Some it) = (it.beta ≤ 12) × (it.tc ≤ 12)
+
+abbrev pub IsDetails : Details → Type 0
+IsDetails it =
+    (it.quality ≤ 124) × (it.split ≤ 4) × (it.blue ≤ 24) × (it.red ≤ 24) × AreTiles it.tiles × AreEdges it.edges
+    × AreWhole it.weights
+
+-- With numbers that go up.
+abbrev pub AreDetails : (least : ℕ) → List Details → Type 0
+AreDetails least [] = ⊤
+AreDetails least (it ∷ rest) =
+    ((least ≤ it.number) × (it.number ≤ 63) × IsDetails it) × AreDetails (it.number + 1) rest
+
+-- Whether one of these headers has no weights of its own, so that those of the whole picture count, and whether one has.
+abbrev pub has_plain : List Details → Bool
+has_plain [] = false
+has_plain (it ∷ rest) = cond (eqb (length it.weights) 0) true (has_plain rest)
+
+abbrev pub has_own : List Details → Bool
+has_own [] = false
+has_own (it ∷ rest) = cond (eqb (length it.weights) 0) (has_own rest) true
+
+-- All weights that there are count for something.
+abbrev pub AreNeeded : Hevc → Type 0
+AreNeeded it =
+    ((it.sequence.weighted ≡ true) ⊎ ((length it.sequence.weights ≡ 0) × (has_own it.details ≡ false)))
+    × ((length it.sequence.weights ≡ 0) ⊎ (has_plain it.details ≡ true))
+
+abbrev pub IsSound : Hevc → Type 0
+IsSound it = (length it.details ≤ 4) × IsSequence it.sequence × AreDetails 0 it.details × AreNeeded it
+
+-- Which of the second kind of headers a part of a picture asks for: the number after its first two bits, in the code of
+-- Golomb. 64 stands for none.
+abbrev pub number_in : ℕ → ℕ
+number_in n =
+    cond (ltb 8191 n) 0 (cond (ltb 4095 n) (n / 2048 % 2 + 1) (cond (ltb 2047 n) (n / 512 % 4 + 3)
+      (cond (ltb 1023 n) (n / 128 % 8 + 7) (cond (ltb 511 n) (n / 32 % 16 + 15) (cond (ltb 255 n) (n / 8 % 32 + 31)
+      (cond (ltb 127 n && ltb n 130) 63 64))))))
+
+abbrev pub asks : List ℕ → ℕ
+asks [] = 64
+asks (a ∷ []) = number_in (a % 64 * 256)
+asks (a ∷ b ∷ _) = number_in (a % 64 * 256 + b)
+
+abbrev pub is_known : List Details → (number : ℕ) → Bool
+is_known [] number = false
+is_known (it ∷ rest) number = cond (eqb it.number number) true (is_known rest number)
+
+abbrev pub AreKnown : List Details → (parts : List (List ℕ)) → Type 0
+AreKnown list [] = ⊤
+AreKnown list (v ∷ rest) = (is_known list (asks v) ≡ true) × AreKnown list rest
+
+abbrev pub AreAllKnown : List Details → (all : List (List (List ℕ))) → Type 0
+AreAllKnown list [] = ⊤
+AreAllKnown list (it ∷ rest) = AreKnown list it × AreAllKnown list rest
+
+abbrev pub is_asked : (number : ℕ) → List (List ℕ) → Bool
+is_asked number [] = false
+is_asked number (v ∷ rest) = cond (eqb (asks v) number) true (is_asked number rest)
+
+abbrev pub is_asked_by : (number : ℕ) → List (List (List ℕ)) → Bool
+is_asked_by number [] = false
+is_asked_by number (it ∷ rest) = cond (is_asked number it) true (is_asked_by number rest)
+
+abbrev pub AreAsked : List Details → (all : List (List (List ℕ))) → Type 0
+AreAsked [] all = ⊤
+AreAsked (it ∷ rest) all = (is_asked_by it.number all ≡ true) × AreAsked rest all
+
+-- Each part of a picture asks for a header that there is, and each header is there for some part.
+abbrev pub DoMatch : Hevc → (all : List (List (List ℕ))) → Type 0
+DoMatch it all = AreAsked it.details all × AreAllKnown it.details all
+
+-- How many pixels are cut off at the sides, and above and below. Where colours are for more than one pixel, so is this.
+abbrev pub across_in : List ℕ → ℕ
+across_in (l ∷ r ∷ t ∷ b ∷ []) = l + r
+across_in _ = 0
+
+abbrev pub down_in : List ℕ → ℕ
+down_in (l ∷ r ∷ t ∷ b ∷ []) = t + b
+down_in _ = 0
+
+abbrev pub cut_across : Sequence → ℕ
+cut_across it = across_in it.cut * cond (eqb it.chroma 1 || eqb it.chroma 2) 2 1
+
+abbrev pub cut_down : Sequence → ℕ
+cut_down it = down_in it.cut * cond (eqb it.chroma 1) 2 1
+
+-- A picture is as large as its coded one, or up to `more` pixels smaller.
+abbrev pub IsSize : Hevc → (size : ℕ × ℕ) (more : ℕ) → Type 0
+IsSize it size more =
+    (size.0 + cut_across it.sequence ≤ it.sequence.width) × (it.sequence.width ≤ size.0 + cut_across it.sequence + more)
+    × (size.1 + cut_down it.sequence ≤ it.sequence.height) × (it.sequence.height ≤ size.1 + cut_down it.sequence + more)
+
+-- ---------------------------------------------------------------- the bits of the headers
+
+abbrev pub is_some : ℕ → Bool
+is_some n = ltb 0 n
+
+abbrev pub has_any : List Weights → Bool
+has_any list = ltb 0 (length list)
+
+-- profile_tier_level. All bits that are reserved are 0.
+abbrev pub demands : Demands → List ℕ
+demands it =
+    fixed 2 0 ++ (flag it.high ++ (fixed 5 it.profile ++ (fixed 12 it.others ++ (fixed 20 0
+      ++ (fixed 4 it.source ++ (fixed 10 it.limits ++ (fixed 34 0 ++ fixed 8 it.level)))))))
+
+-- scaling_list_data
+abbrev pub weight : Weights → List ℕ
+weight (types.Again n) = flag false ++ golomb n
+weight (Steps list) = flag true ++ golombs list
+
+abbrev pub weights : List Weights → List ℕ
+weights [] = []
+weights (it ∷ rest) = weight it ++ weights rest
+
+-- st_ref_pic_set, always empty
+abbrev pub sets : (first : Bool) (count : ℕ) → List ℕ
+sets first zero = []
+sets first (suc count) = cond first [] (flag false) ++ (golomb 0 ++ (golomb 0 ++ sets false count))
+
+abbrev pub count : Option Film → ℕ
+count None = 0
+count (Some it) = it.count
+
+abbrev pub near : Option Film → ℕ
+near None = 0
+near (Some it) = it.near
+
+abbrev pub has_motion : Option Film → Bool
+has_motion None = false
+has_motion (Some it) = it.motion
+
+-- seq_parameter_set, in parts
+abbrev pub chroma : Sequence → List ℕ
+chroma it = golomb it.chroma ++ cond (eqb it.chroma 3) (flag it.separate) []
+
+abbrev pub layout : Sequence → List ℕ
+layout it =
+    golomb 0 ++ (chroma it ++ (golomb it.width ++ (golomb it.height ++ (flag true ++ (golombs it.cut
+      ++ (golomb it.luma ++ (golomb it.colours ++ golomb (count it.film))))))))
+
+abbrev pub kept : List ℕ
+kept = flag true ++ (golomb 0 ++ (golomb 0 ++ golomb 0))
+
+abbrev pub blocks : Sequence → List ℕ
+blocks it =
+    golomb it.block ++ (golomb it.blocks ++ (golomb it.part ++ (golomb it.parts ++ (golomb 0 ++ golomb it.depth))))
+
+abbrev pub weighting : Sequence → List ℕ
+weighting it = flag it.weighted ++ cond it.weighted (flag (has_any it.weights) ++ weights it.weights) []
+
+abbrev pub coding : Sequence → List ℕ
+coding it =
+    flag false ++ (flag it.offsets ++ (flag false ++ (golomb (near it.film) ++ (sets true (near it.film)
+      ++ (flag false ++ (flag (has_motion it.film) ++ flag it.smooth))))))
+
+abbrev pub shown : Sequence → List ℕ
+shown it =
+    fixed 7 77 ++ (flag it.full ++ (flag true ++ (fixed 8 it.primaries ++ (fixed 8 it.light ++ (fixed 8 it.matrix
+      ++ (flag (is_some it.place) ++ (cond (is_some it.place) (golomb it.place ++ golomb it.place) [] ++ fixed 7 0)))))))
+
+-- A unit: its kind, and its bits as bytes.
+abbrev pub unit : (kind : ℕ) → List ℕ → List ℕ
+unit kind list = [ kind * 2, 1 ] ++ escaped 0 (ended list)
+
+-- video_parameter_set, seq_parameter_set and pic_parameter_set
+abbrev pub outer : Sequence → List ℕ
+outer it = unit 32 (fixed 32 201457663 ++ (demands it.demands ++ (kept ++ (fixed 6 0 ++ (golomb 0 ++ fixed 2 0)))))
+
+abbrev pub picture : Sequence → List ℕ
+picture it = fixed 8 1 ++ (demands it.demands ++ (layout it ++ kept))
+
+abbrev pub code : Sequence → List ℕ
+code it = blocks it ++ (weighting it ++ (coding it ++ shown it))
+
+abbrev pub sequence : Sequence → List ℕ
+sequence it = unit 33 (picture it ++ code it)
+
+abbrev pub tiles : Option Tiles → List ℕ
+tiles None = []
+tiles (Some it) =
+    golomb it.columns ++ (golomb it.rows ++ (flag true ++ flag it.across))
+
+abbrev pub edges : Option Edges → List ℕ
+edges None = flag false
+edges (Some it) = flag true ++ (flag it.own ++ (flag it.off ++ cond it.off [] (golomb it.beta ++ golomb it.tc)))
+
+abbrev pub quality : Details → List ℕ
+quality it =
+    golomb it.quality ++ (flag it.constrained ++ (flag it.skips ++ (flag (is_some it.split)
+      ++ (cond (is_some it.split) (golomb (it.split - 1)) [] ++ (golomb it.blue ++ (golomb it.red ++ (flag it.own
+      ++ (fixed 2 0 ++ flag it.lossless))))))))
+
+abbrev pub has_tiles : Option Tiles → Bool
+has_tiles None = false
+has_tiles (Some _) = true
+
+abbrev pub slices : Details → List ℕ
+slices it =
+    golomb it.number ++ (golomb 0 ++ (flag it.dependent ++ (flag it.output ++ (fixed 3 0 ++ (flag it.signs
+      ++ (flag false ++ (golomb 0 ++ golomb 0)))))))
+
+abbrev pub order : Details → List ℕ
+order it = flag (has_tiles it.tiles) ++ (flag it.waves ++ (tiles it.tiles ++ (flag it.across ++ edges it.edges)))
+
+abbrev pub last : Details → List ℕ
+last it = flag (has_any it.weights) ++ (weights it.weights ++ (flag false ++ (golomb 0 ++ fixed 2 0)))
+
+abbrev pub detail : Details → List ℕ
+detail it = unit 34 (slices it ++ (quality it ++ (order it ++ last it)))
+
+-- ---------------------------------------------------------------- the bytes in the file
+
+abbrev pub with_size : List ℕ → List ℕ
+with_size v = big16 (length v) ++ v
+
+abbrev pub details : List Details → List ℕ
+details [] = []
+details (it ∷ rest) = with_size (detail it) ++ details rest
+
+-- What a file says about its coded pictures (hvcC), with the three kinds of headers.
+abbrev pub summary : Sequence → List ℕ
+summary it =
+    [ 1 ] ++ (bytes (demands it.demands)
+      ++ [ 240, 0, 252, 252 + it.chroma % 4, 248 + it.luma % 8, 248 + it.colours % 8, 0, 0, 15, 3 ])
+
+abbrev pub headers : (kind count : ℕ) (body : List ℕ) → List ℕ
+headers kind count body = [ 128 + kind ] ++ (big16 count ++ body)
+
+abbrev pub settings : Hevc → List ℕ
+settings it =
+    summary it.sequence ++ (headers 32 1 (with_size (outer it.sequence))
+      ++ (headers 33 1 (with_size (sequence it.sequence)) ++ headers 34 (length it.details) (details it.details)))
+
+-- A unit with a part of a picture, whose size stands before it.
+abbrev pub slice : (kind : ℕ) (pixels : List ℕ) → List ℕ
+slice kind pixels = big32 (length pixels + 2) ++ ([ kind * 2, 1 ] ++ pixels)

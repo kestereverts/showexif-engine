@@ -1,0 +1,301 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Parts of a file, and numbers in it. Nothing here can go past the end.
+
+use std::cmp::Ordering;
+
+ghost { from native.List use get_elem? as item_at };
+
+/// The part from `from`, cut short where the data ends.
+pub fn part(d: &[u8], from: usize, len: usize) -> &[u8]
+    ensures value { result.now ≡ take len (drop from d.now) }
+    ensures size { length result.now ≡ min len (length d.now - from) }
+{
+    if from >= d.len() {
+        return &[];
+    }
+    if len >= d.len() - from {
+        return &d[from..];
+    }
+    &d[from..from + len]
+}
+pub fn tail(d: &[u8], from: usize) -> &[u8]
+    ensures value { result.now ≡ drop from d.now }
+    ensures size { length result.now ≡ length d.now - from }
+{
+    part(d, from, d.len())
+}
+/// The part from `from`, if it is all there.
+pub fn exact(d: &[u8], from: usize, len: usize) -> Option<&[u8]>
+    ensures {
+        elim result [
+          | Some b ↦ (b.now ≡ take len (drop from d.now)) × (length b.now ≡ len) × (from + len ≤ length d.now)
+          | None ↦ length d.now < from + len
+        ]
+    }
+{
+    if from > d.len() || len > d.len() - from {
+        return None;
+    }
+    Some(&d[from..from + len])
+}
+pub fn byte(d: &[u8], at: usize) -> Option<u8>
+    ensures value { result ≡ item_at d.now at }
+    ensures inside { (b : ℕ) → result ≡ Some b → at < length d.now }
+{
+    if at >= d.len() {
+        return None;
+    }
+    Some(d[at])
+}
+/// The byte there, or 0 past the end.
+pub fn at(d: &[u8], at: usize) -> u8 {
+    if at < d.len() { d[at] } else { 0 }
+}
+
+pub fn u16_at(d: &[u8], at: usize, big: bool) -> Option<u16> {
+    let b = exact(d, at, 2)?;
+    let [x, y] = b else { return None };
+    Some(if big { u16::from_be_bytes([*x, *y]) } else { u16::from_le_bytes([*x, *y]) })
+}
+pub fn u32_at(d: &[u8], at: usize, big: bool) -> Option<u32> {
+    let b = exact(d, at, 4)?;
+    let [a, b, c, d] = b else { return None };
+    Some(if big { u32::from_be_bytes([*a, *b, *c, *d]) } else { u32::from_le_bytes([*a, *b, *c, *d]) })
+}
+pub fn u64_at(d: &[u8], at: usize, big: bool) -> Option<u64> {
+    let b = exact(d, at, 8)?;
+    let (first, second) = b.split_at(4);
+    let (x, y) = (u32_at(first, 0, big)?, u32_at(second, 0, big)?);
+    Some(if big { ((x as u64) << 32) | (y as u64) } else { ((y as u64) << 32) | (x as u64) })
+}
+pub fn be16(d: &[u8], at: usize) -> Option<usize> {
+    let n = u16_at(d, at, true)?;
+    Some(n as usize)
+}
+pub fn be32(d: &[u8], at: usize) -> Option<usize> {
+    let n = u32_at(d, at, true)?;
+    Some(n as usize)
+}
+
+/// A position in a file from a signed one. Negative ones are past any end.
+pub fn place(n: i64) -> usize {
+    if n >= 0 && n < 0x7fff_ffff { n as usize } else { 0x7fff_ffff }
+}
+/// A size from a signed one. Negative ones are empty.
+pub fn size(n: i64) -> usize {
+    if n < 0 { 0 } else { place(n) }
+}
+
+pub fn starts_at(d: &[u8], at: usize, with: &[u8]) -> bool {
+    match exact(d, at, with.len()) {
+        Some(b) => b == with,
+        None => false,
+    }
+}
+pub fn find_byte(d: &[u8], b: u8) -> Option<usize> {
+    let mut i = 0;
+    // inv: .i ≤ length .d.now
+    // size: length .d - .i
+    'bytes: while i < d.len() {
+        if d[i] == b {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+/// The first place at or after `from`.
+pub fn find_from(d: &[u8], from: usize, what: &[u8]) -> Option<usize> {
+    if what.is_empty() {
+        return if from <= d.len() { Some(from) } else { None };
+    }
+    let first = what[0];
+    let mut i = from;
+    // size: length .d - .i
+    'places: while i < d.len() && what.len() <= d.len() - i {
+        if d[i] == first && starts_at(d, i, what) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+pub fn find(d: &[u8], what: &[u8]) -> Option<usize> {
+    find_from(d, 0, what)
+}
+pub fn has(d: &[u8], what: &[u8]) -> bool {
+    find_from(d, 0, what).is_some()
+}
+pub fn rfind(d: &[u8], what: &[u8]) -> Option<usize> {
+    if d.len() < what.len() {
+        return None;
+    }
+    let mut i = d.len() - what.len() + 1;
+    // inv: .i + length .what.now ≤ length .d.now + 1
+    // size: .i
+    'places: while i > 0 {
+        i -= 1;
+        if starts_at(d, i, what) {
+            return Some(i);
+        }
+    }
+    None
+}
+/// What is before the first `stop`, and what is after it. Without one, all of it and nothing.
+pub fn cut(d: &[u8], stop: u8) -> (&[u8], Option<&[u8]>) {
+    match find_byte(d, stop) {
+        Some(i) => (part(d, 0, i), Some(tail(d, i.wrapping_add(1)))),
+        None => (d, None),
+    }
+}
+/// The same for the last `stop`.
+pub fn rcut(d: &[u8], stop: u8) -> Option<(&[u8], &[u8])> {
+    let i = rfind(d, &[stop])?;
+    Some((part(d, 0, i), tail(d, i.wrapping_add(1))))
+}
+/// Up to the first zero.
+pub fn text(d: &[u8]) -> &[u8] {
+    cut(d, 0).0
+}
+pub fn without_end<'a>(d: &'a [u8], end: &[u8]) -> &'a [u8] {
+    if d.ends_with(end) && end.len() <= d.len() { part(d, 0, d.len() - end.len()) } else { d }
+}
+pub fn after<'a>(d: &'a [u8], start: &[u8]) -> Option<&'a [u8]> {
+    if d.starts_with(start) { Some(tail(d, start.len())) } else { None }
+}
+
+pub fn copy(d: &[u8]) -> Vec<u8>
+    ensures { result ≡ d.now }
+{
+    let mut out = Vec::with_capacity(d.len());
+    out.extend_from_slice(d);
+    out
+}
+/// These texts, one after the other.
+pub fn cat(parts: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &p in parts {
+        out.extend_from_slice(p);
+    }
+    out
+}
+pub fn lower(d: &[u8]) -> Vec<u8> {
+    let mut out = copy(d);
+    out.make_ascii_lowercase();
+    out
+}
+pub fn upper(d: &[u8]) -> Vec<u8> {
+    let mut out = copy(d);
+    out.make_ascii_uppercase();
+    out
+}
+/// Adds this many of a byte, but never more than a hundred million.
+pub fn fill(out: &mut Vec<u8>, count: usize, b: u8) {
+    let count = if count < 100_000_000 { count } else { 100_000_000 };
+    'times: for _ in 0..count {
+        out.push(b);
+    }
+}
+
+pub fn is_space(b: u8) -> bool {
+    b == b' ' || (b >= 9 && b <= 13 && b != 11)
+}
+pub fn is_digit(b: u8) -> bool {
+    b >= b'0' && b <= b'9'
+}
+pub fn is_hex(b: u8) -> bool {
+    hex_value(b).is_some()
+}
+pub fn is_upper(b: u8) -> bool {
+    b >= b'A' && b <= b'Z'
+}
+pub fn is_lower(b: u8) -> bool {
+    b >= b'a' && b <= b'z'
+}
+pub fn is_letter(b: u8) -> bool {
+    is_upper(b) || is_lower(b)
+}
+/// A letter, a digit or an underscore.
+pub fn is_word(b: u8) -> bool {
+    is_letter(b) || is_digit(b) || b == b'_'
+}
+pub fn hex_value(b: u8) -> Option<u8> {
+    if b >= b'0' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'a' && b <= b'f' {
+        Some(b - b'a' + 10)
+    } else if b >= b'A' && b <= b'F' {
+        Some(b - b'A' + 10)
+    } else {
+        None
+    }
+}
+/// Whether there are digits, and nothing else.
+pub fn all_digits(d: &[u8]) -> bool {
+    for &b in d {
+        if !is_digit(b) {
+            return false;
+        }
+    }
+    !d.is_empty()
+}
+pub fn all_zero(d: &[u8]) -> bool {
+    for &b in d {
+        if b != 0 {
+            return false;
+        }
+    }
+    true
+}
+pub fn all_ascii(d: &[u8]) -> bool {
+    for &b in d {
+        if b >= 128 {
+            return false;
+        }
+    }
+    true
+}
+pub fn trim_start(d: &[u8]) -> &[u8] {
+    let mut i = 0;
+    // inv: .i ≤ length .d.now
+    // size: length .d - .i
+    'spaces: while i < d.len() && is_space(d[i]) {
+        i += 1;
+    }
+    tail(d, i)
+}
+pub fn trim_end(d: &[u8]) -> &[u8] {
+    let mut n = d.len();
+    // size: .n
+    'spaces: while n > 0 && is_space(at(d, n - 1)) {
+        n -= 1;
+    }
+    part(d, 0, n)
+}
+pub fn trim(d: &[u8]) -> &[u8] {
+    trim_end(trim_start(d))
+}
+
+/// The order of texts, byte by byte.
+pub fn order(a: &[u8], b: &[u8]) -> Ordering {
+    let mut i = 0;
+    // inv: .i ≤ length .a.now
+    // size: length .a - .i
+    'bytes: while i < a.len() && i < b.len() {
+        if a[i] < b[i] {
+            return Ordering::Less;
+        }
+        if a[i] > b[i] {
+            return Ordering::Greater;
+        }
+        i += 1;
+    }
+    if a.len() < b.len() {
+        Ordering::Less
+    } else if a.len() > b.len() {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }
+}

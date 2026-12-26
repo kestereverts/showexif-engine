@@ -1,0 +1,136 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! A small backtracking matcher for the Perl patterns in ExifTool's tables. Works on bytes. A match may take a limited
+//! number of steps, so that no pattern can keep it busy for long.
+
+#![total]
+
+mod compile;
+mod parse;
+mod run;
+
+pub use run::State;
+
+pub const GLOBAL: u32 = 1;
+pub const ICASE: u32 = 2;
+pub const MULTI: u32 = 4;
+pub const DOTALL: u32 = 8;
+pub const EXTENDED: u32 = 16;
+pub const RETURN: u32 = 64;
+
+/// How deeply groups may be nested. ExifTool's go no deeper than 6.
+const DEPTH: usize = 40;
+/// Stands for no limit, and for no position.
+const NONE: usize = 0xffff_ffff;
+
+/// A set of bytes, as 256 bits.
+#[derive(Clone, Copy)]
+pub struct Set {
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+}
+const EMPTY: Set = Set { a: 0, b: 0, c: 0, d: 0 };
+const ALL: Set = Set { a: 0xffff_ffff_ffff_ffff, b: 0xffff_ffff_ffff_ffff, c: 0xffff_ffff_ffff_ffff, d: 0xffff_ffff_ffff_ffff };
+
+impl Set {
+    fn has(self, b: u8) -> bool {
+        let part = if b < 64 { self.a } else if b < 128 { self.b } else if b < 192 { self.c } else { self.d };
+        (part >> (b & 63)) & 1 == 1
+    }
+    fn with(self, b: u8) -> Set {
+        let bit = 1u64 << (b & 63);
+        let mut set = self;
+        if b < 64 {
+            set.a |= bit;
+        } else if b < 128 {
+            set.b |= bit;
+        } else if b < 192 {
+            set.c |= bit;
+        } else {
+            set.d |= bit;
+        }
+        set
+    }
+    fn or(self, other: Set) -> Set {
+        Set { a: self.a | other.a, b: self.b | other.b, c: self.c | other.c, d: self.d | other.d }
+    }
+    fn not(self) -> Set {
+        Set { a: !self.a, b: !self.b, c: !self.c, d: !self.d }
+    }
+    fn is(self, other: Set) -> bool {
+        self.a == other.a && self.b == other.b && self.c == other.c && self.d == other.d
+    }
+    /// The byte, if it holds just one.
+    fn only(self) -> Option<u8> {
+        let mut found = None;
+        for b in 0..256u32 {
+            let b = (b & 255) as u8;
+            if self.has(b) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(b);
+            }
+        }
+        found
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Op {
+    Byte(u8),
+    In(Set),
+    /// Repeats a set of bytes. The common case, so it has its own fast path.
+    Many { set: Set, min: usize, max: usize, greedy: bool },
+    Split(usize, usize),
+    Jump(usize),
+    Save(usize),
+    Start,
+    LineStart,
+    End,
+    LineEnd,
+    AbsoluteEnd,
+    Word(bool),
+    Last,
+    Back(usize, bool),
+    Look { ahead: bool, negate: bool, end: usize },
+    /// Notes where a turn of a loop starts, and leaves the loop if the turn matched nothing.
+    Mark(usize),
+    Moved(usize),
+    /// Counted loops: reset, then test.
+    Zero(usize),
+    Count { slot: usize, min: usize, max: usize, greedy: bool, end: usize },
+    Match,
+}
+
+#[derive(Drop)]
+pub struct Regex {
+    ops: Vec<Op>,
+    /// How many groups it has, with the whole match.
+    pub groups: usize,
+    slots: usize,
+    /// The bytes that can start a match, to skip ahead quickly.
+    first: Option<Set>,
+    anchored: bool,
+}
+impl Regex {
+    pub fn new(pattern: &[u8], flags: u32) -> Regex {
+        compile::compile(&parse::parse(pattern, flags))
+    }
+}
+/// `flags` are letters, as after a Perl pattern.
+pub fn flags(letters: &[u8]) -> u32 {
+    let mut n = 0;
+    for &c in letters {
+        n |= match c {
+            b'i' => ICASE,
+            b'm' => MULTI,
+            b's' => DOTALL,
+            b'x' => EXTENDED,
+            _ => 0,
+        };
+    }
+    n
+}

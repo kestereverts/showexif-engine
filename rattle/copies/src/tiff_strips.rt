@@ -1,0 +1,272 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The strips and tiles of a TIFF file: how many bytes the picture needs of each, and cutting off what is behind that. Only
+//! ways to compress are known whose end can be found.
+
+use crate::fail::{Read, damaged, or_damaged, unknown};
+use crate::tiff_fax::{self, Way, only_rows};
+use base::bytes::{at, copy, part, tail};
+use base::checksum::stored;
+use base::inflate;
+use base::write::add32;
+
+/// How much may still be made for a file. Some bytes can stand for a thousand others.
+#[derive(Drop)]
+pub(crate) struct Limits {
+    /// Bytes that are only counted, and bytes that go into the copy without compression.
+    pub counted: usize,
+    pub made: usize,
+}
+fn spend(left: &mut usize, size: usize) -> Read<()> {
+    match left.checked_sub(size) {
+        Some(n) => {
+            *left = n;
+            Ok(())
+        }
+        None => unknown(b"very much data in few bytes"),
+    }
+}
+/// Runs of bytes (PackBits) that stand for `needed` bytes. The last one is made shorter if it goes on after that.
+fn runs(d: &[u8], needed: usize) -> Vec<u8> {
+    let mut i = 0;
+    let mut left = needed;
+    // size: length .d - .i
+    'runs: while i < d.len() && left > 0 {
+        let n = d[i] as usize;
+        // Up to 127: one more byte than that follows. From 129: the next byte is repeated 257 - n times.
+        let (count, len) = if n < 128 { (n + 1, n + 1) } else if n == 128 { (0, 0) } else { (257 - n, 1) };
+        if len >= d.len() - i {
+            return copy(d);
+        }
+        if n < 128 && count > left {
+            let mut out = copy(part(d, 0, i));
+            out.push((left - 1) as u8);
+            out.extend_from_slice(part(d, i + 1, left));
+            return out;
+        }
+        i += 1 + len;
+        left = if count < left { left - count } else { 0 };
+    }
+    copy(part(d, 0, i))
+}
+/// The code of `width` bits at bit `pos`.
+fn code(d: &[u8], pos: usize, width: u32) -> u32
+    requires { width ≤ 12 }
+{
+    let v = tail(d, pos / 8);
+    let bits = at(v, 0) as u32 * 0x1_0000 + at(v, 1) as u32 * 256 + at(v, 2) as u32;
+    (bits >> (24 - width - (pos % 8) as u32)) % (1 << width)
+}
+/// How many bits of LZW data it takes for `needed` bytes: all of them if there is too little. None if it isn't understood.
+fn lzw_end(d: &[u8], needed: usize) -> Option<usize> {
+    let end = d.len().checked_mul(8)?;
+    // How many bytes each code stands for. Codes of 256 and 257 start afresh and end the data.
+    let mut lens: Vec<usize> = vec![1; 5120];
+    let (mut width, mut next, mut last): (u32, usize, usize) = (9, 258, 0);
+    let mut left = needed;
+    let mut pos: usize = 0;
+    // inv: (9 ≤ .width) × (.width ≤ 12) × (.pos ≤ .end)
+    // size: .end - .pos
+    'codes: while pos < end {
+        if width as usize > end - pos {
+            return Some(end);
+        }
+        let it = code(d, pos, width) as usize;
+        // Nothing comes after the last byte but the code for the end.
+        if left == 0 && it != 257 {
+            return Some(pos);
+        }
+        pos += width as usize;
+        if it == 257 {
+            return Some(pos);
+        }
+        if it == 256 {
+            (width, next, last) = (9, 258, 0);
+            continue;
+        }
+        let len = if last == 0 {
+            1
+        } else {
+            let new = last.checked_add(1)?;
+            *lens.get_mut(next)? = new;
+            if it > next {
+                return None;
+            }
+            next = next.checked_add(1)?;
+            *lens.get(it)?
+        };
+        last = len;
+        left = if len < left { left - len } else { 0 };
+        width = if next > 2046 { 12 } else if next > 1022 { 11 } else if next > 510 { 10 } else { 9 };
+    }
+    Some(pos)
+}
+fn lzw(d: &[u8], needed: usize) -> Read<Vec<u8>> {
+    // An old form with its bits in the other order isn't known.
+    if at(d, 0) == 0 && at(d, 1) % 2 == 1 {
+        return unknown(b"old LZW");
+    }
+    let bits = or_damaged(lzw_end(d, needed))?;
+    let mut out = copy(part(d, 0, bits / 8));
+    if bits % 8 > 0 {
+        let unused = 1u32 << (8 - (bits % 8) as u32);
+        out.push((at(d, bits / 8) as u32 / unused * unused % 256) as u8);
+    }
+    Ok(out)
+}
+/// Deflate data up to its end. If it is damaged or stands for more than the picture needs, it is made anew from what is
+/// needed, without compression.
+fn deflate(d: &[u8], needed: usize, limits: &mut Limits) -> Read<Vec<u8>> {
+    spend(&mut limits.counted, needed)?;
+    if let Some(found) = inflate::measure(d, false, needed) {
+        if found.size <= needed {
+            let mut out = inflate::measured(d, false, &found);
+            add32(&mut out, found.sum);
+            return Ok(out);
+        }
+    }
+    let (all, _) = inflate::inflate(tail(d, 2), if needed < limits.made { needed } else { limits.made });
+    let new = part(&all, 0, needed);
+    spend(&mut limits.made, new.len())?;
+    Ok(stored(new))
+}
+/// Zstandard data: one frame up to its end, whose blocks each say how long they are. None for anything else. How much some
+/// blocks stand for can't be told without unpacking them, but the others can't have more than what is needed.
+fn frame(d: &[u8], needed: usize) -> Option<&[u8]> {
+    if part(d, 0, 4) != b"\x28\xb5\x2f\xfd" {
+        return None;
+    }
+    let flags = at(d, 4);
+    let is_single = flags / 32 % 2 == 1;
+    // No bits without a meaning, and no number of a dictionary, which nobody has.
+    if flags / 8 % 4 != 0 || flags % 4 != 0 {
+        return None;
+    }
+    let len: usize = match flags / 64 {
+        0 => if is_single { 1 } else { 0 },
+        1 => 2,
+        2 => 4,
+        _ => 8,
+    };
+    let start = 5 + if is_single { 0 } else { 1 };
+    let mut size: u64 = 0;
+    for i in 0..len {
+        size = size.checked_mul(256)?.checked_add(at(d, start + len - 1 - i) as u64)?;
+    }
+    if len == 2 {
+        size = size.checked_add(256)?;
+    }
+    if size > needed as u64 {
+        return None;
+    }
+    let mut left = needed;
+    let mut i = start + len;
+    // size: length .d - .i
+    'blocks: while i < d.len() {
+        let v = tail(d, i);
+        let head = at(v, 0) as usize + at(v, 1) as usize * 256 + at(v, 2) as usize * 0x1_0000;
+        // Kind 0 is stored as it is, kind 1 has one byte that is repeated, and kind 2 is compressed.
+        let kind = head / 2 % 4;
+        if kind == 3 {
+            return None;
+        }
+        left = left.checked_sub(if kind < 2 { head / 8 } else { 0 })?;
+        i = i.checked_add(3 + if kind == 1 { 1 } else { head / 8 })?;
+        if head % 2 == 1 {
+            let end = i.checked_add(if flags / 4 % 2 == 1 { 4 } else { 0 })?;
+            return base::bytes::exact(d, 0, end);
+        }
+    }
+    None
+}
+/// Every byte with its bits in the other order.
+pub(crate) fn turned(d: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(d.len());
+    for &b in d {
+        out.push(b.reverse_bits());
+    }
+    out
+}
+/// How the strips of a page are compressed.
+#[derive(Clone, Copy)]
+pub(crate) struct Method {
+    pub number: u32,
+    /// Settings for fax, by the bits of T4Options.
+    pub fax: u32,
+}
+/// The data of strip `n` that the picture needs.
+pub(crate) fn only_needed(d: &[u8], how: Method, shape: &Shape, n: usize, codes: &tiff_fax::Codes, limits: &mut Limits) -> Read<Vec<u8>> {
+    let needed = or_damaged(shape.needed(n))?;
+    let way = match how.number {
+        1 => return Ok(copy(part(d, 0, needed))),
+        5 => return lzw(d, needed),
+        8 | 32_946 => return deflate(d, needed, limits),
+        32_773 => return Ok(runs(d, needed)),
+        50_000 => return Ok(copy(or_damaged(frame(d, needed))?)),
+        2 => Way::Bytes,
+        3 => Way::Marks(how.fax % 2 == 1),
+        4 => Way::Compared,
+        _ => return unknown(b"compression"),
+    };
+    if shape.bits[..] != [1] {
+        return damaged();
+    }
+    only_rows(d, way, shape.across, or_damaged(shape.rows(n))?, codes)
+}
+/// The size of a page and how its pixels are stored.
+#[derive(Drop)]
+pub(crate) struct Shape {
+    pub width: usize,
+    pub height: usize,
+    /// The size of a strip or a tile.
+    pub across: usize,
+    pub down: usize,
+    pub tiled: bool,
+    /// The bits of each colour of a pixel, and whether each colour has strips of its own.
+    pub bits: Vec<u32>,
+    pub apart: bool,
+    /// For lightness and two colours: how many pixels share those colours, across and down. Zeros if they are stored as others.
+    pub shared: (usize, usize),
+}
+/// `n / by`, rounded up.
+pub(crate) fn up(n: usize, by: usize) -> Option<usize> {
+    n.checked_add(by)?.checked_sub(1)?.checked_div(by)
+}
+impl Shape {
+    /// How many strips or tiles a colour has, or all of them together.
+    fn per_colour(&self) -> Option<usize> {
+        up(self.width, self.across)?.checked_mul(up(self.height, self.down)?)
+    }
+    /// How many strips or tiles the page has.
+    pub fn count(&self) -> Option<usize> {
+        self.per_colour()?.checked_mul(if self.apart { self.bits.len() } else { 1 })
+    }
+    /// How many rows strip `n` has.
+    pub fn rows(&self, n: usize) -> Option<usize> {
+        if self.tiled {
+            return Some(self.down);
+        }
+        let left = self.height.checked_sub(n.checked_rem(self.per_colour()?)?.checked_mul(self.down)?)?;
+        Some(if left < self.down { left } else { self.down })
+    }
+    /// How many bytes the picture needs of strip `n`.
+    pub fn needed(&self, n: usize) -> Option<usize> {
+        let count = self.per_colour()?;
+        let rows = self.rows(n)?;
+        let mut bits: usize = 0;
+        if self.apart {
+            bits = *self.bits.get(n.checked_div(count)?)? as usize;
+        } else {
+            for &more in &self.bits {
+                bits = bits.checked_add(more as usize)?;
+            }
+        }
+        let (wide, high) = self.shared;
+        if wide > 0 && high > 0 {
+            let own = bits / 3;
+            let each = wide.checked_mul(high)?.checked_add(2)?.checked_mul(own)?;
+            return up(up(self.across, wide)?.checked_mul(each)?, 8)?.checked_mul(up(rows, high)?);
+        }
+        up(self.across.checked_mul(bits)?, 8)?.checked_mul(rows)
+    }
+}

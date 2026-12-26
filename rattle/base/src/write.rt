@@ -1,0 +1,50 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Writing files: each function says exactly which bytes it adds, so that a whole file can be described by them.
+
+/// Appends these bytes.
+pub fn add(out: &mut Vec<u8>, v: &[u8])
+    ensures { out.new ≡ out.old ++ v.now }
+{
+    out.extend_from_slice(v);
+}
+pub fn add8(out: &mut Vec<u8>, n: u8)
+    ensures { out.new ≡ out.old ++ [ n ] }
+{
+    out.push(n);
+}
+/// A number in two bytes, the largest part first.
+pub fn add16(out: &mut Vec<u8>, n: u16)
+    ensures { out.new ≡ out.old ++ specs.big16 n }
+{
+    out.extend_from_slice(&[(n / 256) as u8, (n % 256) as u8]);
+}
+/// A number in four bytes, the largest part first.
+pub fn add32(out: &mut Vec<u8>, n: u32)
+    ensures { out.new ≡ out.old ++ specs.big32 n }
+{
+    out.extend_from_slice(&[(n / 0x100_0000) as u8, (n / 0x1_0000 % 256) as u8, (n / 256 % 256) as u8, (n % 256) as u8]);
+}
+/// The same with the smallest part first.
+pub fn little16(out: &mut Vec<u8>, n: u16)
+    ensures { out.new ≡ out.old ++ specs.little16 n }
+{
+    out.extend_from_slice(&[(n % 256) as u8, (n / 256) as u8]);
+}
+pub fn little32(out: &mut Vec<u8>, n: u32)
+    ensures { out.new ≡ out.old ++ specs.little32 n }
+{
+    out.extend_from_slice(&[(n % 256) as u8, (n / 256 % 256) as u8, (n / 0x1_0000 % 256) as u8, (n / 0x100_0000) as u8]);
+}
+/// Appends a length or a position, in four bytes. Of one that is too large for those, only the last ones: whoever reads the
+/// file finds it damaged then. A copy never gets near that.
+pub fn add_size(out: &mut Vec<u8>, n: usize)
+    ensures { out.new ≡ out.old ++ specs.big32 n }
+{
+    out.extend_from_slice(&[(n / 0x100_0000 % 256) as u8, (n / 0x1_0000 % 256) as u8, (n / 256 % 256) as u8, (n % 256) as u8]);
+}
+pub fn little_size(out: &mut Vec<u8>, n: usize)
+    ensures { out.new ≡ out.old ++ specs.little32 n }
+{
+    out.extend_from_slice(&[(n % 256) as u8, (n / 256 % 256) as u8, (n / 0x1_0000 % 256) as u8, (n / 0x100_0000 % 256) as u8]);
+}

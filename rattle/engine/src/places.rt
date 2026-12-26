@@ -1,0 +1,241 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Names the place where a photo was taken.
+
+use crate::Et;
+use base::bytes::{all_digits, cat, lower, trim};
+use base::floats::{F, push_fixed, whole};
+use cities::Cities;
+use store::V;
+
+/// The tags to look at, with their group if that matters.
+const TAGS: [(&[u8], &[u8], What); 19] = [
+    (b"", b"GPSLatitude", What::Position(false)),
+    (b"", b"GPSLongitude", What::Position(true)),
+    (b"", b"GPSLatitudeRef", What::Side(false)),
+    (b"", b"GPSLongitudeRef", What::Side(true)),
+    (b"", b"GPSCoordinates", What::Both),
+    (b"", b"LocationShownGPSLatitude", What::Position(false)),
+    (b"", b"LocationShownGPSLongitude", What::Position(true)),
+    (b"XMP", b"City", What::City),
+    (b"", b"State", What::Area),
+    (b"", b"CountryCode", What::Area),
+    (b"", b"Country", What::Area),
+    (b"IPTC", b"City", What::City),
+    (b"", b"Province-State", What::Area),
+    (b"", b"Country-PrimaryLocationCode", What::Area),
+    (b"", b"Country-PrimaryLocationName", What::Area),
+    (b"", b"LocationShownCity", What::City),
+    (b"", b"LocationShownProvinceState", What::Area),
+    (b"", b"LocationShownCountryCode", What::Area),
+    (b"", b"LocationShownCountryName", What::Area),
+];
+/// What a tag tells. `true` stands for the longitude.
+#[derive(Clone, Copy)]
+enum What {
+    Position(bool),
+    Side(bool),
+    Both,
+    City,
+    Area,
+}
+/// What is known of the place.
+#[derive(Clone, Copy)]
+struct Place {
+    lat: Option<V>,
+    lon: Option<V>,
+    south: Option<V>,
+    west: Option<V>,
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn geolocate(&mut self, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut p = Place { lat: None, lon: None, south: None, west: None };
+        // The names of the city, and of what it is in. Only the first tags that name one count.
+        let mut names: Vec<V> = Vec::new();
+        let mut done = false;
+        for &(key, what) in &self.place_tags() {
+            let Some(v) = self.plain_value(key, depth) else { continue };
+            match what {
+                What::Both => if p.lat.is_none() || p.lon.is_none() {
+                    let w = self.words(v);
+                    p.lat = w.first().copied();
+                    p.lon = w.get(1).copied();
+                },
+                What::Position(false) => if p.lat.is_none() {
+                    p.lat = Some(v);
+                },
+                What::Position(true) => if p.lon.is_none() {
+                    p.lon = Some(v);
+                },
+                What::Side(false) => if p.south.is_none() {
+                    p.south = Some(v);
+                },
+                What::Side(true) => if p.west.is_none() {
+                    p.west = Some(v);
+                },
+                What::City => if names.is_empty() {
+                    names.push(v);
+                } else {
+                    done = true;
+                },
+                What::Area => if !names.is_empty() && !done {
+                    names.push(v);
+                },
+            }
+        }
+        let Some(cities) = self.cities else {
+            self.wants_cities = (p.lat.is_some() && p.lon.is_some()) || !names.is_empty();
+            return;
+        };
+        if let (Some(lat), Some(lon)) = (p.lat, p.lon) {
+            names.clear();
+            names.push(self.signed(lat, p.south, b"S"));
+            names.push(self.signed(lon, p.west, b"W"));
+        }
+        let all = lower(&self.join(&names, b","));
+        if !all.is_empty() && all.as_slice() != b"0" {
+            self.locate(cities, &all, depth);
+        }
+    }
+    /// The tags that tell where a photo was taken, in ExifTool's order: by group, and then as they are in the file. What
+    /// comes before the first city says nothing about it.
+    fn place_tags(&mut self) -> Vec<(u32, What)> {
+        let mut found: Vec<(i64, u32, What)> = Vec::new();
+        for &(group, name, what) in &TAGS {
+            let key = if group.is_empty() { self.find_tag(name) } else { self.best_in(group, name) };
+            let Some(key) = key else { continue };
+            let Some(t) = self.tag(key) else { continue };
+            let mut at = found.len();
+            // inv: .at ≤ length .found
+            // size: .at
+            'later: while at > 0 {
+                if found[at - 1].0 <= t.order {
+                    break;
+                }
+                at -= 1;
+            }
+            found.insert(at, (t.order, key, what));
+        }
+        let mut out: Vec<(u32, What)> = Vec::new();
+        let mut groups: Vec<Vec<u8>> = Vec::new();
+        'groups_found: for &(_, first, _) in &found {
+            let group = self.full_group(first);
+            let mut known = false;
+            'known: for g in &groups {
+                known = known || g.as_slice() == group.as_slice();
+            }
+            if known {
+                continue;
+            }
+            'members: for &(_, key, what) in &found {
+                if self.full_group(key) == group {
+                    out.push((key, what));
+                }
+            }
+            groups.push(group);
+        }
+        out
+    }
+    /// The tag by this name in a group. Of several it is the last with the highest priority.
+    fn best_in(&mut self, group: &[u8], name: &[u8]) -> Option<u32> {
+        let keys = self.keys_of(name);
+        let mut best: Option<(i64, i64, u32)> = None;
+        for &n in &self.group_matches(group, &keys) {
+            let Some(t) = self.tag(n) else { continue };
+            let new = t.priority.unwrap_or(1);
+            let better = match best {
+                Some((priority, order, _)) => new > priority || (new == priority && t.order > order),
+                None => true,
+            };
+            if better {
+                best = Some((new, t.order, n));
+            }
+        }
+        match best {
+            Some((_, _, n)) => Some(n),
+            None => None,
+        }
+    }
+    fn find_position(&mut self, cities: &Cities, lat: F, lon: F, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let Some(near) = cities.nearest(lat, lon) else { return };
+        self.found_city(cities, near.city, depth);
+        let mut km = Vec::new();
+        push_fixed(&mut km, near.km, 2);
+        self.found_text(b"GeolocationDistance", &km, depth);
+        self.found(b"GeolocationBearing", V::Int(near.bearing), depth);
+    }
+    /// The position is negative on this side of the Earth.
+    fn signed(&mut self, v: V, side: Option<V>, negative: &[u8]) -> V {
+        let Some(side) = side else { return v };
+        if self.s.text_of(side).as_slice() != negative {
+            return v;
+        }
+        let n = self.s.num(v);
+        if n > whole(0) { V::Num(-n) } else { v }
+    }
+    /// `all` is a position, or the name of a city and those of the places that it is in, with commas between them.
+    fn locate(&mut self, cities: &Cities, all: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut parts: Vec<&[u8]> = Vec::new();
+        // What looks like a number is taken for a part of a position, wherever it is.
+        let mut position: Vec<F> = Vec::new();
+        let mut rest = Some(all);
+        for _i in 0..all.len() + 1 {
+            let Some(d) = rest else { break };
+            let (name, next) = base::bytes::cut(d, b',');
+            let name = trim(name);
+            if is_coordinate(name) {
+                position.push(base::floats::read_number(name).0.float());
+            } else if !name.is_empty() {
+                parts.push(name);
+            }
+            rest = next;
+        }
+        if let [lat, lon, ..] = position.as_slice() {
+            self.find_position(cities, *lat, *lon, depth);
+            return;
+        }
+        let [name, places @ ..] = parts.as_slice() else {
+            self.warn(b"Insufficient information to determine geolocation", depth);
+            return;
+        };
+        let (count, first) = cities.named(name, places);
+        match count {
+            0 => self.warn(b"No such city in Geolocation database", depth),
+            1 => self.found_city(cities, first, depth),
+            2..=200 => self.warn_as(b"Multiple Geolocation cities are possible", b"[Minor] ", depth),
+            _ => self.warn(b"Too many matching cities", depth),
+        }
+    }
+    fn found_city(&mut self, cities: &Cities, city: usize, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        for (name, v) in &cities.details(city) {
+            self.found_text(&cat(&[b"Geolocation", name]), v, depth - 1);
+        }
+    }
+}
+/// Whether a text is a number without an exponent, such as `-12.5`.
+fn is_coordinate(t: &[u8]) -> bool {
+    let d = match t {
+        [b'-' | b'+', rest @ ..] => rest,
+        _ => t,
+    };
+    match base::bytes::cut(d, b'.') {
+        (n, Some(rest)) => all_digits(n) && all_digits(rest),
+        (n, None) => all_digits(n),
+    }
+}

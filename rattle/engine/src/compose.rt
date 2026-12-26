@@ -1,0 +1,240 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Composite tags, which are worked out from others.
+
+use crate::{Et, Lookup};
+use base::bytes::{after, cat, rcut};
+use base::numbers::{count_text, int_text};
+use store::names::{field, table};
+use store::{Text, V};
+
+/// Which tag of each document has a name, for tags of files that hold several.
+#[derive(Drop)]
+struct Known {
+    name: Vec<u8>,
+    tags: Vec<(i64, u32)>,
+}
+/// More than any photo has, so that a damaged file can't ask for endless work.
+const MOST_DOCUMENTS: i64 = 5000;
+
+impl<'f> Et<'f> {
+    pub(crate) fn build_composites(&mut self, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        self.building = true;
+        let mut list = self.s.tag_ids(table::Composite);
+        let mut all_built = false;
+        let mut known = Vec::new();
+        // A tag can be made from another Composite tag, which has to come first. So those go to a next round.
+        for _round in 0..100u32 {
+            let waiting = self.s.hash();
+            let V::Hash(waiting) = waiting else { break };
+            'names: for &id in &list {
+                let id = self.s.copy(id);
+                let (first, count) = self.s.infos(table::Composite, &id);
+                if count > 0 {
+                    let name = self.s.info(first).name;
+                    self.s.insert(waiting, name, V::Int(1));
+                }
+            }
+            let mut later = Vec::new();
+            'tags: for &id in &list {
+                if self.compose(id, waiting, all_built, &mut known, depth) {
+                    later.push(id);
+                }
+            }
+            if later.is_empty() {
+                break;
+            }
+            if later.len() == list.len() {
+                if all_built {
+                    break;
+                }
+                all_built = true;
+            }
+            list = later;
+        }
+        self.building = false;
+    }
+    /// Builds one tag, if what it needs is there. True if it has to wait for another.
+    fn compose(&mut self, id: Text, waiting: u32, all_built: bool, known: &mut Vec<Known>, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let id = self.s.copy(id);
+        let Lookup::Definition(i) = self.tag_info(table::Composite, &id, None, b"", 0, depth) else { return false };
+        let by_document = self.doc_count > 0 && self.s.has(i, field::SubDoc);
+        let require = self.s.field_value(i, field::Require);
+        let desire = self.s.field_value(i, field::Desire);
+        let inhibit = self.s.field_value(i, field::Inhibit);
+        let mut doc: i64 = 0;
+        for _i in 0..base::bytes::size(MOST_DOCUMENTS) {
+            let keys = self.s.hash();
+            let V::Hash(h) = keys else { return false };
+            let mut found = None;
+            'parts: for index in 0..100usize {
+                let n = count_text(index);
+                let (r, d, x) = (self.s.member(require, &n), self.s.member(desire, &n), self.s.member(inhibit, &n));
+                let (needed, unwanted) = (self.s.truthy(r), self.s.truthy(x));
+                let wanted = if needed { r } else if self.s.truthy(d) { d } else { x };
+                if !self.s.truthy(wanted) {
+                    if index == 0 {
+                        found = Some(true);
+                    }
+                    break;
+                }
+                let name = self.s.text_of(wanted);
+                let key;
+                if by_document {
+                    key = self.of_document(&name, doc, known);
+                } else if let Some((group, name)) = rcut(&name, b':') {
+                    if group == b"Composite" && self.s.look(waiting, name).is_some() && !(unwanted && all_built) {
+                        return true;
+                    }
+                    key = match self.tag_in(group, name) {
+                        Some(tag) => self.key_of(tag),
+                        None => self.s.keep(&cat(&[name, b" (0)"])),
+                    };
+                } else {
+                    if self.s.look(waiting, &name).is_some() && !unwanted {
+                        return true;
+                    }
+                    key = self.s.keep(&name);
+                }
+                if self.has_tag(self.s.bytes(key)) {
+                    if unwanted {
+                        found = Some(false);
+                        break;
+                    }
+                    found = Some(true);
+                } else if needed {
+                    found = Some(false);
+                    break;
+                }
+                self.s.put(h, &n, V::Str(key));
+            }
+            let ok = found == Some(true);
+            if ok {
+                'uses: for &(member, k) in &self.s.copy_members(h) {
+                    let k = self.s.str(k);
+                    self.comp_keys.push((k, h, member));
+                }
+            }
+            if doc > 0 {
+                if ok {
+                    self.doc_num = Some(self.s.keep(&int_text(doc)));
+                    self.found_tag(i, keys, depth);
+                    self.doc_num = None;
+                }
+                doc = doc.saturating_add(1);
+                if doc <= self.doc_count {
+                    continue;
+                }
+                return false;
+            }
+            if ok || found.is_none() {
+                let name = self.s.copy(self.s.info(i).name);
+                let _old = self.s.remove(waiting, &name);
+            }
+            if ok {
+                self.found_tag(i, keys, depth);
+            }
+            if !by_document || !self.may_repeat(require, desire, self.s.field_value(i, field::SubDoc)) {
+                return false;
+            }
+            doc = 1;
+        }
+        false
+    }
+    fn key_of(&self, tag: u32) -> Text {
+        match self.tag(tag) {
+            Some(t) => t.key,
+            None => store::EMPTY,
+        }
+    }
+    /// Whether the tags that this one is made from exist at all, so that it is worth trying each document.
+    fn may_repeat(&self, require: V, desire: V, only: V) -> bool {
+        let by_need = match require {
+            V::Hash(h) => !self.s.members(h).is_empty(),
+            _ => false,
+        };
+        let V::Hash(h) = (if by_need { require } else { desire }) else { return false };
+        let mut any = false;
+        let mut all = true;
+        'needed: for &(n, v) in self.s.members(h) {
+            if let (V::Arr(only), false) = (only, by_need) {
+                let mut named = false;
+                'named: for &k in self.s.list(only) {
+                    named = named || self.s.equals(k, self.s.bytes(n));
+                }
+                if !named {
+                    continue;
+                }
+            }
+            let name = self.s.text_of(v);
+            let name = match rcut(&name, b':') {
+                Some((_, n)) => n,
+                None => &name,
+            };
+            if self.has_tag(name) { any = true } else { all = false }
+        }
+        if by_need { all } else { any }
+    }
+    /// The key of the tag by this name in a document of the file, or one that doesn't exist.
+    fn of_document(&mut self, name: &[u8], doc: i64, known: &mut Vec<Known>) -> Text {
+        let (name, doc) = match after(name, b"Main:") {
+            Some(rest) => (rest, 0),
+            None => (name, doc),
+        };
+        let mut have = false;
+        for k in known.iter() {
+            if k.name.as_slice() == name {
+                have = true;
+            }
+        }
+        if !have {
+            let (group, plain) = match rcut(name, b':') {
+                Some((g, n)) => (Some(g), n),
+                None => (None, name),
+            };
+            let mut tags = self.keys_of(plain);
+            if let Some(g) = group {
+                tags = self.group_matches(g, &tags);
+            }
+            // The first of each document wins.
+            let mut found: Vec<(i64, u32)> = Vec::new();
+            for &tag in &tags {
+                let d = match self.tag(tag) {
+                    Some(t) => match t.g3 {
+                        Some(g) => self.s.int(V::Str(g)),
+                        None => 0,
+                    },
+                    None => continue,
+                };
+                if number_for(&found, d).is_none() {
+                    found.push((d, tag));
+                }
+            }
+            known.push(Known { name: base::bytes::copy(name), tags: found });
+        }
+        for k in known.iter() {
+            if k.name.as_slice() == name {
+                if let Some(tag) = number_for(&k.tags, doc) {
+                    return self.key_of(tag);
+                }
+            }
+        }
+        self.s.keep(&cat(&[name, b" (0)"]))
+    }
+}
+fn number_for(tags: &[(i64, u32)], doc: i64) -> Option<u32> {
+    for &(d, tag) in tags {
+        if d == doc {
+            return Some(tag);
+        }
+    }
+    None
+}

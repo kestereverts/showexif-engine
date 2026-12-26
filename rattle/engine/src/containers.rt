@@ -1,0 +1,365 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! GIF, WebP, BMP and icon files.
+
+use crate::vm::length;
+use crate::{Dir, Et};
+use base::bytes::{at, cat, copy, exact, find, find_byte, part, place, starts_at, tail, u16_at};
+use base::floats::whole;
+use store::names::{field, table};
+use store::{Field, V};
+
+/// How many bytes a table of colours takes, by the flags before it.
+fn colours(flags: u8) -> usize {
+    if flags < 0x80 {
+        return 0;
+    }
+    let n: usize = match flags & 7 {
+        0 => 2,
+        1 => 4,
+        2 => 8,
+        3 => 16,
+        4 => 32,
+        5 => 64,
+        6 => 128,
+        _ => 256,
+    };
+    3 * n
+}
+/// Joins the blocks of up to 255 bytes that hold a value, with their lengths if those are part of it. Also returns where
+/// they end.
+fn blocks(d: &[u8], from: usize, lengths: bool) -> (Vec<u8>, usize) {
+    let mut out = Vec::new();
+    let mut i = from;
+    for _i in 0..d.len() {
+        let n = at(d, i);
+        if n == 0 {
+            break;
+        }
+        if lengths {
+            out.push(n);
+        }
+        i = i.saturating_add(1);
+        out.extend_from_slice(part(d, i, n as usize));
+        i = i.saturating_add(n as usize);
+    }
+    (out, i.saturating_add(1))
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_gif(&mut self, d: &[u8], depth: usize) -> bool {
+        if depth == 0 || d.len() < 13 || !(d.starts_with(b"GIF87a") || d.starts_with(b"GIF89a")) {
+            return false;
+        }
+        let depth = depth - 1;
+        self.big = false;
+        self.set_file_type(None, None, depth);
+        let t = table::GIF_Main;
+        self.handle_text(t, b"GIFVersion", part(d, 3, 3), depth);
+        let mut screen = Dir::new(part(d, 6, 7));
+        screen.relative = true;
+        self.handle_data(t, b"ScreenDescriptor", screen, depth);
+        let mut i = colours(at(d, 10)).saturating_add(13);
+        let mut frames: i64 = 0;
+        let mut delay: i64 = 0;
+        // Whether the file is whole, or has a comment at least.
+        let mut ok = false;
+        for _i in 0..d.len() {
+            let Some(mark) = base::bytes::byte(d, i) else { break };
+            i = i.saturating_add(1);
+            if mark == 0x2c {
+                frames = frames.wrapping_add(1);
+                let Some(flags) = base::bytes::byte(d, i.saturating_add(8)) else { break };
+                let (_, next) = blocks(d, i.saturating_add(10).saturating_add(colours(flags)), false);
+                i = next;
+                continue;
+            }
+            if mark != 0x21 {
+                ok = true;
+                break;
+            }
+            let Some([kind, len]) = exact(d, i, 2) else { break };
+            match (*kind, *len) {
+                (0xfe, _) => {
+                    let (v, next) = blocks(d, i.saturating_add(1), false);
+                    if next > d.len() {
+                        break;
+                    }
+                    ok = true;
+                    // To Perl a zero is as good as nothing.
+                    if !v.is_empty() && v.as_slice() != b"0" {
+                        self.found_text(b"Comment", &v, depth);
+                    }
+                    i = next;
+                }
+                (0xff, 11) => {
+                    let Some(next) = self.gif_application(d, i.saturating_add(2), depth) else { break };
+                    i = next;
+                }
+                (0xf9, 4) => {
+                    let Some([flags, _, _, transparent]) = exact(d, i.saturating_add(2), 4) else { break };
+                    delay = delay.wrapping_add(u16_at(d, i.saturating_add(3), false).unwrap_or(0) as i64);
+                    if *flags & 1 == 1 {
+                        self.handle(t, b"TransparentColor", V::Int(*transparent as i64), depth);
+                    }
+                    i = blocks(d, i.saturating_add(1), false).1;
+                }
+                (1, 12) => {
+                    let (v, next) = blocks(d, i.saturating_add(14), false);
+                    self.handle_text(t, b"Text", &v, depth);
+                    i = next;
+                }
+                _ => i = blocks(d, i.saturating_add(1), false).1,
+            }
+        }
+        if frames > 1 {
+            self.handle(t, b"FrameCount", V::Int(frames), depth);
+        }
+        if delay > 0 {
+            self.handle(t, b"Duration", V::Num(whole(delay) / 100.0), depth);
+        }
+        ok
+    }
+    /// An application's block, such as XMP. Returns where it ends.
+    fn gif_application(&mut self, d: &[u8], from: usize, depth: usize) -> Option<usize> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let name = exact(d, from, 11)?;
+        let mut tag = Vec::new();
+        for &b in &cat(&[part(name, 0, 8), b"/", tail(name, 8)]) {
+            if b > 0x1f {
+                tag.push(b);
+            }
+        }
+        let t = table::GIF_Extensions;
+        let (first, count) = self.s.infos(t, &tag);
+        let lengths = count > 0 && self.s.has(first, field::IncludeLengthBytes);
+        let (mut v, next) = blocks(d, from.saturating_add(11), lengths);
+        if next > d.len() {
+            return None;
+        }
+        if lengths {
+            // XMP is stored bare, followed by a "magic trailer" that makes it look like blocks.
+            let end = packet_end(&v).unwrap_or(find_byte(&v, 0).unwrap_or(v.len()));
+            v.truncate(end);
+        }
+        if count > 0 {
+            // The block itself is no tag here, only what is in it.
+            let i = self.s.without_field(first, field::Writable);
+            let mut dir = Dir::new(&v);
+            dir.parent = self.s.keep(b"GIF");
+            dir.relative = true;
+            self.handle_info(i, dir, t, depth);
+        }
+        Some(next)
+    }
+
+    pub(crate) fn process_riff(&mut self, d: &[u8], depth: usize) -> bool {
+        if depth == 0 || d.len() < 12 || !d.starts_with(b"RIFF") {
+            return false;
+        }
+        let depth = depth - 1;
+        match part(d, 8, 4) {
+            b"WAVE" => {
+                self.set_file_type(Some(b"WAV"), Some(b"audio/x-wav"), depth);
+                return true;
+            }
+            b"AVI " => {
+                self.set_file_type(Some(b"AVI"), Some(b"video/x-msvideo"), depth);
+                return true;
+            }
+            b"WEBP" => self.set_file_type(Some(b"WEBP"), Some(b"image/webp"), depth),
+            _ => self.set_file_type(None, None, depth),
+        }
+        let is_webp = starts_at(d, 8, b"WEBP");
+        self.big = false;
+        let mut i: usize = 12;
+        for _i in 0..d.len() / 8 {
+            if i >= d.len() {
+                break;
+            }
+            let Some(head) = exact(d, i, 8) else {
+                self.warn(b"Error reading RIFF file (corrupted?)", depth);
+                break;
+            };
+            let mut tag = copy(part(head, 0, 4));
+            let mut len = self.n32(head, 4);
+            i = i.saturating_add(8);
+            if tag.as_slice() == b"LIST" {
+                let Some(kind) = exact(d, i, 4) else {
+                    self.warn(b"Error reading RIFF file (corrupted?)", depth);
+                    break;
+                };
+                tag = cat(&[b"LIST_", kind]);
+                len = len.wrapping_sub(4);
+                i = i.saturating_add(4);
+            }
+            if is_webp && tag.as_slice() == b"VP8X" {
+                self.override_type(b"Extended WEBP", None);
+                self.replace_value(b"FileTypeExtension", b"WEBP");
+            }
+            if len < 0 {
+                self.warn(b"Invalid chunk length", depth);
+                break;
+            }
+            let len = place(len);
+            if len == 0 {
+                if tag.as_slice() == b"\0\0\0\0" {
+                    self.warn(b"Encountered empty null chunk. Processing aborted", depth);
+                    break;
+                }
+                continue;
+            }
+            let next = i.saturating_add(len).saturating_add(len % 2);
+            let (first, count) = self.s.infos(table::RIFF_Main, &tag);
+            // Sound and film are no part of a picture.
+            if count > 0 || !is_media(&tag) {
+                let Some(v) = exact(d, i, len) else {
+                    self.warn(b"Error reading RIFF file (corrupted?)", depth);
+                    break;
+                };
+                if next > d.len() {
+                    self.warn(&cat(&[b"No padding on odd-sized ", &tag, b" chunk"]), depth);
+                }
+                if count == 0 {
+                    self.new_riff_tag(&tag);
+                }
+                let group = self.s.field_value(first, field::SetGroups);
+                let group = if group.is_def() { Some(self.s.str(group)) } else { None };
+                self.set_group0 = group;
+                self.set_group1 = group;
+                // A value includes the byte that pads it, a directory doesn't.
+                let padded = part(d, i, next.saturating_sub(i));
+                if let Some(info) = self.info_for(table::RIFF_Main, &tag, padded, depth) {
+                    let mut dir = Dir::new(if self.s.has(info, field::SubDirectory) { v } else { padded });
+                    dir.base = length(i);
+                    self.handle_info(info, dir, table::RIFF_Main, depth);
+                }
+                self.set_group0 = None;
+                self.set_group1 = None;
+            }
+            i = next;
+        }
+        true
+    }
+
+    /// A kind of chunk that no table knows.
+    fn new_riff_tag(&mut self, tag: &[u8]) {
+        let mut name = Vec::new();
+        let mut strange = 0;
+        for &b in tag {
+            if b < 0x20 || b > 0x7e {
+                strange = 1i32.saturating_add(strange);
+                name.push(b'x');
+                base::numbers::push_based(&mut name, b as u64, 16, 2, false);
+            } else {
+                name.push(b);
+            }
+        }
+        if strange > 2 {
+            name = base::numbers::hex_text(base::bytes::u32_at(tag, 0, true).unwrap_or(0) as u64, 4);
+        }
+        let description = self.s.keep(&cat(&[b"Unknown ", &name]));
+        let fields = [(field::Description, Field::S(description)), (field::Unknown, Field::I(1)), (field::Binary, Field::Flag)];
+        self.new_tag(table::RIFF_Main, tag, &crate::small::plain_name(&cat(&[b"Unknown_", &name])), &fields);
+    }
+
+    pub(crate) fn process_bmp(&mut self, d: &[u8], depth: usize) -> bool {
+        if depth == 0 || d.len() < 18 || !d.starts_with(b"BM") {
+            return false;
+        }
+        let depth = depth - 1;
+        self.big = false;
+        let len = place(self.n32(d, 14));
+        let old = len == 12 || len == 16;
+        if !old && (len < 40 || len >= 1_000_000) {
+            return false;
+        }
+        let Some(head) = exact(d, 14, len) else { return false };
+        self.set_file_type(None, None, depth);
+        let mut dir = Dir::new(head);
+        self.process(&mut dir, if old || len == 64 { table::BMP_OS2 } else { table::BMP_Main }, None, depth);
+        let kind = self.int(b"BMPCompression");
+        let size = base::bytes::size(self.int(b"BMPImageLength"));
+        if (kind == 4 || kind == 5) && size > 0 {
+            let name: &[u8] = if kind == 4 { b"EmbeddedJPG" } else { b"EmbeddedPNG" };
+            self.new_tag(table::BMP_Main, name, name, &[(field::Binary, Field::Flag)]);
+            // If it isn't all there, only its size is told.
+            if let Some(v) = exact(d, len.saturating_add(14), size) {
+                self.handle_text(table::BMP_Main, name, v, depth);
+            } else if self.request.is_none() {
+                let v = self.note(size);
+                self.handle(table::BMP_Main, name, v, depth);
+            }
+        }
+        let from = self.int(b"BMPProfileOffset");
+        if len == 124 && from != 0 {
+            let from = from.wrapping_add(14);
+            let size = base::bytes::size(self.int(b"BMPProfileSize"));
+            match if from >= 0 { exact(d, place(from), size) } else { None } {
+                Some(p) => if self.is(b"BMPColorSpace", b"LINK") {
+                    let name = self.decode(crate::photoshop::without_zeros(p), b"Latin", b"", b"UTF8", depth);
+                    self.new_tag(table::BMP_Main, b"LinkedProfileName", b"LinkedProfileName", &[]);
+                    self.handle_text(table::BMP_Main, b"LinkedProfileName", &name, depth);
+                } else {
+                    let mut dir = Dir::new(p);
+                    dir.data_pos = from;
+                    dir.name = self.s.keep(b"ICC_Profile");
+                    self.process(&mut dir, table::ICC_Profile_Main, None, depth);
+                },
+                None => self.minor(b"Error loading profile data", depth),
+            }
+        }
+        true
+    }
+
+    pub(crate) fn process_ico(&mut self, d: &[u8], depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let Some([0, 0, kind, 0, count, 0]) = exact(d, 0, 6) else { return false };
+        // More than 255 pictures, or 48 of them, would look like other kinds of files.
+        if (*kind != 1 && *kind != 2) || *count == b'0' {
+            return false;
+        }
+        self.set_file_type(Some(if *kind == 1 { b"ICO" } else { b"CUR" }), None, depth);
+        self.big = false;
+        self.handle(table::ICO_Main, b"4", V::Int(*count as i64), depth);
+        let mut rest = tail(d, 6);
+        for _i in 0..*count {
+            let Some(e) = exact(rest, 0, 16) else {
+                self.warn(b"Truncated file", depth);
+                break;
+            };
+            self.doc_num = Some(self.next_document());
+            let mut dir = Dir::new(e);
+            dir.relative = true;
+            self.handle_data(table::ICO_Main, b"6", dir, depth);
+            rest = tail(rest, 16);
+        }
+        self.doc_num = None;
+        true
+    }
+}
+fn is_media(tag: &[u8]) -> bool {
+    let kind = tail(tag, 2);
+    let stream = base::bytes::all_digits(part(tag, 0, 2)) && (kind == b"db" || kind == b"dc" || kind == b"wb");
+    stream || tag == b"data" || tag == b"idx1" || tag == b"LIST_movi" || tag == b"RIFF"
+}
+/// Where an XMP packet ends: after `<?xpacket end="w"?>`.
+fn packet_end(d: &[u8]) -> Option<usize> {
+    let mut from = 0;
+    for _i in 0..d.len() {
+        let n = find(tail(d, from), b"<?xpacket end=")?.saturating_add(from);
+        if let Some([a, b, c, b'?', b'>']) = exact(d, n.saturating_add(14), 5) {
+            if (*a == b'"' || *a == b'\'') && (*b == b'r' || *b == b'w') && (*c == b'"' || *c == b'\'') {
+                return Some(n.saturating_add(19));
+            }
+        }
+        from = n.saturating_add(1);
+    }
+    None
+}

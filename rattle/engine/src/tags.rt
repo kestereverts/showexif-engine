@@ -1,0 +1,1697 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The rules for finding, storing and converting tags. Follows ExifTool closely, because small rules of order and
+//! priority decide which value wins.
+
+use crate::numbers::{Format, format};
+use crate::vm::{last, length};
+use crate::{Dir, Et, Flow, Found, Frame, LIMIT, Lookup, OPTIONS, SELF, TAG_EXTRA, TAG_INFO, VALUE};
+use base::bytes::{all_digits, cat, copy, is_digit, is_lower, is_space, is_upper, part, place, size, tail};
+use base::numbers::{count_text, hex_text, int_text};
+use store::code::Node;
+use store::names::{env, field, op, table};
+use store::{Conv, EMPTY, Field, Function, Info, Text, V};
+
+/// How many tags are kept. A tag takes far more memory than the few bytes that a file, or compressed data in it, needs to
+/// ask for one.
+const MOST_TAGS: usize = 100_000;
+/// Stands in the index for a tag that has another name since.
+const MOVED: u32 = 0xffff_ffff;
+
+/// How often the directory at one position is read. A tag can point to as many as this.
+const MOST_READS: u32 = 10;
+
+impl<'f> Et<'f> {
+    /// How many bytes compressed data may still grow to.
+    pub(crate) fn allowance(&self) -> usize {
+        0x200_0000usize.saturating_add(self.file.len()).saturating_sub(self.spent)
+    }
+    /// Counts a copy of a large value. False once a file asks for far more than it contains, which it can do by pointing
+    /// to the same bytes over and over.
+    pub(crate) fn spend(&mut self, bytes: usize, depth: usize) -> bool {
+        self.spent = self.spent.saturating_add(bytes);
+        let ok = self.spent <= self.file.len().saturating_mul(4).saturating_add(0x400_0000);
+        if !ok && depth > 0 {
+            self.warn(b"The file repeats its data too often. Some of it was not read", depth - 1);
+        }
+        ok
+    }
+
+    // ---- The state that code sees as members of the ExifTool object
+
+    pub(crate) fn get(&self, key: &[u8]) -> V {
+        self.s.look(self.members, key).unwrap_or(V::Undef)
+    }
+    pub(crate) fn set(&mut self, key: &[u8], v: V) {
+        self.s.put(self.members, key, v);
+    }
+    pub(crate) fn set_text(&mut self, key: &[u8], t: &[u8]) {
+        let v = self.s.text(t);
+        self.set(key, v);
+    }
+    pub(crate) fn unset(&mut self, key: &[u8]) {
+        let _old = self.s.remove(self.members, key);
+    }
+    pub(crate) fn is(&self, key: &[u8], value: &[u8]) -> bool {
+        self.s.equals(self.get(key), value)
+    }
+    pub(crate) fn text(&self, key: &[u8]) -> Vec<u8> {
+        self.s.text_of(self.get(key))
+    }
+    pub(crate) fn int(&self, key: &[u8]) -> i64 {
+        self.s.int(self.get(key))
+    }
+
+    pub(crate) fn host_get(&mut self, host: V, key: Text) -> V {
+        match host {
+            V::Host(SELF) => self.member(key),
+            V::Host(VALUE) => match self.tag_of(key) {
+                Some(t) => t.value,
+                None => V::Undef,
+            },
+            V::Host(TAG_INFO) => match self.tag_of(key) {
+                Some(t) => V::Info(t.info),
+                None => V::Undef,
+            },
+            V::Host(TAG_EXTRA) => {
+                let Some(t) = self.tag_of(key) else { return V::Undef };
+                let hash = self.s.hash();
+                if let V::Hash(h) = hash {
+                    if let Some(g) = t.g0 {
+                        self.s.put(h, b"G0", V::Str(g));
+                    }
+                    if let Some(g) = t.g1 {
+                        self.s.put(h, b"G1", V::Str(g));
+                    }
+                    if let Some(g) = t.g3 {
+                        self.s.put(h, b"G3", V::Str(g));
+                    }
+                    if let Some(r) = t.rational {
+                        self.s.put(h, b"Rational", V::Str(r));
+                    }
+                    if t.units.is_def() {
+                        self.s.put(h, b"Units", t.units);
+                    }
+                }
+                hash
+            }
+            V::Host(OPTIONS) => {
+                let name = self.s.copy(key);
+                self.option(&name)
+            }
+            V::Info(i) => {
+                let info = self.s.info(i);
+                match self.s.bytes(key) {
+                    b"Name" => V::Str(info.name),
+                    b"TagID" => V::Str(info.id),
+                    b"Writable" => text_or_undef(self.s.field_text(i, field::WriteType)),
+                    b"Format" => text_or_undef(self.s.field_text(i, field::Format)),
+                    b"PrintConv" => match self.s.field_conv(i, field::PrintConv) {
+                        Some(c) => self.conv_value(c, 4),
+                        None => V::Undef,
+                    },
+                    b"Table" => {
+                        let name = self.s.name_of_table(info.table);
+                        let hash = self.s.hash();
+                        if let V::Hash(h) = hash {
+                            self.s.put(h, b"SHORT_NAME", V::Str(name));
+                        }
+                        hash
+                    }
+                    _ => V::Undef,
+                }
+            }
+            _ => V::Undef,
+        }
+    }
+    fn tag_of(&self, key: Text) -> Option<Found> {
+        self.tag(self.find_tag(self.s.bytes(key))?)
+    }
+    fn member(&mut self, key: Text) -> V {
+        match self.s.bytes(key) {
+            b"VALUE" => V::Host(VALUE),
+            b"TAG_INFO" => V::Host(TAG_INFO),
+            b"TAG_EXTRA" => V::Host(TAG_EXTRA),
+            b"OPTIONS" => V::Host(OPTIONS),
+            b"DIR_NAME" => V::Str(self.dir_name),
+            b"DOC_NUM" => text_or_undef(self.doc_num),
+            b"DOC_COUNT" => V::Int(self.doc_count),
+            b"BASE" => V::Int(self.base),
+            b"SET_GROUP0" => text_or_undef(self.set_group0),
+            b"SET_GROUP1" => text_or_undef(self.set_group1),
+            b"RAF" => V::Int(1),
+            b"BuildingComposite" => V::bool(self.building),
+            b"EXIF_DATA" => V::Str(self.exif),
+            b"PATH" => {
+                let mut path = Vec::new();
+                for &p in &self.path {
+                    path.push(V::Str(p));
+                }
+                self.s.arr(path)
+            }
+            b"REQ_TAG_LOOKUP" => {
+                let hash = self.s.hash();
+                if let (V::Hash(h), Some(r)) = (hash, self.request) {
+                    self.s.insert(h, r, V::Int(1));
+                }
+                hash
+            }
+            b"EXCL_TAG_LOOKUP" | b"LOW_PRIORITY_DIR" | b"WAS_WARNED" => self.s.hash(),
+            _ => self.s.look(self.members, self.s.bytes(key)).unwrap_or(V::Undef),
+        }
+    }
+    pub(crate) fn host_set(&mut self, host: V, key: Text, v: V) {
+        let text = if v.is_def() { Some(self.s.str(v)) } else { None };
+        match host {
+            V::Host(SELF) => match self.s.bytes(key) {
+                b"DOC_NUM" => self.doc_num = text,
+                b"DOC_COUNT" => self.doc_count = self.s.int(v),
+                b"SET_GROUP0" => self.set_group0 = text,
+                b"SET_GROUP1" => self.set_group1 = text,
+                b"BASE" => self.base = self.s.int(v),
+                b"grps" => {}
+                _ => {
+                    if v.is_def() {
+                        self.s.insert(self.members, key, v);
+                    } else {
+                        let name = self.s.copy(key);
+                        self.unset(&name);
+                    }
+                }
+            },
+            V::Host(VALUE) => if let Some(i) = self.find_tag(self.s.bytes(key)) {
+                self.set_value(i, v);
+            },
+            _ => {}
+        }
+    }
+    pub(crate) fn host_keys(&mut self, host: u8) -> Vec<Text> {
+        if host != VALUE && host != TAG_INFO {
+            return Vec::new();
+        }
+        // In the order of a hash that is sorted by key.
+        let hash = self.s.hash();
+        let mut out = Vec::new();
+        if let V::Hash(h) = hash {
+            for i in 0..self.tags.len() {
+                let Some(&t) = self.tags.get(i) else { break };
+                if t.live {
+                    self.s.insert(h, t.key, V::Undef);
+                }
+            }
+            for &(k, _) in self.s.members(h) {
+                out.push(k);
+            }
+        }
+        out
+    }
+    pub(crate) fn option(&mut self, name: &[u8]) -> V {
+        match name {
+            b"Unknown" | b"Composite" | b"Duplicates" | b"Struct" | b"PrintConv" | b"XMPAutoConv" | b"ExtendedXMP" => V::Int(1),
+            b"Charset" => self.s.text(b"UTF8"),
+            b"CharsetIPTC" | b"CharsetPhotoshop" | b"CharsetID3" => self.s.text(b"Latin"),
+            b"CharsetQuickTime" => self.s.text(b"MacRoman"),
+            b"ByteUnit" => self.s.text(b"SI"),
+            b"LimitLongValues" => V::Int(60),
+            b"Verbose" | b"HtmlDump" => V::Int(0),
+            b"ListSep" | b"ListJoin" => self.s.text(b", "),
+            b"Binary" => V::bool(self.request.is_some()),
+            _ => V::Undef,
+        }
+    }
+    /// A conversion as a value that code can inspect, for `$$tagInfo{PrintConv}`.
+    fn conv_value(&mut self, c: Conv, depth: usize) -> V {
+        match c {
+            Conv::None => V::Undef,
+            Conv::Dict(i) => self.s.shared(i),
+            Conv::Func(v) => v,
+            Conv::Snippet(_) => self.s.text(b"code"),
+            Conv::List(first, count) => {
+                let mut items = Vec::new();
+                if depth > 0 {
+                    for i in 0..count {
+                        let one = self.s.conv_item(first, i);
+                        items.push(self.conv_value(one, depth - 1));
+                    }
+                }
+                self.s.arr(items)
+            }
+        }
+    }
+
+    // ---- The tags that were found, by key
+
+    fn slot_of(&self, key: &[u8]) -> usize {
+        let mut h: u32 = 0x811c_9dc5;
+        for &b in key {
+            h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+        }
+        (h ^ (h >> 15)) as usize
+    }
+    pub(crate) fn find_tag(&self, key: &[u8]) -> Option<u32> {
+        let size = self.index.len();
+        if size == 0 {
+            return None;
+        }
+        let mut at = self.slot_of(key) % size;
+        for _i in 0..size {
+            let n = match self.index.get(at) {
+                Some(&n) => n,
+                None => return None,
+            };
+            if n == 0 {
+                return None;
+            }
+            if let Some(&t) = self.tags.get((n - 1) as usize) {
+                if t.live && self.s.bytes(t.key) == key {
+                    return Some(n - 1);
+                }
+            }
+            at = if at.saturating_add(1) >= size { 0 } else { at.saturating_add(1) };
+        }
+        None
+    }
+    pub(crate) fn has_tag(&self, key: &[u8]) -> bool {
+        self.find_tag(key).is_some()
+    }
+    pub(crate) fn tag(&self, i: u32) -> Option<Found> {
+        match self.tags.get(i as usize) {
+            Some(&t) => if t.live { Some(t) } else { None },
+            None => None,
+        }
+    }
+    pub(crate) fn set_tag(&mut self, i: u32, t: Found) {
+        if let Some(x) = self.tags.get_mut(i as usize) {
+            *x = t;
+        }
+    }
+    /// Gives a tag another value, which has to be converted again.
+    pub(crate) fn set_value(&mut self, i: u32, v: V) {
+        if let Some(t) = self.tags.get_mut(i as usize) {
+            t.value = v;
+            t.both = None;
+        }
+    }
+    /// Puts a tag in the index under the key that it has.
+    fn index_tag(&mut self, i: u32) {
+        let Some(t) = self.tag(i) else { return };
+        let size = self.index.len();
+        if size == 0 {
+            return;
+        }
+        let mut at = self.slot_of(self.s.bytes(t.key)) % size;
+        for _i in 0..size {
+            if let Some(n) = self.index.get_mut(at) {
+                if *n == 0 || *n == MOVED {
+                    *n = i.saturating_add(1);
+                    return;
+                }
+            }
+            at = if at.saturating_add(1) >= size { 0 } else { at.saturating_add(1) };
+        }
+    }
+    /// Frees the place that a tag has in the index. Otherwise a search for a name that thousands of tags had before would
+    /// pass all of them.
+    fn unindex_tag(&mut self, i: u32) {
+        let Some(t) = self.tag(i) else { return };
+        let size = self.index.len();
+        if size == 0 {
+            return;
+        }
+        let mut at = self.slot_of(self.s.bytes(t.key)) % size;
+        for _i in 0..size {
+            let Some(n) = self.index.get_mut(at) else { return };
+            if *n == 0 {
+                return;
+            }
+            if *n == i.saturating_add(1) {
+                *n = MOVED;
+                return;
+            }
+            at = if at.saturating_add(1) >= size { 0 } else { at.saturating_add(1) };
+        }
+    }
+    /// Makes room for more keys. Each tag takes at most two: one more when it gets another name.
+    fn grow_index(&mut self) {
+        let wanted = self.tags.len().saturating_mul(4).saturating_add(64);
+        if wanted <= self.index.len() {
+            return;
+        }
+        self.index.clear();
+        self.index.resize(wanted.saturating_mul(2), 0);
+        for i in 0..self.tags.len() {
+            if i < 0xffff_ffff {
+                self.index_tag(i as u32);
+            }
+        }
+    }
+    fn add_tag(&mut self, t: Found) -> u32 {
+        let i = self.tags.len();
+        if i >= 0x00ff_ffff {
+            return 0xffff_ffff;
+        }
+        self.tags.push(t);
+        self.grow_index();
+        self.index_tag(i as u32);
+        i as u32
+    }
+    fn rename_tag(&mut self, i: u32, key: Text) {
+        self.unindex_tag(i);
+        if let Some(t) = self.tags.get_mut(i as usize) {
+            t.key = key;
+        }
+        self.index_tag(i);
+    }
+    pub(crate) fn remove_tag(&mut self, i: u32) {
+        if let Some(t) = self.tags.get_mut(i as usize) {
+            t.live = false;
+        }
+        let mut kept = Vec::new();
+        for &(info, tag) in &self.list_tags {
+            if tag != i {
+                kept.push((info, tag));
+            }
+        }
+        self.list_tags = kept;
+    }
+    pub(crate) fn delete(&mut self, key: &[u8]) {
+        if let Some(i) = self.find_tag(key) {
+            self.remove_tag(i);
+        }
+    }
+
+    // ---- Definitions of tags
+
+    /// Whether a condition looks at the value of the tag.
+    fn needs_value(&mut self, code: u32) -> bool {
+        if let Some(&known) = self.uses_value.get(code as usize) {
+            if known != 0 {
+                return known == 2;
+            }
+        }
+        let body = self.s.code(code).body;
+        let uses = self.mentions(self.s.node(body), false, 60);
+        if code < 1_000_000 {
+            if self.uses_value.len() <= code as usize {
+                self.uses_value.resize((code as usize).saturating_add(1), 0);
+            }
+            if let Some(x) = self.uses_value.get_mut(code as usize) {
+                *x = if uses { 2 } else { 1 };
+            }
+        }
+        uses
+    }
+    /// Whether the code of a field looks at the bytes that a directory is in.
+    pub(crate) fn reads_directory(&mut self, i: u32, f: u8) -> bool {
+        match self.s.field_conv(i, f) {
+            Some(Conv::Snippet(code)) => {
+                let body = self.s.code(code).body;
+                self.mentions(self.s.node(body), true, 60)
+            }
+            _ => false,
+        }
+    }
+    fn mentions(&self, n: Node, directory: bool, depth: usize) -> bool {
+        if n.op == op::lexs {
+            let x = n.x as usize;
+            return if directory { x == env::s_dirData } else { x == env::s_valPt || x == env::s_format || x == env::s_count };
+        }
+        if depth == 0 || n.op == op::anonsub {
+            return false;
+        }
+        for i in 0..n.count {
+            if self.mentions(self.s.operand(n, i), directory, depth - 1) {
+                return true;
+            }
+        }
+        false
+    }
+    /// Which definition of a tag applies.
+    pub(crate) fn tag_info(&mut self, t: u32, id: &[u8], value: Option<&[u8]>, format: &[u8], count: usize, depth: usize) -> Lookup {
+        if depth == 0 {
+            return Lookup::Nothing;
+        }
+        let depth = depth - 1;
+        let (first, found) = self.s.infos(t, id);
+        for k in 0..found {
+            let i = first.saturating_add(k);
+            if let Some(Conv::Snippet(code)) = self.s.field_conv(i, field::Condition) {
+                let needs = self.needs_value(code);
+                if needs && value.is_none() {
+                    return Lookup::NeedsValue;
+                }
+                let f = self.frame();
+                if needs {
+                    let v = self.s.text(value.unwrap_or(b""));
+                    let v = self.s.cell(v);
+                    self.set_slot(f, env::s_valPt, v);
+                    let t = self.s.text(format);
+                    self.set_slot(f, env::s_format, t);
+                    self.set_slot(f, env::s_count, V::size(count));
+                }
+                self.set_slot(f, env::s_self, V::Host(SELF));
+                self.warning = None;
+                let r = self.snippet(code, f, depth);
+                self.release(f);
+                match r {
+                    Ok(v) => if !self.s.truthy(v) {
+                        let name = self.s.info(i).name;
+                        self.conv_warning(b"Condition", name, None, depth);
+                        continue;
+                    },
+                    Err(e) => {
+                        let name = self.s.info(i).name;
+                        self.conv_warning(b"Condition", name, Some(e), depth);
+                        continue;
+                    }
+                }
+            }
+            if self.s.unknown(i) > 1 {
+                return Lookup::Nothing;
+            }
+            return Lookup::Definition(i);
+        }
+        if self.no_unknown || !all_digits(id) {
+            return Lookup::Nothing;
+        }
+        // A number that ExifTool doesn't know gets a name from its table.
+        let hex = hex_text(base::numbers::read_unsigned(id).unwrap_or(0), 4);
+        let meta = self.s.meta(t);
+        let prefix = self.s.copy(meta.prefix);
+        let name = self.s.keep(&cat(&[&prefix, b"_", &hex]));
+        let description = self.s.keep(&cat(&[&describe(&prefix), b" ", &hex]));
+        let id = self.s.keep(id);
+        let print = if meta.has_print_conv { meta.print_conv } else { Conv::Func(self.s.function(Function::Native(LIMIT))) };
+        let draft = self.s.draft(t, id, name);
+        let fields = [(field::Description, Field::S(description)), (field::Unknown, Field::I(1)), (field::PrintConv, Field::C(print))];
+        let i = self.s.new_info(draft, &fields);
+        if found == 0 {
+            self.s.add_info(t, i);
+        }
+        Lookup::Definition(i)
+    }
+    /// The definition of a tag, using its value to choose where there are several.
+    pub(crate) fn info_for(&mut self, t: u32, id: &[u8], value: &[u8], depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        match self.tag_info(t, id, Some(value), b"undef", value.len(), depth - 1) {
+            Lookup::Definition(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    // ---- Storing tags
+
+    pub(crate) fn warn(&mut self, message: &[u8], depth: usize) {
+        if depth > 0 {
+            self.warn_as(message, b"", depth - 1);
+        }
+    }
+    pub(crate) fn minor(&mut self, message: &[u8], depth: usize) {
+        if depth > 0 {
+            self.warn_as(message, b"[minor] ", depth - 1);
+        }
+    }
+    /// A warning that ExifTool marks as minor when `minor` is set.
+    pub(crate) fn warn_if(&mut self, message: &[u8], minor: bool, depth: usize) {
+        if depth > 0 {
+            self.warn_as(message, if minor { b"[minor] " } else { b"" }, depth - 1);
+        }
+    }
+    pub(crate) fn warn_as(&mut self, message: &[u8], prefix: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let t = cat(&[prefix, message]);
+        let mut i = 0;
+        // size: length .self.warned - .i
+        'known: while i < self.warned.len() {
+            if self.s.is(self.warned[i].0, &t) {
+                self.warned[i].1 = self.warned[i].1.wrapping_add(1);
+                return;
+            }
+            i += 1;
+        }
+        let t = self.s.keep(&t);
+        self.found(b"Warning", V::Str(t), depth - 1);
+        self.warned.push((t, 1));
+    }
+    pub(crate) fn fail(&mut self, message: &[u8], depth: usize) {
+        if depth > 0 {
+            self.found_text(b"Error", message, depth - 1);
+        }
+    }
+    /// Stores one of ExifTool's own tags.
+    pub(crate) fn found(&mut self, name: &[u8], v: V, depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let i = match self.tag_info(table::Extra, name, None, b"", 0, depth) {
+            Lookup::Definition(i) => i,
+            _ => {
+                let (own, name) = (self.s.keep(b"ExifTool"), self.s.keep(name));
+                let draft = self.s.draft(table::Extra, EMPTY, name);
+                self.s.new_info(Info { g0: own, g1: own, ..draft }, &[])
+            }
+        };
+        self.found_tag(i, v, depth)
+    }
+    pub(crate) fn found_text(&mut self, name: &[u8], t: &[u8], depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let v = self.s.text(t);
+        self.found(name, v, depth - 1)
+    }
+    /// A frame for a conversion of this value.
+    fn conv_frame(&mut self, v: V, key: Text, i: u32) -> Frame {
+        let f = self.frame();
+        self.converted = key;
+        self.set_slot(f, env::s_self, V::Host(SELF));
+        self.set_slot(f, env::s_val, v);
+        self.set_slot(f, env::s_tag, V::Str(key));
+        self.set_slot(f, env::s_tagInfo, V::Info(i));
+        f
+    }
+    fn conv_warning(&mut self, kind: &[u8], tag: Text, error: Option<&'static [u8]>, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let mut message = self.warning;
+        self.warning = None;
+        if let Some(e) = error {
+            let v = self.message(e);
+            message = Some(self.s.str(v));
+        }
+        if let Some(m) = message {
+            // What follows this word is normally the place in the code.
+            let m = self.s.bytes(m);
+            let m = part(m, 0, base::bytes::find(m, b" at ").unwrap_or(m.len()));
+            let t = cat(&[kind, b" ", self.s.bytes(tag), b": ", base::bytes::trim_end(m)]);
+            self.warn(&t, depth - 1);
+        }
+    }
+    /// Runs RawConv. `tag` is how a warning names the tag.
+    pub(crate) fn raw_conv(&mut self, i: u32, tag: Text, v: V, depth: usize) -> V {
+        if depth == 0 {
+            return v;
+        }
+        let depth = depth - 1;
+        let Some(conv) = self.s.field_conv(i, field::RawConv) else { return v };
+        self.warning = None;
+        let r = match conv {
+            Conv::Snippet(code) => {
+                let f = self.conv_frame(v, tag, i);
+                if let V::Hash(h) = v {
+                    let mut all = Vec::new();
+                    for &(n, key) in &self.s.copy_members(h) {
+                        let key = self.s.str(key);
+                        let raw = match self.tag_of(key) {
+                            Some(t) => t.value,
+                            None => V::Undef,
+                        };
+                        self.put(&mut all, n, raw);
+                    }
+                    let all = self.s.arr(all);
+                    self.set_raw(f, env::a_val, all);
+                }
+                let r = self.snippet(code, f, depth);
+                if let V::Arr(g) = self.raw_slot(f, env::a_grps) {
+                    if self.s.list(g).len() >= 2 {
+                        let (a, z) = (self.s.item(g, 0), self.s.item(g, 1));
+                        self.raw_groups = Some((self.s.str(a), self.s.str(z)));
+                    }
+                }
+                self.release(f);
+                r
+            }
+            Conv::Func(V::Code(f)) => self.convert_call(f, v, None, depth),
+            _ => Ok(v),
+        };
+        let (v, error) = match r {
+            Ok(v) => (v, None),
+            Err(e) => (V::Undef, Some(e)),
+        };
+        // The warning is a tag too, which has its own groups.
+        let groups = self.raw_groups;
+        self.conv_warning(b"RawConv", tag, error, depth);
+        self.raw_groups = groups;
+        v
+    }
+    /// Sets an item of a list, by its number as a text.
+    fn put(&self, list: &mut Vec<V>, i: Text, v: V) {
+        let i = self.s.count(V::Str(i));
+        if i > 10_000 {
+            return;
+        }
+        if list.len() <= i {
+            list.resize(i.saturating_add(1), V::Undef);
+        }
+        if let Some(x) = list.get_mut(i) {
+            *x = v;
+        }
+    }
+    /// Calls a conversion that is a function. For a hash it is also given that hash.
+    fn convert_call(&mut self, f: u32, v: V, dict: Option<V>, depth: usize) -> Result<V, &'static [u8]> {
+        if depth == 0 {
+            return Err(b"Too deep");
+        }
+        let mut args = Vec::new();
+        args.push(v);
+        match dict {
+            Some(d) => {
+                args.push(V::Undef);
+                args.push(d);
+            }
+            None => args.push(V::Host(SELF)),
+        }
+        let mut out = Vec::new();
+        match self.call_code(f, args, false, &mut out, depth - 1) {
+            Ok(()) => Ok(last(&out)),
+            Err(Flow::Die(e)) => Err(e),
+            Err(_) => Ok(V::Undef),
+        }
+    }
+    pub(crate) fn found_tag(&mut self, i: u32, v: V, depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        self.found_in(i, v, None, None, depth - 1)
+    }
+    /// Stores a value, and returns the number of the tag. None if the tag's own rules reject it.
+    pub(crate) fn found_in(&mut self, i: u32, v: V, g0: Option<Text>, g1: Option<Text>, depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        if self.tags.len() >= MOST_TAGS {
+            return None;
+        }
+        let info = self.s.info(i);
+        let meta = self.s.meta(info.table);
+        let mut key = info.name;
+        let mut priority = self.s.field_int(i, field::Priority);
+        if priority.is_none() && meta.priority >= 0 {
+            priority = Some(meta.priority);
+        }
+        if priority.is_none() && (meta.avoid || self.s.has(i, field::Avoid)) {
+            priority = Some(0);
+        }
+        let mut g0 = if g0.is_some() { g0 } else { self.set_group0 };
+        let mut g1 = if g1.is_some() { g1 } else { self.set_group1 };
+        self.raw_groups = None;
+        let v = self.raw_conv(i, key, v, depth);
+        if let Some((a, z)) = self.raw_groups {
+            g0 = Some(a);
+            g1 = Some(z);
+        }
+        self.raw_groups = None;
+        if !v.is_def() {
+            return None;
+        }
+        let mut no_list_del = false;
+        if self.find_tag(self.s.bytes(key)).is_some() {
+            if let Some(n) = self.list_of(i) {
+                if let Some(t) = self.tag(n) {
+                    key = t.key;
+                    if !self.no_list {
+                        self.add_item(n, t, v);
+                        return Some(n);
+                    }
+                    let list = match t.no_list {
+                        Some(l) => l,
+                        None => {
+                            let l = self.s.add_list(Vec::new());
+                            self.s.push(l, t.value);
+                            self.set_tag(n, Found { no_list: Some(l), ..t });
+                            l
+                        }
+                    };
+                    self.s.push(list, v);
+                    no_list_del = true;
+                }
+            }
+            let next = self.next_key(key);
+            let old_number = self.find_tag(self.s.bytes(key))?;
+            let old = self.tag(old_number)?;
+            let had = match old.priority {
+                Some(p) => p,
+                None => 0,
+            };
+            let old_priority = if had != 0 {
+                had
+            } else if self.doc_num.is_some() || self.s.is(key, b"Warning") || old.g3.is_none() {
+                1
+            } else {
+                0
+            };
+            let new = match priority {
+                Some(0) => if self.dir_name.len > 0 && self.s.is(self.dir_name, self.s.bytes(self.priority_dir)) { 1 } else { 0 },
+                Some(p) => p,
+                None => if self.is_low_priority() { 0 } else { 1 },
+            };
+            if new >= old_priority && self.is_same_document(old.g3) && !no_list_del {
+                self.set_tag(old_number, Found { both: None, ..old });
+                self.rename_tag(old_number, next);
+                self.rename_uses(key, next);
+            } else {
+                key = next;
+            }
+            priority = Some(new);
+        } else if priority == Some(0) {
+            priority = None;
+        }
+        if let Some(d) = self.doc_num {
+            let n = leading_number(self.s.bytes(d));
+            if n > self.doc_count {
+                self.doc_count = n;
+            }
+        }
+        let order = length(self.tags.len()).wrapping_add(1);
+        let n = self.add_tag(Found {
+            key,
+            live: true,
+            value: v,
+            info: i,
+            order,
+            priority,
+            g0,
+            g1,
+            g3: self.doc_num,
+            both: None,
+            no_list_del,
+            no_list: None,
+            props: None,
+            rational: None,
+            units: V::Undef,
+        });
+        if !self.no_list && !no_list_del && self.s.has(i, field::List) {
+            self.set_list_tag(i, n);
+        }
+        Some(n)
+    }
+    fn list_of(&self, info: u32) -> Option<u32> {
+        for &(i, tag) in &self.list_tags {
+            if i == info {
+                return Some(tag);
+            }
+        }
+        None
+    }
+    pub(crate) fn set_list_tag(&mut self, info: u32, tag: u32) {
+        self.drop_list_tag(info);
+        self.list_tags.push((info, tag));
+    }
+    pub(crate) fn drop_list_tag(&mut self, info: u32) {
+        let mut kept = Vec::new();
+        for &(i, t) in &self.list_tags {
+            if i != info {
+                kept.push((i, t));
+            }
+        }
+        self.list_tags = kept;
+    }
+    /// Adds a value to a tag that is a list, or becomes one.
+    fn add_item(&mut self, n: u32, t: Found, v: V) {
+        if let V::Arr(l) = t.value {
+            self.s.push(l, v);
+            return;
+        }
+        let l = self.s.add_list(Vec::new());
+        self.s.push(l, t.value);
+        self.s.push(l, v);
+        self.set_tag(n, Found { value: V::Arr(l), ..t });
+    }
+    /// The key for the next copy of a tag, such as `Model (2)`.
+    fn next_key(&mut self, key: Text) -> Text {
+        let name = self.s.copy(key);
+        let n = self.s.int(self.s.look(self.duplicates, &name).unwrap_or(V::Undef)).wrapping_add(1);
+        self.s.insert(self.duplicates, key, V::Int(n));
+        self.s.keep(&cat(&[&name, b" (", &int_text(n), b")"]))
+    }
+    /// Tags from this directory don't replace those that are there. A star stands for any directory.
+    pub(crate) fn add_low_priority(&mut self, name: &[u8]) {
+        let name = self.s.keep(name);
+        self.low_priority.push(name);
+    }
+    pub(crate) fn drop_low_priority(&mut self, name: &[u8]) {
+        let mut kept = Vec::new();
+        for &d in &self.low_priority {
+            if !self.s.is(d, name) {
+                kept.push(d);
+            }
+        }
+        self.low_priority = kept;
+    }
+    fn is_low_priority(&self) -> bool {
+        for &d in &self.low_priority {
+            if self.s.is(d, b"*") || self.s.is(d, self.s.bytes(self.dir_name)) {
+                return true;
+            }
+        }
+        false
+    }
+    fn is_same_document(&self, g3: Option<Text>) -> bool {
+        match (self.doc_num, g3) {
+            (None, _) => true,
+            (Some(d), Some(g)) => self.s.is(d, self.s.bytes(g)),
+            (Some(_), None) => false,
+        }
+    }
+    /// Composite tags name the tags that they are made from, so those names have to follow.
+    fn rename_uses(&mut self, from: Text, to: Text) {
+        let mut i = 0;
+        // size: length .self.comp_keys - .i
+        'uses: while i < self.comp_keys.len() {
+            let (key, hash, member) = self.comp_keys[i];
+            if self.s.is(key, self.s.bytes(from)) {
+                self.s.insert(hash, member, V::Str(to));
+                if let Some(x) = self.comp_keys.get_mut(i) {
+                    x.0 = to;
+                }
+            }
+            i = i.saturating_add(1);
+        }
+    }
+    pub(crate) fn set_group(&mut self, i: u32, group: Text) {
+        if let Some(t) = self.tags.get_mut(i as usize) {
+            t.g1 = Some(group);
+        }
+    }
+    pub(crate) fn set_priority_dir(&mut self) {
+        if self.priority_dir.len == 0 {
+            self.priority_dir = self.dir_name;
+        }
+    }
+
+    // ---- Directories
+
+    /// Reads a directory by the rules of its table, or by those of `process`.
+    pub(crate) fn process(&mut self, dir: &mut Dir<'_>, t: u32, process: Option<Text>, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let meta = self.s.meta(t);
+        if dir.name.len == 0 {
+            let g0 = self.s.bytes(meta.g0);
+            let app = g0.starts_with(b"APP") && all_digits(tail(g0, 3));
+            dir.name = if app { meta.g1 } else { meta.g0 };
+        }
+        let address = dir.start.wrapping_add(dir.data_pos).wrapping_add(dir.base).wrapping_add(self.base);
+        if dir.len == Some(0) && !dir.relative {
+            // ExifTool doesn't remember these, and reads them each time. A loop has to end, though.
+            if !self.count_outside(address) {
+                return false;
+            }
+        } else if !dir.relative {
+            if let Some(previous) = self.processed_at(address) {
+                if !dir.not_dup {
+                    let t = cat(&[self.s.bytes(dir.name), b" pointer references previous ", self.s.bytes(previous), b" directory"]);
+                    self.warn(&t, depth);
+                    if !(self.s.is(dir.name, b"GPS") && self.s.is(previous, b"InteropIFD")) {
+                        return false;
+                    }
+                }
+            }
+            if !meta.allow_reprocess {
+                self.remember(address, dir.name);
+            }
+        }
+        if self.path.len() >= 40 {
+            return false;
+        }
+        let order = self.big;
+        let dir_name = self.dir_name;
+        self.dir_name = dir.name;
+        let (compression, subfile) = (self.get(b"Compression"), self.get(b"SubfileType"));
+        self.list_tags.clear();
+        self.path.push(dir.name);
+        let name = self.s.copy(process.unwrap_or(meta.process));
+        let ok = self.run(&name, dir, t, depth);
+        let _name = self.path.pop();
+        self.dir_name = dir_name;
+        self.restore(b"Compression", compression);
+        self.restore(b"SubfileType", subfile);
+        self.big = order;
+        ok
+    }
+    fn restore(&mut self, key: &[u8], v: V) {
+        if v.is_def() { self.set(key, v) } else { self.unset(key) }
+    }
+    /// Counts a directory whose length isn't known. False if the one at this position was read too often.
+    fn count_outside(&mut self, address: i64) -> bool {
+        let mut i = 0;
+        // size: length .self.outside - .i
+        'places: while i < self.outside.len() {
+            if self.outside[i].0 == address {
+                let n = self.outside[i].1.saturating_add(1);
+                self.outside[i].1 = n;
+                return n <= MOST_READS;
+            }
+            i += 1;
+        }
+        self.outside.push((address, 1));
+        true
+    }
+    /// Where a position is among those that were read, which are in order, or would be.
+    fn processed_place(&self, address: i64) -> usize {
+        let (mut from, mut to) = (0, self.processed.len());
+        // size: .to - .from
+        'halves: while from < to {
+            let middle = from + (to - from) / 2;
+            match self.processed.get(middle) {
+                Some(&(a, _)) if a < address => from = middle + 1,
+                _ => to = middle,
+            }
+        }
+        from
+    }
+    /// The directory that was last read at this position.
+    pub(crate) fn processed_at(&self, address: i64) -> Option<Text> {
+        match self.processed.get(self.processed_place(address)) {
+            Some(&(a, name)) if a == address => Some(name),
+            _ => None,
+        }
+    }
+    /// Notes that a directory was read at this position.
+    pub(crate) fn remember(&mut self, address: i64, name: Text) {
+        let at = self.processed_place(address);
+        if let Some(it) = self.processed.get_mut(at) {
+            if it.0 == address {
+                it.1 = name;
+                return;
+            }
+        }
+        if at <= self.processed.len() {
+            self.processed.insert(at, (address, name));
+        }
+    }
+
+    /// Stores a value under a tag ID, or opens the directory that it holds.
+    pub(crate) fn handle(&mut self, t: u32, id: &[u8], v: V, depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        self.handle_as(t, id, v, b"undef", None, depth - 1)
+    }
+    pub(crate) fn handle_text(&mut self, t: u32, id: &[u8], v: &[u8], depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let v = self.s.text(v);
+        self.handle_as(t, id, v, b"undef", None, depth - 1)
+    }
+    /// Also tells how the value was stored, which some definitions depend on.
+    pub(crate) fn handle_as(&mut self, t: u32, id: &[u8], v: V, format: &[u8], count: Option<usize>, depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let bytes = self.s.text_of(self.s.deref(v));
+        let Lookup::Definition(i) = self.tag_info(t, id, Some(&bytes), format, count.unwrap_or(bytes.len()), depth) else { return None };
+        if self.s.has(i, field::SubDirectory) {
+            let mut dir = Dir::new(&bytes);
+            dir.relative = true;
+            return self.handle_dir(i, v, dir, t, depth);
+        }
+        self.found_tag(i, v, depth)
+    }
+    /// Stores the bytes of `dir` as a tag, or opens them as a directory.
+    pub(crate) fn handle_data(&mut self, t: u32, id: &[u8], dir: Dir<'_>, depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let i = self.info_for(t, id, part(dir.bytes(), 0, 1024), depth)?;
+        self.handle_info(i, dir, t, depth)
+    }
+    pub(crate) fn handle_info(&mut self, i: u32, dir: Dir<'_>, t: u32, depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let bytes = dir.bytes();
+        let is_dir = self.s.has(i, field::SubDirectory);
+        let mut v = V::Undef;
+        if !is_dir || self.s.has(i, field::Writable) || self.s.has(i, field::RawConv) {
+            let name = match self.s.field_text(i, field::Format) {
+                Some(f) => f,
+                None => self.s.meta(t).format,
+            };
+            if name.len == 0 {
+                v = self.s.text(bytes);
+            } else {
+                let order = self.big;
+                if let Some(o) = self.s.field_text(i, field::ByteOrder) {
+                    let o = self.s.copy(o);
+                    self.set_order(&o);
+                }
+                let count = match self.s.field_int(i, field::Count) {
+                    Some(n) => if n > 0 { Some(place(n)) } else { None },
+                    None => None,
+                };
+                let f = format(self.s.bytes(name));
+                v = self.read_as(bytes, 0, f, count, bytes.len());
+                self.big = order;
+            }
+        }
+        if is_dir {
+            return self.handle_dir(i, v, dir, t, depth);
+        }
+        self.found_tag(i, v, depth)
+    }
+    fn handle_dir(&mut self, i: u32, v: V, dir: Dir<'_>, t: u32, depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        if self.s.has(i, field::Pruned) {
+            return None;
+        }
+        if !self.s.has(i, field::RawConv) || self.s.has(i, field::Writable) {
+            return self.open_dir(i, v, dir, t, depth);
+        }
+        let id = self.s.info(i).id;
+        let new = self.raw_conv(i, id, v, depth);
+        if !new.is_def() {
+            return None;
+        }
+        let bytes = self.s.text_of(self.s.deref(new));
+        let mut own = Dir::new(&bytes);
+        own.name = dir.name;
+        own.parent = dir.parent;
+        own.base = dir.base;
+        own.relative = true;
+        self.open_dir(i, v, own, t, depth)
+    }
+    fn open_dir(&mut self, i: u32, v: V, dir: Dir<'_>, t: u32, depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let mut dir = dir;
+        let mut offset = 0;
+        if let Some(n) = self.s.field_int(i, field::StartAt) {
+            offset = n;
+        } else if let Some(Conv::Snippet(code)) = self.s.field_conv(i, field::Start) {
+            let f = self.frame();
+            self.set_slot(f, env::s_self, V::Host(SELF));
+            self.set_slot(f, env::s_valuePtr, V::Int(0));
+            self.set_slot(f, env::s_val, v);
+            if let Ok(v) = self.snippet(code, f, depth) {
+                offset = self.s.int(v);
+            }
+            self.release(f);
+        }
+        let size = dir.size();
+        dir.start = dir.start.wrapping_add(offset);
+        dir.len = Some(size.wrapping_sub(offset));
+        dir.name = self.s.field_text(i, field::DirName).unwrap_or(self.s.info(i).name);
+        dir.info = Some(i);
+        dir.ignore_prop = self.s.field_value(i, field::IgnoreProp);
+        let order = self.big;
+        self.set_dir_order(i, dir.data, dir.start);
+        let sub = self.s.sub_table(i).unwrap_or(t);
+        let process = self.s.field_text(i, field::ProcessProc);
+        self.process(&mut dir, sub, process, depth);
+        self.big = order;
+        if self.s.has(i, field::Writable) { self.found_tag(i, v, depth) } else { None }
+    }
+    /// Applies the byte order that a subdirectory asks for.
+    pub(crate) fn set_dir_order(&mut self, i: u32, d: &[u8], start: i64) {
+        let Some(o) = self.s.field_text(i, field::Order) else { return };
+        let o = self.s.copy(o);
+        if o.as_slice() == b"Unknown" {
+            let n = self.n16(d, if start < 0 { 0 } else { start });
+            if n > 255 && n / 256 > n % 256 {
+                self.big = !self.big;
+            }
+        } else if o.starts_with(b"Little") {
+            self.big = false;
+        } else if o.starts_with(b"Big") {
+            self.big = true;
+        } else {
+            self.set_order(&o);
+        }
+    }
+    /// Evaluates one of a subdirectory's expressions. None if it has none.
+    pub(crate) fn eval_field(&mut self, i: u32, which: u8, f: Frame, depth: usize) -> Option<V> {
+        if depth == 0 {
+            return None;
+        }
+        let Some(Conv::Snippet(code)) = self.s.field_conv(i, which) else { return None };
+        self.set_slot(f, env::s_self, V::Host(SELF));
+        match self.snippet(code, f, depth - 1) {
+            Ok(v) => Some(v),
+            Err(_) => Some(V::Undef),
+        }
+    }
+
+    // ---- Converting values
+
+    /// The value of a stored tag after ValueConv, and after PrintConv.
+    pub(crate) fn both(&mut self, n: u32, depth: usize) -> Option<(V, V)> {
+        if depth == 0 {
+            return None;
+        }
+        let t = self.tag(n)?;
+        if t.both.is_some() {
+            return t.both;
+        }
+        let outer = self.composite;
+        self.composite = None;
+        let r = self.convert_both(t.info, t.key, t.value, depth - 1);
+        self.composite = outer;
+        let r = r?;
+        if let Some(t) = self.tags.get_mut(n as usize) {
+            t.both = Some(r);
+        }
+        Some(r)
+    }
+    fn convert_both(&mut self, i: u32, key: Text, v: V, depth: usize) -> Option<(V, V)> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        if v.is_ref() && self.s.has(i, field::Struct) {
+            let plain = self.convert_struct(i, v, false, depth);
+            return Some((plain, self.convert_struct(i, v, true, depth)));
+        }
+        let v = self.convert(i, key, v, false, depth);
+        if !v.is_def() {
+            return None;
+        }
+        let p = self.convert(i, key, v, true, depth);
+        if p.is_def() { Some((v, p)) } else { None }
+    }
+    pub(crate) fn value_of(&mut self, name: &[u8], depth: usize) -> V {
+        if depth == 0 {
+            return V::Undef;
+        }
+        let Some(n) = self.find_tag(name) else { return V::Undef };
+        self.plain_value(n, depth - 1).unwrap_or(V::Undef)
+    }
+    /// The value of a stored tag after ValueConv. PrintConv isn't run, since it may give a warning.
+    pub(crate) fn plain_value(&mut self, n: u32, depth: usize) -> Option<V> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let t = self.tag(n)?;
+        if let Some((v, _)) = t.both {
+            return Some(v);
+        }
+        if t.value.is_ref() && self.s.has(t.info, field::Struct) {
+            return Some(self.convert_struct(t.info, t.value, false, depth));
+        }
+        let outer = self.composite;
+        self.composite = None;
+        let v = self.convert(t.info, t.key, t.value, false, depth);
+        self.composite = outer;
+        if v.is_def() { Some(v) } else { None }
+    }
+
+    /// Applies ValueConv, or PrintConv when `print` is set.
+    pub(crate) fn convert(&mut self, i: u32, key: Text, v: V, print: bool, depth: usize) -> V {
+        if depth == 0 {
+            return v;
+        }
+        let depth = depth - 1;
+        if let V::Ref(_) = v {
+            if !self.s.has(i, field::ConvertBinary) {
+                return v;
+            }
+        }
+        let conv = match self.s.field_conv(i, if print { field::PrintConv } else { field::ValueConv }) {
+            Some(c) => c,
+            None => {
+                if !print {
+                    if !self.s.has(i, field::Binary) {
+                        return v;
+                    }
+                    let V::Arr(a) = v else { return self.s.cell(v) };
+                    let mut out = Vec::new();
+                    'items: for &item in &self.s.copy_list(a) {
+                        out.push(match item {
+                            V::Ref(_) => item,
+                            _ => self.s.cell(item),
+                        });
+                    }
+                    return self.s.arr(out);
+                }
+                let meta = self.s.meta(self.s.info(i).table);
+                if !meta.has_print_conv {
+                    return v;
+                }
+                meta.print_conv
+            }
+        };
+        match conv {
+            Conv::None => return v,
+            Conv::List(first, count) => return self.convert_parts(i, key, v, first, count, print, depth),
+            _ => {}
+        }
+        if let V::Arr(a) = v {
+            let items = self.s.copy_list(a);
+            if self.s.has(i, field::RawJoin) {
+                let t = self.join(&items, b" ");
+                let t = self.s.text(&t);
+                return self.convert_one(i, key, t, conv, print, depth);
+            }
+            let mut out = Vec::new();
+            for &item in &items {
+                let v = self.convert_one(i, key, item, conv, print, depth);
+                if v.is_def() {
+                    out.push(v);
+                }
+            }
+            return if out.is_empty() { V::Undef } else { self.s.arr(out) };
+        }
+        self.convert_one(i, key, v, conv, print, depth)
+    }
+    /// A conversion for each word of the value, or each item of a list.
+    fn convert_parts(&mut self, i: u32, key: Text, v: V, first: u32, count: u32, print: bool, depth: usize) -> V {
+        if depth == 0 {
+            return V::Undef;
+        }
+        let depth = depth - 1;
+        let mut items = match v {
+            V::Arr(a) => self.s.copy_list(a),
+            _ => self.words(v),
+        };
+        if let V::Arr(order) = self.s.field_value(i, field::Relist) {
+            let old = items;
+            items = Vec::new();
+            'order: for &k in &self.s.copy_list(order) {
+                if let V::Arr(group) = k {
+                    let mut parts = Vec::new();
+                    'group: for &k in self.s.list(group) {
+                        if let Some(&v) = old.get(self.s.count(k)) {
+                            parts.push(v);
+                        }
+                    }
+                    if !parts.is_empty() {
+                        let t = self.join(&parts, b" ");
+                        items.push(self.s.text(&t));
+                    }
+                } else if let Some(&v) = old.get(self.s.count(k)) {
+                    items.push(v);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut current = Conv::None;
+        let mut repeat = false;
+        let mut n: u32 = 0;
+        for &item in &items {
+            if !repeat {
+                let next = if n < count { self.s.conv_item(first, n) } else { Conv::None };
+                if n > 0 && self.is_repeat(next) { repeat = true } else { current = next }
+            }
+            n = n.saturating_add(1);
+            let v = self.convert_one(i, key, item, current, print, depth);
+            if v.is_def() {
+                out.push(v);
+            }
+        }
+        if out.is_empty() {
+            return V::Undef;
+        }
+        if repeat {
+            return self.s.arr(out);
+        }
+        let t = self.join(&out, if print { b"; " } else { b" " });
+        self.s.text(&t)
+    }
+    /// Whether a conversion says that the one before it goes on for the rest.
+    fn is_repeat(&mut self, c: Conv) -> bool {
+        let Conv::Snippet(code) = c else { return false };
+        let body = self.s.code(code).body;
+        let mut n = self.s.node(body);
+        for _i in 0..5u32 {
+            if n.op == op::str {
+                return self.s.equals(n.value, b"REPEAT");
+            }
+            if (n.op != op::block && n.op != op::list) || n.count != 1 {
+                return false;
+            }
+            n = self.s.operand(n, 0);
+        }
+        false
+    }
+    fn convert_one(&mut self, i: u32, key: Text, v: V, conv: Conv, print: bool, depth: usize) -> V {
+        if depth == 0 {
+            return v;
+        }
+        let depth = depth - 1;
+        let kind: &[u8] = if print { b"PrintConv" } else { b"ValueConv" };
+        let mut v = v;
+        if let V::Hash(h) = v {
+            if self.composite.is_none() && self.is_composite(i) {
+                let Some((all, printed, raw)) = self.gather(i, h, depth) else { return V::Undef };
+                let first = match all {
+                    V::Arr(a) => self.s.item(a, 0),
+                    _ => V::Undef,
+                };
+                v = if let Conv::Func(_) = conv { all } else { first };
+                self.composite = Some((all, printed, raw));
+            }
+        }
+        self.warning = None;
+        let r = match conv {
+            Conv::Snippet(code) => {
+                let f = self.conv_frame(v, key, i);
+                if let Some((all, printed, raw)) = self.composite {
+                    self.set_raw(f, env::a_val, all);
+                    self.set_raw(f, env::a_prt, printed);
+                    self.set_raw(f, env::a_raw, raw);
+                }
+                let r = self.snippet(code, f, depth);
+                self.release(f);
+                r
+            }
+            Conv::Func(V::Code(f)) => self.convert_call(f, v, None, depth),
+            Conv::Dict(d) => return self.from_dict(i, key, v, d, print, depth),
+            _ => return v,
+        };
+        let (v, error) = match r {
+            Ok(v) => (v, None),
+            Err(e) => (V::Undef, Some(e)),
+        };
+        self.conv_warning(kind, key, error, depth);
+        v
+    }
+    /// Composite tags have an ID with a dash: the module and the name.
+    fn is_composite(&self, i: u32) -> bool {
+        let info = self.s.info(i);
+        info.table == table::Composite && base::bytes::find_byte(self.s.bytes(info.id), b'-').is_some()
+    }
+    /// The values of the tags that a Composite tag is made from: converted, printed and raw. None if one is missing that
+    /// it can't do without.
+    fn gather(&mut self, i: u32, h: u32, depth: usize) -> Option<(V, V, V)> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let required = self.s.field_value(i, field::Require);
+        let mut all = Vec::new();
+        let mut printed = Vec::new();
+        let mut raw = Vec::new();
+        for &(n, k) in &self.s.copy_members(h) {
+            let k = self.s.str(k);
+            let tag = self.find_tag(self.s.bytes(k));
+            let mut values = None;
+            if let Some(tag) = tag {
+                if let Some(t) = self.tag(tag) {
+                    self.put(&mut raw, n, t.value);
+                }
+                values = self.both(tag, depth);
+            }
+            if values.is_none() && self.s.truthy(self.s.member(required, self.s.bytes(n))) {
+                return None;
+            }
+            let (v, p) = values.unwrap_or((V::Undef, V::Undef));
+            self.put(&mut all, n, v);
+            self.put(&mut printed, n, p);
+        }
+        Some((self.s.arr(all), self.s.arr(printed), self.s.arr(raw)))
+    }
+    fn from_dict(&mut self, i: u32, key: Text, v: V, dict: u32, print: bool, depth: usize) -> V {
+        if depth == 0 {
+            return v;
+        }
+        let depth = depth - 1;
+        let k = self.s.text_of(v);
+        let known = self.s.shared_member(dict, &k);
+        if known.is_def() {
+            return known;
+        }
+        let bits = self.s.shared_member(dict, b"BITMASK");
+        if self.s.truthy(bits) {
+            let per_word = self.s.field_int(i, field::BitsPerWord).unwrap_or(32);
+            let t = self.decode_bits(&k, Some(bits), per_word);
+            return self.s.text(&t);
+        }
+        if let V::Code(f) = self.s.shared_member(dict, b"OTHER") {
+            self.warning = None;
+            let all = self.s.shared(dict);
+            let (new, error) = match self.convert_call(f, v, Some(all), depth) {
+                Ok(v) => (v, None),
+                Err(e) => (V::Undef, Some(e)),
+            };
+            self.conv_warning(if print { b"PrintConv" } else { b"ValueConv" }, key, error, depth);
+            if new.is_def() {
+                return new;
+            }
+        }
+        if print && v.is_def() && self.s.has(i, field::PrintHex) && base::numbers::is_int(&k) {
+            let hex = hex_text(self.s.int(v).cast_unsigned(), 1);
+            return self.s.text(&cat(&[b"Unknown (", &hex, b")"]));
+        }
+        self.s.text(&cat(&[b"Unknown (", &k, b")"]))
+    }
+    /// The names of the bits that are set, over one or more numbers. Without names, their numbers.
+    pub(crate) fn decode_bits(&self, values: &[u8], names: Option<V>, per_word: i64) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut first: i64 = 0;
+        let most = if per_word < 63 { size(per_word) } else { 63 };
+        for w in &words_of(values) {
+            let v = base::floats::read_number(part(values, w.0, w.1)).0.int();
+            for i in 0..most {
+                if v.wrapping_shr((i & 63) as u32) & 1 == 0 {
+                    continue;
+                }
+                if !out.is_empty() {
+                    out.extend_from_slice(if names.is_some() { b", " } else { b"," });
+                }
+                let n = int_text(first.wrapping_add(length(i)));
+                match names {
+                    None => out.extend_from_slice(&n),
+                    Some(d) => {
+                        let name = self.s.member(d, &n);
+                        if self.s.truthy(name) {
+                            self.s.push_text(&mut out, name);
+                        } else {
+                            out.push(b'[');
+                            out.extend_from_slice(&n);
+                            out.push(b']');
+                        }
+                    }
+                }
+            }
+            first = first.wrapping_add(per_word);
+        }
+        if out.is_empty() {
+            out.extend_from_slice(b"(none)");
+        }
+        out
+    }
+    /// `split ' ', $x`
+    pub(crate) fn words(&mut self, v: V) -> Vec<V> {
+        let t = self.s.str(v);
+        let mut out = Vec::new();
+        for w in &words_of(self.s.bytes(t)) {
+            out.push(V::Str(self.s.slice(t, w.0, w.1)));
+        }
+        out
+    }
+
+    // ---- Groups
+
+    pub(crate) fn groups(&mut self, n: u32) -> (Text, Text) {
+        let Some(t) = self.tag(n) else { return (EMPTY, EMPTY) };
+        let info = self.s.info(t.info);
+        let g1 = match t.g1 {
+            Some(g) => {
+                if self.s.bytes(g).starts_with(b"+") {
+                    let more = self.s.slice(g, 1, g.len as usize);
+                    let all = cat(&[self.s.bytes(info.g1), self.s.bytes(more)]);
+                    self.s.keep(&all)
+                } else {
+                    g
+                }
+            }
+            None => info.g1,
+        };
+        (t.g0.unwrap_or(info.g0), g1)
+    }
+    /// Tags whose groups include every part of `group`, such as "EXIF" or "IFD0".
+    pub(crate) fn group_matches(&mut self, group: &[u8], tags: &[u32]) -> Vec<u32> {
+        let mut out = Vec::new();
+        for &n in tags {
+            let Some(t) = self.tag(n) else { continue };
+            let (g0, g1) = self.groups(n);
+            let mut copy = Vec::new();
+            if let Some(c) = copy_number(self.s.bytes(t.key)) {
+                copy = cat(&[b"copy", c]);
+            }
+            let doc = match t.g3 {
+                Some(d) => cat(&[b"doc", self.s.bytes(d)]),
+                None => base::bytes::copy(b"main"),
+            };
+            let mut all = true;
+            let mut rest = group;
+            let mut turns = group.len();
+            // size: .turns
+            'parts: while turns > 0 && !rest.is_empty() {
+                turns -= 1;
+                let (w, more) = base::bytes::cut(rest, b':');
+                rest = more.unwrap_or(b"");
+                let fits = w == b"*"
+                    || w.eq_ignore_ascii_case(b"all")
+                    || w.eq_ignore_ascii_case(self.s.bytes(g0))
+                    || w.eq_ignore_ascii_case(self.s.bytes(g1))
+                    || (!copy.is_empty() && w.eq_ignore_ascii_case(&copy))
+                    || w.eq_ignore_ascii_case(&doc);
+                if !fits {
+                    all = false;
+                    break;
+                }
+            }
+            if all {
+                out.push(n);
+            }
+        }
+        out
+    }
+    /// All tags by a name, the main one first and then the newest copies.
+    pub(crate) fn keys_of(&self, name: &[u8]) -> Vec<u32> {
+        let mut out = Vec::new();
+        if let Some(n) = self.find_tag(name) {
+            out.push(n);
+        }
+        let mut i = self.s.count(self.s.look(self.duplicates, name).unwrap_or(V::Undef));
+        // size: .i
+        'copies: while i > 0 {
+            if let Some(n) = self.find_tag(&cat(&[name, b" (", &count_text(i), b")"])) {
+                out.push(n);
+            }
+            i -= 1;
+        }
+        out
+    }
+    /// The first tag of this name in a group.
+    pub(crate) fn tag_in(&mut self, group: &[u8], name: &[u8]) -> Option<u32> {
+        let tags = self.keys_of(name);
+        match self.group_matches(group, &tags).first() {
+            Some(&n) => Some(n),
+            None => None,
+        }
+    }
+}
+
+pub(crate) fn text_or_undef(t: Option<Text>) -> V {
+    match t {
+        Some(t) => V::Str(t),
+        None => V::Undef,
+    }
+}
+/// The number in a key such as `Model (2)`.
+pub(crate) fn copy_number(key: &[u8]) -> Option<&[u8]> {
+    let open = base::bytes::rfind(key, b" (")?;
+    let rest = tail(key, open.saturating_add(2));
+    if !rest.ends_with(b")") {
+        return None;
+    }
+    let n = base::bytes::without_end(rest, b")");
+    if all_digits(n) && n != b"0" { Some(n) } else { None }
+}
+fn leading_number(d: &[u8]) -> i64 {
+    let mut i = 0;
+    // size: length .d - .i
+    'digits: while i < d.len() && is_digit(d[i]) {
+        i += 1;
+    }
+    base::numbers::read_int(part(d, 0, i)).unwrap_or(0)
+}
+/// Where the words of a text are: start and length.
+pub(crate) fn words_of(d: &[u8]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    let mut i = 0;
+    // inv: .from ≤ .i
+    // size: length .d - .i
+    'bytes: while i < d.len() {
+        if crate::named::is_gap(d[i]) {
+            if i > from {
+                out.push((from, i - from));
+            }
+            from = i + 1;
+        }
+        i += 1;
+    }
+    if i > from {
+        out.push((from, i - from));
+    }
+    out
+}
+
+/// Makes "FocalLengthIn35mmFormat" readable: "Focal Length In 35mm Format".
+pub(crate) fn describe(tag: &[u8]) -> Vec<u8> {
+    let mut t = Vec::with_capacity(tag.len());
+    for &b in tag {
+        t.push(if b == b'_' { b' ' } else { b });
+    }
+    if let Some(b) = t.first_mut() {
+        *b = b.to_ascii_uppercase();
+    }
+    let mut end = t.len();
+    if let Some(at) = base::bytes::rfind(&t, b" 0x") {
+        let digits = tail(&t, at.saturating_add(3));
+        let mut hex = !digits.is_empty();
+        'digits: for &b in digits {
+            if !base::bytes::is_hex(b) {
+                hex = false;
+            }
+        }
+        if hex {
+            end = at;
+        }
+    }
+    let suffix = copy(tail(&t, end));
+    // Each rule goes from left to right, and doesn't look again at the bytes of its last match.
+    let mut t = spaced(part(&t, 0, end), 0);
+    t = spaced(&t, 1);
+    t = spaced(&t, 2);
+    t.extend_from_slice(&suffix);
+    t
+}
+fn spaced(t: &[u8], rule: u8) -> Vec<u8> {
+    let mut out = Vec::with_capacity(t.len());
+    let mut i = 0;
+    // size: length .t - .i
+    'bytes: while i < t.len() {
+        out.push(t[i]);
+        let (fits, more) = match tail(t, i) {
+            [a, b, ..] if rule == 0 => (is_lower(*a) && (is_upper(*b) || is_digit(*b)), 1),
+            [a, b, c, ..] if rule == 1 => (is_upper(*a) && is_upper(*b) && is_lower(*c), 2),
+            [a, b, c, ..] => (is_digit(*a) && is_upper(*b) && !is_space(*c), 2),
+            _ => (false, 0),
+        };
+        i += 1;
+        if fits {
+            out.push(b' ');
+            out.extend_from_slice(part(t, i, more));
+            i = i.saturating_add(more);
+        }
+    }
+    out
+}
+/// Whether a format holds bytes rather than numbers.
+pub(crate) fn is_blob(name: &[u8]) -> bool {
+    match format(name) {
+        Format::Str => true,
+        _ => name == b"undef" || name == b"binary",
+    }
+}
+/// With a capital first.
+pub(crate) fn capitalised(t: &[u8]) -> Vec<u8> {
+    let mut out = copy(t);
+    if let Some(b) = out.first_mut() {
+        *b = b.to_ascii_uppercase();
+    }
+    out
+}

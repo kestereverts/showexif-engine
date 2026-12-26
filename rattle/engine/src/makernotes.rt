@@ -1,0 +1,682 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Finds the directory inside maker notes, and repairs offsets that editing software broke.
+
+use crate::exif::{format_name, is_known_format};
+use crate::numbers::format_size;
+use crate::vm::length;
+use crate::{Dir, Et};
+use base::bytes::{all_zero, cat, copy, exact, find, part, place, size, starts_at, tail};
+use base::numbers::int_text;
+use store::names::{env, field};
+use store::V;
+
+/// Offsets of the values of a directory, with their sizes.
+#[derive(Drop)]
+struct Blocks {
+    /// Sorted by offset.
+    values: Vec<(i64, i64)>,
+    /// The same with offsets that count from their own entry: the lowest offset, and the lowest end.
+    min: Option<i64>,
+    max: i64,
+    by_tag: Vec<(i64, i64)>,
+}
+/// Where an offset is in a sorted list, or would be.
+fn place_of(list: &[(i64, i64)], at: i64) -> (usize, bool) {
+    let mut low = 0;
+    let mut high = list.len();
+    // inv: .high ≤ length .list.now
+    // size: .high - .low
+    'halves: while low < high {
+        let middle = low + (high - low) / 2;
+        if list[middle].0 == at {
+            return (middle, true);
+        }
+        if list[middle].0 < at { low = middle + 1 } else { high = middle }
+    }
+    (low, false)
+}
+/// Notes a size at an offset, unless there is a larger one.
+fn note(list: &mut Vec<(i64, i64)>, at: i64, size: i64) -> bool {
+    let (i, found) = place_of(list, at);
+    if found {
+        if let Some(x) = list.get_mut(i) {
+            if x.1 > size {
+                return false;
+            }
+            x.1 = size;
+        }
+        return true;
+    }
+    if i <= list.len() {
+        list.insert(i, (at, size));
+    }
+    true
+}
+/// The Canon models, and those of others, whose first value isn't where one expects it.
+#[derive(Drop)]
+struct Expected {
+    gaps: Vec<i64>,
+}
+
+impl<'f> Et<'f> {
+    /// Whether a pattern without flags is somewhere in a text. `(?i:..)` in it ignores case.
+    pub(crate) fn matches_text(&mut self, pattern: &[u8], t: &[u8]) -> bool {
+        let re = self.regex(pattern, 0);
+        match self.patterns.get(re) {
+            Some(p) => p.regex.is_match(t),
+            None => false,
+        }
+    }
+    /// The distances that each maker leaves between the directory and its first value.
+    fn expected(&mut self) -> Expected {
+        let mut gaps = Vec::new();
+        let (make, model) = (self.text(b"Make"), self.text(b"Model"));
+        if make.starts_with(b"Canon") {
+            gaps.push(if self.matches_text(b"\\b(20D|350D|REBEL XT|Kiss Digital N)\\b", &model) { 6 } else { 4 });
+            if self.matches_text(b"\\b(FV\\b|OPTURA)", &model) {
+                gaps.push(28);
+            }
+            if self.matches_text(b"(PowerShot|IXUS|IXY)", &model) {
+                gaps.push(16);
+            }
+        } else if make.starts_with(b"CASIO") && (self.is(b"FILE_TYPE", b"RIFF") || self.is(b"FILE_TYPE", b"MOV")) {
+            gaps.push(0);
+        } else if make.starts_with(b"CASIO") {
+            gaps.push(4);
+            gaps.push(16);
+            gaps.push(2);
+        } else if self.matches_text(b"(?i:^(General Imaging Co.|GEDSC IMAGING CORP.))", &make) {
+            gaps.push(0);
+        } else if make.starts_with(b"KYOCERA") {
+            gaps.push(12);
+        } else if make.starts_with(b"Leica Camera AG") {
+            if model.as_slice() == b"S2" {
+                gaps.push(4);
+                gaps.push(if self.is(b"FILE_TYPE", b"JPEG") { 286 } else { 274 });
+            } else if model.as_slice() == b"LEICA M MONOCHROM (Typ 246)" {
+                gaps.push(4);
+                gaps.push(130);
+            } else if model.as_slice() == b"LEICA M (Typ 240)" {
+                gaps.push(4);
+                gaps.push(118);
+            } else {
+                gaps.push(if self.matches_text(b"^(R8|R9|M8)\\b", &model) { 6 } else { 4 });
+            }
+        } else if make.starts_with(b"OLYMPUS") && self.matches_text(b"^E-(1|300|330)\\b", &model) {
+            gaps.push(16);
+        } else if make.starts_with(b"OLYMPUS")
+            && self.matches_text(b"^(C2500L|C-1Z?|C-5000Z|X-2|C720UZ|C725UZ|C150|C2Z|E-10|E-20|FerrariMODEL2003|u20D|u10D)\\b", &model)
+        {
+        } else if self.matches_text(b"^(Panasonic|JVC)\\b", &make) {
+            gaps.push(0);
+        } else if make.starts_with(b"SONY") {
+            let old = self.matches_text(b"^(DSLR-.*|SLT-A(33|35|55V)|NEX-(3|5|C3|VG10E))$", &model);
+            gaps.push(if old || self.s.truthy(self.get(b"OlympusCAMER")) { 4 } else { 0 });
+        } else if self.is(b"TIFF_TYPE", b"SRW") && make.as_slice() == b"SAMSUNG" && model.as_slice() == b"EK-GN120" {
+            gaps.push(40);
+        } else if make.as_slice() == b"FUJIFILM" {
+            gaps.push(4);
+            gaps.push(6);
+        } else if make.starts_with(b"TOSHIBA") {
+            gaps.push(0);
+            gaps.push(24);
+        } else if self.matches_text(b"(?i:^Konica Minolta)", &make) {
+            gaps.push(4);
+            gaps.push(-16);
+        } else if make.starts_with(b"Minolta") {
+            gaps.push(4);
+            gaps.push(-8);
+            gaps.push(-12);
+        } else {
+            gaps.push(4);
+        }
+        Expected { gaps }
+    }
+    /// The values of a directory with this many entries.
+    fn value_blocks(&self, d: &[u8], start: i64, entries: i64) -> Blocks {
+        let mut b = Blocks { values: Vec::new(), min: None, max: 0, by_tag: Vec::new() };
+        let mut adjusted = Vec::new();
+        for i in 0..size(entries) {
+            let i = length(i);
+            let e = start.wrapping_add(2).wrapping_add(i.wrapping_mul(12));
+            let format = self.n16(d, e.wrapping_add(2));
+            if !is_known_format(format) {
+                break;
+            }
+            let size = self.n32(d, e.wrapping_add(4)).saturating_mul(length(format_size(format_name(format))));
+            if size <= 4 {
+                continue;
+            }
+            let at = self.n32(d, e.wrapping_add(8));
+            b.by_tag.push((self.n16(d, e), at));
+            note(&mut b.values, at, size);
+            let at = at.wrapping_add(i.wrapping_mul(12));
+            if !note(&mut adjusted, at, size) {
+                continue;
+            }
+            let end = at.wrapping_add(size);
+            match b.min {
+                Some(min) => {
+                    if min < 12 || min > at {
+                        b.min = Some(at);
+                    }
+                    if b.max > end {
+                        b.max = end;
+                    }
+                }
+                None => {
+                    b.min = Some(at);
+                    b.max = end;
+                }
+            }
+        }
+        b
+    }
+
+    /// Works out whether offsets in maker notes are off, and corrects `base`. True if it changed anything. The directory
+    /// may say another number of entries than it has.
+    pub(crate) fn fix_base(&mut self, dir: &mut Dir<'_>, entries: i64, depth: usize) -> bool {
+        if depth == 0 || dir.no_fix_base || dir.fix_offsets.is_some() {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        let start = if dir.start < 0 { 0 } else { dir.start };
+        let len = dir.size();
+        let blocks = self.value_blocks(d, start, entries);
+        let Some(&(first, _)) = blocks.values.first() else { return false };
+        let name = self.s.copy(dir.name);
+        if self.text(b"Make").starts_with(b"Canon") && len > 8 {
+            // Canon ends its notes with where they were.
+            let footer = part(d, place(dir.start.wrapping_add(len).wrapping_sub(8)), 8);
+            let marked = footer.starts_with(b"II\x2a\0") || footer.starts_with(b"MM\0\x2a");
+            if footer.len() == 8 && marked && footer.starts_with(self.order()) {
+                let fix = dir.start.wrapping_add(dir.data_pos).wrapping_sub(self.n32(footer, 4));
+                if fix == 0 {
+                    return false;
+                }
+                let end = match blocks.values.last() {
+                    Some(&(at, n)) => at.wrapping_add(n),
+                    None => 0,
+                };
+                let gap = dir.start.wrapping_add(len).wrapping_sub(end.wrapping_sub(dir.data_pos)).wrapping_sub(8);
+                if gap == 0 || gap == 1 {
+                    self.minor(b"Canon maker note footer may be invalid (ignored)", depth);
+                    return false;
+                }
+                self.minor(&cat(&[b"Adjusted ", &name, b" base by ", &int_text(fix)]), depth);
+                dir.fixed_by = Some(fix);
+                shift(dir, fix);
+                return true;
+            }
+        }
+        let count = if entries < 0 { 0 } else if entries < 65535 { entries } else { 65535 };
+        let ifd_len = 2 + 12 * count;
+        let ifd_end = dir.start.wrapping_add(ifd_len);
+        let mut gaps = self.expected().gaps;
+        let mut expected_gap = match gaps.first() {
+            Some(&g) => Some(g),
+            None => None,
+        };
+        let expected = dir.data_pos.wrapping_add(ifd_end).wrapping_add(expected_gap.unwrap_or(4));
+        // How the values follow each other tells what their offsets count from.
+        let mut min = first;
+        let (mut minus12, mut zero, mut overlap): (i64, i64, i64) = (0, 0, 0);
+        let mut last: Option<i64> = None;
+        for &(p, n) in &blocks.values {
+            if let Some(last) = last {
+                let gap = p.wrapping_sub(last);
+                if gap == 0 || gap == 1 {
+                    zero = zero.wrapping_add(1);
+                } else if gap == -12 && !dir.entry_based {
+                    minus12 = minus12.wrapping_add(1);
+                } else if gap < 0 {
+                    if p != 0 {
+                        overlap = overlap.wrapping_add(1);
+                    }
+                } else if gap >= ifd_len && p.wrapping_sub(expected).saturating_abs() <= 4 {
+                    min = p;
+                }
+                if min < 12 {
+                    min = p;
+                }
+            }
+            last = Some(p.wrapping_add(n));
+        }
+        let lowest = blocks.min.unwrap_or(0);
+        let mut entry_based = dir.entry_based;
+        let mut diff = 0;
+        let mut moved = 0;
+        let looks_so = (minus12 > zero && lowest >= ifd_len - 2) || lowest == ifd_len - 2 || lowest == ifd_len + 2;
+        if looks_so && blocks.max <= len.wrapping_sub(2) {
+            entry_based = true;
+        } else {
+            diff = min.wrapping_sub(dir.data_pos).wrapping_sub(ifd_end);
+            if overlap > 0 {
+                self.minor(&cat(&[b"Overlapping ", &name, b" values"]), depth);
+            }
+            if entry_based {
+                self.minor(&cat(&[&name, b" offsets do NOT look entry-based"]), depth);
+                entry_based = false;
+            }
+            if points_to_print_im(d, dir.data_pos, &blocks.by_tag) {
+                return false;
+            }
+            let double = match dir.info {
+                Some(i) => self.s.field_int(i, field::FixBase) == Some(2),
+                None => false,
+            };
+            if dir.fix_base && double && diff >= 0 && diff <= 24 {
+                return false;
+            }
+        }
+        if entry_based {
+            expected_gap = Some(0);
+            gaps.push(4);
+            diff = lowest.wrapping_sub(12 * count);
+            moved = dir.data_pos.wrapping_add(dir.start).wrapping_add(2);
+            shift(dir, moved);
+            dir.entry_based = true;
+            dir.fix_base = false;
+        }
+        let mut fits = expected_gap.is_none() || diff == 0 || diff == 4;
+        'gaps: for &g in &gaps {
+            if g == diff {
+                fits = true;
+            }
+        }
+        if fits {
+            return moved != 0;
+        }
+        let fix = expected_gap.unwrap_or(4).wrapping_sub(diff);
+        if !dir.fix_base {
+            if diff < 0 || diff > 16 || diff & 1 == 1 {
+                self.minor(&cat(&[b"Possibly incorrect maker notes offsets (fix by ", &int_text(fix), b"?)"]), depth);
+            }
+            return moved != 0;
+        }
+        shift(dir, fix);
+        fix.wrapping_add(moved) != 0
+    }
+
+    /// Searches unknown maker notes for something that looks like a directory. Samsung wrote some with a wrong count:
+    /// for those it returns the place of the count.
+    pub(crate) fn locate_ifd(&mut self, dir: &mut Dir<'_>, depth: usize) -> Option<Option<i64>> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        let start = if dir.start < 0 { 0 } else { dir.start };
+        let all = length(d.len()).wrapping_sub(dir.start);
+        let len = dir.len.unwrap_or(all);
+        let (mut first, mut last) = (0, 32);
+        // Where the offset of the directory is, for notes that have one.
+        let mut pointer = None;
+        if let Some(i) = dir.info {
+            let unknown = match self.s.field_text(i, field::ProcessProc) {
+                Some(p) => self.s.bytes(p).starts_with(b"MakerNotes::ProcessUnknown"),
+                None => false,
+            };
+            if self.s.has(i, field::SubDirectory) && !unknown {
+                // Its definition says where to look.
+                first = self.own_start(dir, i, depth);
+                last = first;
+                if self.s.has(i, field::OffsetPt) {
+                    self.set_dir_order(i, d, start);
+                    let f = self.frame();
+                    self.set_slot(f, env::s_valuePtr, V::Int(dir.start));
+                    if let Some(v) = self.eval_field(i, field::OffsetPt, f, depth) {
+                        pointer = Some(self.s.int(v).wrapping_sub(dir.start));
+                    }
+                    self.release(f);
+                }
+            }
+        }
+        if len < first.saturating_add(14) {
+            return None;
+        }
+        let mut offset = first;
+        'tries: for _i in 0..20u32 {
+            if offset > last || offset.saturating_add(14) > len {
+                break;
+            }
+            let pos = start.wrapping_add(offset);
+            let this = offset;
+            offset = offset.saturating_add(2);
+            if self.set_order(part(d, place(pos), 2)) && self.n16(d, pos.wrapping_add(2)) == 0x2a {
+                // A whole TIFF header.
+                pointer = Some(4);
+            }
+            if let Some(p) = pointer {
+                pointer = None;
+                let at = self.n32(d, pos.wrapping_add(p));
+                if at >= p.saturating_add(4) && at.saturating_add(this).saturating_add(14) <= len {
+                    let by = dir.data_pos.wrapping_add(dir.start).wrapping_add(this);
+                    dir.start = dir.start.wrapping_add(at).wrapping_add(this);
+                    dir.len = Some(len.wrapping_sub(at.wrapping_add(this)));
+                    shift(dir, by);
+                    return Some(None);
+                }
+            }
+            let mut n = self.n16(d, pos);
+            if n == 0 {
+                continue;
+            }
+            if n % 256 == 0 {
+                self.big = !self.big;
+                n /= 256;
+            } else if n > 255 {
+                continue;
+            }
+            let from_end = all.wrapping_sub(this.wrapping_add(2 + 12 * n));
+            if from_end < 4 && from_end != 2 && from_end != 0 {
+                continue;
+            }
+            match self.judge_ifd(d, pos, n, all) {
+                Verdict::No => continue,
+                Verdict::Yes => {}
+                Verdict::WrongCount => {
+                    dir.start = dir.start.wrapping_add(this);
+                    dir.len = Some(len.wrapping_sub(this));
+                    self.minor(b"Fixed incorrect Makernote entry count", depth);
+                    return Some(Some(pos));
+                }
+            }
+            dir.start = dir.start.wrapping_add(this);
+            dir.len = Some(len.wrapping_sub(this));
+            return Some(None);
+        }
+        None
+    }
+    /// Where the definition of a kind of notes says that the directory starts. Also applies its base.
+    fn own_start(&mut self, dir: &mut Dir<'_>, i: u32, depth: usize) -> i64 {
+        if depth == 0 {
+            return 0;
+        }
+        let depth = depth - 1;
+        let mut new = dir.start;
+        if let Some(n) = self.s.field_int(i, field::StartAt) {
+            new = n;
+        } else {
+            let f = self.frame();
+            self.set_slot(f, env::s_valuePtr, V::Int(dir.start));
+            if let Some(v) = self.eval_field(i, field::Start, f, depth) {
+                new = self.s.int(v);
+            }
+            self.release(f);
+        }
+        if self.s.has(i, field::Base) {
+            let f = self.frame();
+            self.set_slot(f, env::s_start, V::Int(new.wrapping_add(dir.data_pos)));
+            self.set_slot(f, env::s_base, V::Int(dir.base));
+            let v = self.eval_field(i, field::Base, f, depth).unwrap_or(V::Undef);
+            self.release(f);
+            shift(dir, self.s.int(v));
+            let leica = match self.s.field_text(i, field::ProcessProc) {
+                Some(p) => self.s.is(p, b"MakerNotes::FixLeicaBase"),
+                None => false,
+            };
+            if leica {
+                self.shift_leica(dir, new);
+            }
+        }
+        new.wrapping_sub(dir.start)
+    }
+    /// Whether the entries at a place make sense.
+    fn judge_ifd(&self, d: &[u8], pos: i64, n: i64, all: i64) -> Verdict {
+        for i in 0..size(n) {
+            let i = length(i);
+            let e = pos.wrapping_add(2).wrapping_add(i.wrapping_mul(12));
+            let format = self.n16(d, e.wrapping_add(2));
+            let count = self.n32(d, e.wrapping_add(4));
+            if format == 0 {
+                if n == 23 && i == 21 && self.is(b"Make", b"SAMSUNG") {
+                    return Verdict::WrongCount;
+                }
+                if count == 0 && i != 0 {
+                    continue;
+                }
+                if i.wrapping_add(1) == n && find(&self.text(b"Model"), b"EOS 40D").is_some() {
+                    continue;
+                }
+            }
+            if (n == 12 && i >= 8 && self.is(b"Make", b"SONY")) || (format == 16 && self.is(b"Make", b"Apple")) {
+                continue;
+            }
+            if !is_known_format(format) || count > 0xff_ffff {
+                return Verdict::No;
+            }
+            if n != 1 {
+                continue;
+            }
+            let value = count.wrapping_mul(length(format_size(format_name(format))));
+            if value > 4 && (value > all || self.n32(d, e.wrapping_add(8)) > 0x10000) {
+                return Verdict::No;
+            }
+        }
+        Verdict::Yes
+    }
+
+    pub(crate) fn process_unknown(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        match self.locate_ifd(dir, depth) {
+            Some(None) => self.process_exif(dir, t, depth),
+            Some(Some(at)) => self.process_patched(dir, t, at, 21, depth),
+            None => {
+                let name = self.s.copy(dir.name);
+                self.minor(&cat(&[b"Unrecognized ", &name]), depth);
+                false
+            }
+        }
+    }
+    pub(crate) fn process_unknown_or_preview(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() > 6 && d.starts_with(b"\xff\xd8\xff") {
+            self.found_binary(b"PreviewImage", d, depth);
+            return true;
+        }
+        self.process_unknown(dir, t, depth)
+    }
+    /// The same data with another number of entries at this place.
+    pub(crate) fn with_count(&self, d: &[u8], at: i64, n: i64) -> Vec<u8> {
+        let at = place(at);
+        let n = (n & 0xffff) as u16;
+        let new = if self.big { n.to_be_bytes() } else { n.to_le_bytes() };
+        if at.saturating_add(2) <= d.len() { cat(&[part(d, 0, at), &new, tail(d, at.saturating_add(2))]) } else { copy(d) }
+    }
+    /// Reads a directory whose number of entries is wrong, with another number.
+    fn process_patched(&mut self, dir: &mut Dir<'_>, t: u32, at: i64, n: i64, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let d = self.with_count(dir.data, at, n);
+        let mut own = *dir;
+        own.data = &d;
+        self.process_exif(&mut own, t, depth - 1)
+    }
+    /// Kodak's notes of this kind start with two copies of the number of entries, of which one may be zero.
+    pub(crate) fn process_kodak_patch(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let at = if dir.start < 0 { 0 } else { dir.start };
+        if at.saturating_add(4) > dir.end() {
+            return false;
+        }
+        let a = self.n16(dir.data, at);
+        let n = if a != 0 { a } else { self.n16(dir.data, at.wrapping_add(2)) };
+        dir.start = dir.start.wrapping_add(2);
+        self.process_patched(dir, t, at.wrapping_add(2), n, depth - 1)
+    }
+    pub(crate) fn process_ge2(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        self.process_patched(dir, t, if dir.start < 0 { 0 } else { dir.start }, 25, depth - 1)
+    }
+    pub(crate) fn fix_leica_base(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        self.shift_leica(dir, dir.start);
+        self.process_exif(dir, t, depth - 1)
+    }
+    /// Offsets in Leica's notes don't always count from the same place. The first one tells.
+    fn shift_leica(&self, dir: &mut Dir<'_>, at: i64) {
+        let at = if at < 0 { 0 } else { at };
+        if let Some(&(first, _)) = self.value_blocks(dir.data, at, self.n16(dir.data, at)).values.first() {
+            if first.wrapping_sub(self.n16(dir.data, at) * 12 + 4) > 8 {
+                shift(dir, -8);
+            }
+        }
+    }
+    /// Some Leica cameras put their notes after the image. `image` is where that starts, and `end` where other trailers do.
+    pub(crate) fn leica_trailer(&mut self, d: &[u8], image: usize, end: usize, depth: usize) {
+        if depth == 0 || !self.get(b"LeicaTrailerInfo").is_def() {
+            return;
+        }
+        let depth = depth - 1;
+        // The pointer in EXIF seldom leads there, but if it does then the notes are read from there.
+        let (at, len) = (self.int(b"LeicaTrailerAt"), self.int(b"LeicaTrailerSize"));
+        self.leica_notes(self.file, at, len, false, depth);
+        if !self.get(b"LeicaTrailerInfo").is_def() {
+            return;
+        }
+        let Some(at) = crate::trailers::jpeg_end(d, image) else {
+            self.warn(b"JPEG format error", depth);
+            return;
+        };
+        let at = length(at);
+        let left = length(end).wrapping_sub(at);
+        self.leica_notes(d, at, if left == 0 { len } else { left }, true, depth);
+        self.unset(b"LeicaTrailerInfo");
+    }
+    /// Reads such notes from this place. `last` is whether there is no other place to try.
+    fn leica_notes(&mut self, d: &[u8], at: i64, len: i64, last: bool, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let V::Info(i) = self.get(b"LeicaTrailerInfo") else { return };
+        if len <= 0 {
+            if last {
+                self.minor(b"Missing Leica MakerNote trailer", depth);
+            }
+            self.unset(b"LeicaTrailerInfo");
+            return;
+        }
+        let found = if at < 0 { None } else { exact(d, place(at), place(len)) };
+        let Some(b) = found else {
+            if last {
+                self.minor(b"Error reading Leica MakerNote trailer", depth);
+            }
+            return;
+        };
+        let (at, len) = (place(at), b.len());
+        // There may be some bytes before the header, and there are four after it.
+        let head = part(b, 0, len.saturating_sub(4));
+        let start = base::bytes::rfind(part(head, 0, 262), b"LEICA\0");
+        let start = match start {
+            Some(n) => if n == 0 || last { n } else { b.len() },
+            None => b.len(),
+        };
+        if start.saturating_add(10) > b.len() {
+            self.minor(if last { b"Invalid Leica MakerNote trailer" } else { b"Invalid Leica MakerNote offset" }, depth);
+            return;
+        }
+        self.unset(b"LeicaTrailerInfo");
+        let order = self.big;
+        let from = length(start) + 8;
+        let mut n = self.n16(b, from);
+        if n / 256 > n % 256 {
+            self.big = !order;
+            n = self.n16(b, from);
+        }
+        let values = from + 2 + 12 * n + 4;
+        let mut fix = 0;
+        if values < length(len) {
+            let mut first = None;
+            for &(tag, p) in &self.value_blocks(b, from, n).by_tag {
+                if tag != 0x300 && tag != 0x301 && p != 0 && p != 0xffff_ffff {
+                    first = match first {
+                        Some(x) => if p < x { Some(p) } else { Some(x) },
+                        None => Some(p),
+                    };
+                }
+            }
+            if let Some(first) = first {
+                let off = first.wrapping_sub(values).wrapping_sub(length(at));
+                match self.leica_gap(tail(b, size(values))) {
+                    None => self.warn(b"Unrecognized Leica trailer structure", depth),
+                    Some(e) => if e != off {
+                        fix = e.wrapping_sub(off);
+                        self.minor(&cat(&[b"Possibly incorrect maker notes offsets (fixed by ", &int_text(fix), b")"]), depth);
+                    },
+                }
+            }
+        }
+        if let Some(t) = self.s.sub_table(i) {
+            let mut dir = Dir::new(b);
+            dir.base = fix;
+            dir.data_pos = length(at).wrapping_sub(fix);
+            dir.start = from;
+            dir.len = Some(length(len).wrapping_sub(from));
+            dir.parent = self.s.keep(b"ExifIFD");
+            dir.info = Some(i);
+            dir.name = self.s.keep(b"MakerNotes");
+            self.process(&mut dir, t, None, depth);
+        }
+        self.big = order;
+    }
+    /// How many bytes there should be before the first value, by what these bytes look like.
+    fn leica_gap(&self, d: &[u8]) -> Option<i64> {
+        if self.is(b"Model", b"S2") {
+            if all_zero(d) {
+                return None;
+            }
+            return Some(if all_zero(part(d, 0, 282)) { 282 } else { 0 });
+        }
+        // A text of fifty bytes at least, filled up with zeros.
+        let text = part(tail(d, 114), 0, 100);
+        let mut n = 0;
+        // size: length .text - .n
+        'shown: while n < text.len() && text[n] >= 0x20 && text[n] < 0x7f {
+            n += 1;
+        }
+        // size: length .text - .n
+        'zeros: while n < text.len() && text[n] == 0 {
+            n += 1;
+        }
+        if n >= 50 { Some(114) } else { None }
+    }
+}
+#[derive(Clone, Copy)]
+enum Verdict {
+    Yes,
+    No,
+    WrongCount,
+}
+/// Moves what offsets count from.
+fn shift(dir: &mut Dir<'_>, by: i64) {
+    dir.base = dir.base.wrapping_add(by);
+    dir.data_pos = dir.data_pos.wrapping_sub(by);
+}
+fn points_to_print_im(d: &[u8], data_pos: i64, by_tag: &[(i64, i64)]) -> bool {
+    let mut found = false;
+    for &(tag, p) in by_tag {
+        if tag == 0xe00 {
+            let p = p.wrapping_sub(data_pos);
+            found = p > 0 && starts_at(d, place(p), b"PrintIM\0");
+        }
+    }
+    found
+}

@@ -1,0 +1,98 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], drop, inl, inr, length, refl, take, ℕ, ⊤, ◌+◌, ◌++◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, ◌⊎◌
+from std.Path use sym
+from native.List use drop-take, get_elem?, get_elem?-eq-none, length-drop, length-take, take-length, take_of_length-le
+from Rattle.core.specs.Lemmas.Auto use with_elements, with_powers
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.cities.specs use AllBelow, AllFit, AllInside, Counted, Fits, Inside, IsNamed, IsNamedAt
+from Rattle.cities.types use City, Span
+from Rattle.cities.crate.needs use impl-Cities-named-cities-preserved-goal
+
+-- ---- What holds of a list holds of each of its items, and of the list with one more
+
+pub inside_at : (size : ℕ) (list : List Span) (i : ℕ) {s : Span} → AllInside size list → get_elem? list i ≡ Some s → Inside size s
+inside_at _ [] _ _ found = grind
+inside_at _ (_ ∷ _) zero all found = grind (all.0)
+inside_at size (_ ∷ rest) (suc i) {s} all found = inside_at size rest i {s = s} all.1 (grind found)
+
+pub inside_push : (size : ℕ) (list : List Span) (s : Span) → AllInside size list → Inside size s → AllInside size (list ++ [ s ])
+inside_push _ [] _ _ one = (one, tt)
+inside_push size (_ ∷ rest) s all one = (all.0, inside_push size rest s all.1 one)
+
+pub below_at : (limit : ℕ) (list : List ℕ) (i : ℕ) {n : ℕ} → AllBelow limit list → get_elem? list i ≡ Some n → n < limit
+below_at _ [] _ _ found = grind
+below_at _ (_ ∷ _) zero all found = grind (all.0)
+below_at limit (_ ∷ rest) (suc i) {n} all found = below_at limit rest i {n = n} all.1 (grind found)
+
+pub below_push : (limit : ℕ) (list : List ℕ) (n : ℕ) → AllBelow limit list → n < limit → AllBelow limit (list ++ [ n ])
+below_push _ [] _ _ one = (one, tt)
+below_push limit (_ ∷ rest) n all one = (all.0, below_push limit rest n all.1 one)
+
+pub fits_at : (size a b k : ℕ) (list : List City) (i : ℕ) {c : City} → AllFit size a b k list → get_elem? list i ≡ Some c → Fits size a b k c
+fits_at _ _ _ _ [] _ _ found = grind
+fits_at _ _ _ _ (_ ∷ _) zero all found = grind (all.0)
+fits_at size a b k (_ ∷ rest) (suc i) {c} all found = fits_at size a b k rest i {c = c} all.1 (grind found)
+
+pub fits_push : (size a b k : ℕ) (list : List City) (c : City) → AllFit size a b k list → Fits size a b k c → AllFit size a b k (list ++ [ c ])
+fits_push _ _ _ _ [] _ _ one = (one, tt)
+fits_push size a b k (_ ∷ rest) c all one = (all.0, fits_push size a b k rest c all.1 one)
+
+-- There can be more subregions later.
+pub fits_more : (size a b k more : ℕ) (list : List City) → k ≤ more → AllFit size a b k list → AllFit size a b more list
+fits_more _ _ _ _ _ [] _ _ = tt
+fits_more size a b k more (c ∷ rest) le all = (grind (all.0, le), fits_more size a b k more rest le all.1)
+
+pub counted_yes : {A : Type 0} (P : A → Type 0) (list : List A) (x : A) (n : ℕ) → Counted P list n → P x → Counted P (list ++ [ x ]) (n + 1)
+counted_yes _ [] _ n none one = inl (one, (0, omega none, refl))
+counted_yes P (_ ∷ rest) x n (inl hit) one = inl (hit.0, (hit.1.0 + 1, omega (hit.1.1), counted_yes P rest x hit.1.0 hit.1.2 one))
+counted_yes P (_ ∷ rest) x n (inr miss) one = inr (miss.0, counted_yes P rest x n miss.1 one)
+
+pub counted_no : {A : Type 0} (P : A → Type 0) (list : List A) (x : A) (n : ℕ) → Counted P list n → ¬ (P x) → Counted P (list ++ [ x ]) n
+counted_no _ [] _ n none one = inr (one, none)
+counted_no P (_ ∷ rest) x n (inl hit) one = inl (hit.0, (hit.1.0, hit.1.1, counted_no P rest x hit.1.0 hit.1.2 one))
+counted_no P (_ ∷ rest) x n (inr miss) one = inr (miss.0, counted_no P rest x n miss.1 one)
+
+-- The same for a loop that has looked at the first `i`.
+pub counted_yes_at : {A : Type 0} (P : A → Type 0) (list : List A) (i : ℕ) (x : A) (n : ℕ)
+    → get_elem? list i ≡ Some x → Counted P (take i list) n → P x → Counted P (take (i + 1) list) (n + 1)
+counted_yes_at P list i x n found before one = rw (take_next list i found) (counted_yes P (take i list) x n before one)
+
+pub counted_no_at : {A : Type 0} (P : A → Type 0) (list : List A) (i : ℕ) (x : A) (n : ℕ)
+    → get_elem? list i ≡ Some x → Counted P (take i list) n → ¬ (P x) → Counted P (take (i + 1) list) n
+counted_no_at P list i x n found before one = rw (take_next list i found) (counted_no P (take i list) x n before one)
+
+pub ruleset default_tactic = (with_powers, with_elements, length-drop, length-take, drop-take, take-length, take_of_length-le, get_elem?-eq-none, inside_at, inside_push, below_at, below_push,
+    fits_at, fits_push, fits_more)
+
+pub impl-Cities-named-cities-preserved {𝓁} : impl-Cities-named-cities-preserved-goal {𝓁}
+impl-Cities-named-cities-preserved known =
+    let all = known.args.self.now in
+    let P : City → Type 0 = λ c. IsNamed all c known.args.name.now known.args.places.now in
+    let c = known.element-value.value in
+    let found : get_elem? all.cities known.cities.i ≡ Some c = grind in
+    let before = known.cities.invariant in
+    elim known.if-is_named.branch [
+      | inl way ↦ 
+          let one : P c = known.is_named.ensures.value.0 way.if-is_named.is in
+          let counted = counted_yes_at P all.cities known.cities.i c known.cities.count found before.2 one in
+          ( omega,
+            omega,
+            rw (known.i.is, way.count-is, way.count.is) counted,
+            λ _. elim way.if-count-eq0.branch [
+              | inl start ↦ rw (way.first-is, start.first-is) (c, found, one)
+              | inr later ↦ rw (way.first-is, later.first-is) (before.3 omega)
+            ]
+          )
+      | inr way ↦ 
+          let other : ¬ (P c) = λ one. grind (known.is_named.ensures.value.1 one) in
+          let counted = counted_no_at P all.cities known.cities.i c known.cities.count found before.2 other in
+          ( omega,
+            omega,
+            rw (known.i.is, way.count-is) counted,
+            λ positive. rw way.first-is (before.3 (rw (sym way.count-is) positive))
+          )
+    ]

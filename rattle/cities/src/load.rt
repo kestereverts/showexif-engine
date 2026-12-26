@@ -1,0 +1,260 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Reads the list of cities. The numbers of all cities come first, column by column, each as the difference with the
+//! city before. Lines of text follow.
+
+use crate::{AREA, Area, Cities, City, Span};
+use base::bytes::{exact, part, tail, u32_at};
+use base::numbers::read_unsigned;
+
+/// More people than this, in the first 16 bits that the list has for them, are over 300,000.
+const LARGE: u32 = 0x5300;
+/// Positions are in steps of which this many go around the whole range.
+const RANGE: u32 = 0x10_0000;
+
+/// Where the lines end in what follows `from`. It looks at eight bytes at once, since this takes much of the time.
+fn line_ends(d: &[u8], from: usize) -> Vec<u32>
+    ensures { specs.AllBelow (length d.now) result }
+{
+    // Lines have 11 bytes on average.
+    let mut out = Vec::with_capacity(d.len().saturating_sub(from) / 8);
+    if d.len() > 0xffff_ffff {
+        return out;
+    }
+    let mut at = from;
+    // inv: specs.AllBelow (length .d.now) .out
+    // size: length .d - .at
+    'words: while let [a, b, c, e, f, g, h, i, ..] = tail(d, at) {
+        let mut found = zeros(u64::from_le_bytes([*a, *b, *c, *e, *f, *g, *h, *i]) ^ 0x0a0a_0a0a_0a0a_0a0a);
+        // inv: specs.AllBelow (length .d.now) .out
+        'ends: for _ in 0..8 {
+            if found == 0 {
+                break;
+            }
+            out.push(at as u32 + found.trailing_zeros() / 8);
+            found &= found - 1;
+        }
+        at += 8;
+    }
+    // inv: specs.AllBelow (length .d.now) .out
+    // size: length .d - .at
+    'bytes: while at < d.len() {
+        if d[at] == b'\n' {
+            out.push(at as u32);
+        }
+        at += 1;
+    }
+    out
+}
+/// Which of eight bytes are 0, as the highest bit of each.
+fn zeros(n: u64) -> u64 {
+    const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    // The addition carries into the highest bit of all others.
+    !(((n & LOW) + LOW) | n | LOW)
+}
+
+/// Lines of text, one after the other.
+#[derive(Drop)]
+struct Lines<'a> {
+    d: &'a [u8],
+    ends: Vec<u32>,
+    /// The next line, and where it starts.
+    number: usize,
+    at: u32,
+    ghost ends_inside: { specs.AllBelow (length d.now) ends },
+    ghost is_short: { length d.now < 2 ^ 32 },
+}
+impl<'a> Lines<'a> {
+    fn next(&mut self) -> Option<Span>
+        ensures inside { (s : types.Span) → result ≡ Some s → specs.Inside (length self.old.d.now) s }
+        ensures same { self.new.d ≡ self.old.d }
+    {
+        let &end = self.ends.get(self.number)?;
+        let line = Span { at: self.at, len: end.checked_sub(self.at)? };
+        self.number += 1;
+        self.at = end + 1;
+        Some(line)
+    }
+    /// The next lines, as many as there are of these.
+    fn take(&mut self, count: u64) -> Vec<Span>
+        ensures inside { specs.AllInside (length self.old.d.now) result }
+        ensures same { self.new.d ≡ self.old.d }
+    {
+        let mut out = Vec::new();
+        let mut left = count;
+        // inv: specs.AllInside (length .args.self.old.d.now) .out × (.self.old.d ≡ .args.self.old.d)
+        // size: .left
+        'lines: while left > 0 {
+            left -= 1;
+            match self.next() {
+                Some(s) => out.push(s),
+                None => break,
+            }
+        }
+        out
+    }
+}
+
+/// A difference, whose lowest bit is its sign, as what to add. There is no `if`, since signs are too random to guess.
+fn change(n: u32) -> u32 {
+    (n >> 1) ^ (n & 1).wrapping_neg()
+}
+/// The next value. Below 0 it becomes a very large one, which is over the limit too.
+fn after(last: u32, n: u32, limit: u32) -> Option<u32>
+    ensures { (v : ℕ) → result ≡ Some v → v < limit }
+{
+    let next = last.wrapping_add(change(n));
+    if next < limit { Some(next) } else { None }
+}
+/// The same for the time zone, which may be a number that isn't in the list.
+fn zone_after(last: i32, n: u32) -> Option<i32> {
+    last.checked_add(change(n).cast_signed())
+}
+
+/// A number of the first line, which may have a plus sign as Rust reads it.
+fn count(d: &[u8]) -> Option<u64> {
+    match d {
+        [b'+', rest @ ..] => read_unsigned(rest),
+        _ => read_unsigned(d),
+    }
+}
+/// The first line: a version, and how many countries, regions, subregions, time zones and features there are.
+fn counts(d: &[u8]) -> Option<[u64; 5]> {
+    let (version, rest) = word(d)?;
+    if count(version)? != 2 {
+        return None;
+    }
+    let (countries, rest) = word(rest)?;
+    let (regions, rest) = word(rest)?;
+    let (subregions, rest) = word(rest)?;
+    let (zones, features) = word(rest)?;
+    Some([count(countries)?, count(regions)?, count(subregions)?, count(zones)?, count(features)?])
+}
+fn word(d: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (first, rest) = base::bytes::cut(d, b' ');
+    Some((first, rest?))
+}
+
+pub fn load(d: Vec<u8>) -> Option<Cities> {
+    let count = u32_at(&d, 0, false)? as usize;
+    if d.len() < 4 || count > (d.len() - 4) / 16 || !d.ends_with(b"\n") || d.len() > 0xffff_ffff {
+        return None;
+    }
+    let columns = exact(&d, 4, 16 * count)?;
+    let from = 4 + 16 * count;
+    let mut lines = Lines { d: &d, ends: line_ends(&d, from), number: 0, at: from as u32 };
+    let header = lines.next()?;
+    let [country_count, region_count, subregion_count, zone_count, feature_count] =
+        counts(part(&d, header.at as usize, header.len as usize))?;
+    if subregion_count > count as u64 {
+        return None;
+    }
+    let countries = lines.take(country_count);
+    let regions = lines.take(region_count);
+    let zones = lines.take(zone_count);
+    let features = lines.take(feature_count);
+    let mut subregions: Vec<Span> = Vec::with_capacity(subregion_count as usize);
+    let mut cities: Vec<City> = Vec::with_capacity(count);
+    let mut large = Vec::new();
+    let (mut lat, mut lon, mut country, mut region, mut subregion) = (0u32, 0u32, 0u32, 0u32, 0u32);
+    let mut zone: i32 = 0;
+    let mut i = 0;
+    // inv: (.lines.d.now ≡ .d) × specs.AllInside (length .d) .subregions
+    //      × specs.AllFit (length .d) (length .countries) (length .regions) (length .subregions) .cities
+    // size: .count - .i
+    'cities: while i < count {
+        lat = after(lat, columns[i] as u32 | (columns[count + i] as u32) << 8 | (columns[2 * count + i] as u32) << 16, RANGE)?;
+        lon = after(lon, columns[3 * count + i] as u32 | (columns[4 * count + i] as u32) << 8 | (columns[5 * count + i] as u32) << 16, RANGE)?;
+        country = after(country, columns[6 * count + i] as u32, 0x100)?;
+        region = after(region, columns[7 * count + i] as u32 | (columns[8 * count + i] as u32) << 8, 0x1_0000)?;
+        subregion = after(subregion, columns[9 * count + i] as u32 | (columns[10 * count + i] as u32) << 8, 0x1_0000)?;
+        zone = zone_after(zone, columns[11 * count + i] as u32 | (columns[12 * count + i] as u32) << 8)?;
+        // Each subregion precedes its first city.
+        if subregion as usize == subregions.len() {
+            subregions.push(lines.next()?);
+        }
+        prove! {
+            (lines.d.now ≡ d) × specs.AllInside (length d) subregions
+            × specs.AllFit (length d) (length countries) (length regions) (length subregions) cities
+        };
+        let &area = subregions.get(subregion as usize)?;
+        let line = lines.next()?;
+        let name = name(&d, line, area)?;
+        if countries.get(country as usize)?.len < 2 || region as usize >= regions.len() {
+            return None;
+        }
+        let (people, more_people) = (columns[13 * count + i], columns[14 * count + i]);
+        if (people as u32) << 8 | (more_people as u32) << 4 | region >> 8 > LARGE {
+            large.push(i);
+        }
+        cities.push(City {
+            lat,
+            lon,
+            name,
+            region: region as u16,
+            subregion: subregion as u16,
+            zone: if zone >= 0 && zone < 0xffff { zone as u16 } else { 0xffff },
+            country: country as u8,
+            people,
+            more_people,
+            feature: columns[15 * count + i],
+        });
+        i += 1;
+    }
+    if subregions.len() as u64 != subregion_count || lines.next().is_some() {
+        return None;
+    }
+    let areas = areas(&cities);
+    Some(Cities { d, cities, areas, large, countries, regions, subregions, zones, features })
+}
+
+/// Where the name of a city is. Most often that is its line, but a line can say that the name is that of the subregion,
+/// or a part of it.
+fn name(d: &[u8], line: Span, area: Span) -> Option<Span>
+    requires { specs.Inside (length d.now) line × specs.Inside (length d.now) area × (length d.now < 2 ^ 32) }
+    ensures { (s : types.Span) → result ≡ Some s → specs.Inside (length d.now) s }
+{
+    let text = part(d, line.at as usize, line.len as usize);
+    match text {
+        [] => if area.len > 0 { Some(area) } else { None },
+        [1, before, after] => {
+            // How many bytes to leave out at the start and at the end.
+            let start = before.checked_sub(32)? as u32;
+            let end = after.checked_sub(32)? as u32;
+            if start > 31 || end > 31 {
+                return None;
+            }
+            let len = area.len.checked_sub(start + end)?;
+            if len < 3 {
+                return None;
+            }
+            let name = Span { at: area.at + start, len };
+            // It must not start or end inside a character.
+            if std::str::from_utf8(part(d, name.at as usize, name.len as usize)).is_ok() { Some(name) } else { None }
+        }
+        [1, ..] => None,
+        _ => Some(line),
+    }
+}
+fn areas(cities: &[City]) -> Vec<Area> {
+    let mut out = Vec::new();
+    let mut a = Area { south: RANGE, north: 0, west: RANGE, east: 0 };
+    let mut n = 0;
+    // inv: .n < 32
+    for c in cities {
+        a.south = a.south.min(c.lat);
+        a.north = a.north.max(c.lat);
+        a.west = a.west.min(c.lon);
+        a.east = a.east.max(c.lon);
+        n += 1;
+        if n == AREA {
+            out.push(a);
+            a = Area { south: RANGE, north: 0, west: RANGE, east: 0 };
+            n = 0;
+        }
+    }
+    if n > 0 {
+        out.push(a);
+    }
+    out
+}

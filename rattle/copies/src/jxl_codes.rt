@@ -1,0 +1,711 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Numbers that JPEG XL packs with codes. The headers of a file use them for a colour profile, and for the order of the
+//! parts of a frame (ISO 18181-1, annex C).
+
+use base::bytes::at;
+
+// ---------------------------------------------------------------- bits
+
+/// The bits of all bytes, the lowest first.
+#[derive(Clone, Copy)]
+pub(crate) struct Bits<'a> {
+    pub d: &'a [u8],
+    pub at: usize,
+}
+impl<'a> Bits<'a> {
+    pub fn take(&mut self, count: u32) -> Option<u32>
+        requires { count ≤ 32 }
+    {
+        let mut v: u32 = 0;
+        for i in 0..count {
+            let b = *self.d.get(self.at / 8)? as u32;
+            v |= ((b >> (self.at % 8) as u32) & 1) << i;
+            self.at = self.at.checked_add(1)?;
+        }
+        Some(v)
+    }
+    pub fn yes(&mut self) -> Option<bool> {
+        Some(self.take(1)? == 1)
+    }
+    /// One of four kinds of numbers: a start, and how many bits to add to it.
+    pub fn one_of(&mut self, kinds: [(u32, u32); 4]) -> Option<u32> {
+        let i = self.take(2)? as usize;
+        let &(start, bits) = kinds.get(i)?;
+        if bits > 32 { None } else { start.checked_add(self.take(bits)?) }
+    }
+    /// Goes on at the next whole byte.
+    pub fn align(&mut self) -> Option<()> {
+        self.at = self.at.checked_add(7)? / 8 * 8;
+        Some(())
+    }
+    /// A number that is 0 or has one more than so many bits, of which `wide` bits say how many.
+    fn grown(&mut self, wide: u32) -> Option<u32>
+        requires { wide ≤ 4 }
+    {
+        if !self.yes()? {
+            return Some(0);
+        }
+        let bits = self.take(wide)? % 16;
+        Some((1 << bits) + self.take(bits)? % 0x1_0000)
+    }
+}
+/// How many bits it takes to tell so many things apart.
+fn bits_for(count: u32) -> u32
+    ensures { result ≤ 16 }
+{
+    for bits in 0..16u32 {
+        if count <= 1 << bits {
+            return bits;
+        }
+    }
+    16
+}
+
+// ---------------------------------------------------------------- numbers from codes
+
+/// How a code stands for larger numbers. Those below `2 ^ split` are themselves. Codes from there on give the highest and
+/// lowest bits, and how many bits between them follow.
+#[derive(Clone, Copy)]
+struct Shape {
+    split: u32,
+    high: u32,
+    low: u32,
+}
+impl Shape {
+    fn read(b: &mut Bits<'_>, most: u32) -> Option<Shape>
+        requires { most ≤ 15 }
+    {
+        let split = b.take(bits_for(most + 1))?;
+        if split > most {
+            return None;
+        }
+        if split == most {
+            return Some(Shape { split, high: 0, low: 0 });
+        }
+        let high = b.take(bits_for(split + 1))?;
+        let low = b.take(bits_for(split.checked_sub(high)? + 1))?;
+        if high.checked_add(low)? > split { None } else { Some(Shape { split, high, low }) }
+    }
+    /// The number that starts with this code.
+    fn number(&self, b: &mut Bits<'_>, code: u32) -> Option<u32> {
+        let (split, high, low) = (self.split % 16, self.high % 16, self.low % 16);
+        let Some(over) = code.checked_sub(1 << split) else { return Some(code) };
+        let bits = split.checked_sub(high.checked_add(low)?)?.checked_add(over >> (high + low))?;
+        if bits > 29 {
+            return None;
+        }
+        let top = (1u64 << high) + ((code >> low) as u64 & ((1 << high) - 1));
+        let v = ((top << bits) + b.take(bits)? as u64) << low | code as u64 & ((1 << low) - 1);
+        u32::try_from(v).ok()
+    }
+}
+
+// ---------------------------------------------------------------- codes
+
+/// How the next bits give a code: with a prefix code, or with numbers between 0 and 4096 that say how likely each code is.
+#[derive(Drop)]
+enum Tree {
+    /// How many codes have each length, and the codes in order. A single one takes no bits.
+    Prefix(Vec<u32>, Vec<u16>),
+    /// For each of 4096 places, the code, how likely it is, and how many of its places are before.
+    Likely(Vec<(u16, u16, u16)>),
+}
+fn get(list: &[u32], i: usize) -> u32 {
+    if i < list.len() { list[i] } else { 0 }
+}
+fn set(list: &mut Vec<u32>, i: usize, n: u32) {
+    if i < list.len() {
+        list[i] = n;
+    }
+}
+fn prefix(lengths: &[u8]) -> Option<Tree> {
+    let mut counts = vec![0u32; 16];
+    let mut symbols: Vec<u16> = Vec::new();
+    for size in 1..16u8 {
+        let mut n: u16 = 0;
+        for &l in lengths {
+            if l == size {
+                symbols.push(n);
+                let before = get(&counts, size as usize);
+                set(&mut counts, size as usize, before.checked_add(1)?);
+            }
+            n = n.checked_add(1)?;
+        }
+    }
+    if symbols.len() == 1 {
+        return Some(Tree::Prefix(Vec::new(), symbols));
+    }
+    let mut left: u32 = 1;
+    for size in 1..16usize {
+        left = left.checked_mul(2)?.checked_sub(get(&counts, size))?;
+    }
+    if left == 0 { Some(Tree::Prefix(counts, symbols)) } else { None }
+}
+/// A prefix code of up to four values, which are there themselves.
+fn simple(b: &mut Bits<'_>, size: u32) -> Option<Tree> {
+    let bits = bits_for(size);
+    let count = b.take(2)? % 4 + 1;
+    let mut lengths = vec![0u8; size as usize];
+    let mut seen: Vec<usize> = Vec::new();
+    for _i in 0..count {
+        let n = b.take(bits)? as usize;
+        if n >= lengths.len() {
+            return None;
+        }
+        for &other in &seen {
+            if other == n {
+                return None;
+            }
+        }
+        seen.push(n);
+    }
+    let long: &[u8] = match count {
+        1 => &[1],
+        2 => &[1, 1],
+        3 => &[1, 2, 2],
+        _ => if b.yes()? { &[1, 2, 3, 3] } else { &[2, 2, 2, 2] },
+    };
+    let mut i: usize = 0;
+    for &n in &seen {
+        if n < lengths.len() {
+            lengths[n] = at(long, i);
+        }
+        i = i.checked_add(1)?;
+    }
+    prefix(&lengths)
+}
+/// The order in which the lengths of the code for lengths are stored.
+const ORDER: [u8; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/// How long the code for each length is. It has a small code of its own.
+fn small(b: &mut Bits<'_>) -> Option<u8> {
+    Some(match b.take(2)? {
+        0 => 0,
+        1 => 4,
+        2 => 3,
+        _ => if !b.yes()? {
+            2
+        } else if b.yes()? {
+            5
+        } else {
+            1
+        },
+    })
+}
+fn read_prefix(b: &mut Bits<'_>, size: u32) -> Option<Tree> {
+    if size <= 1 {
+        return Some(Tree::Prefix(Vec::new(), vec![0]));
+    }
+    let skipped = b.take(2)? as usize;
+    if skipped == 1 {
+        return simple(b, size);
+    }
+    let mut own = vec![0u8; 18];
+    let mut room: u32 = 32;
+    for i in skipped..18 {
+        if room == 0 {
+            break;
+        }
+        let l = small(b)? % 8;
+        let place = at(&ORDER, i) as usize;
+        if place < own.len() {
+            own[place] = l;
+        }
+        if l > 0 {
+            room = room.checked_sub(32 >> l)?;
+        }
+    }
+    let code = prefix(&own)?;
+    let size = size as usize;
+    let mut out: Vec<u8> = Vec::new();
+    let mut room: u32 = 0x8000;
+    let mut last: u8 = 8;
+    // What the repeat just before this repeats, and how often: the next one goes on with it.
+    let mut before: (u8, u32) = (0, 0);
+    // size: .size - length .out
+    'lengths: while out.len() < size {
+        if room == 0 {
+            break;
+        }
+        let n = pick(b, &code)?;
+        if n < 16 {
+            let l = (n % 16) as u8;
+            out.push(l);
+            before.1 = 0;
+            if l > 0 {
+                last = l;
+                room = room.checked_sub(0x8000 >> (n % 16))?;
+            }
+            continue;
+        }
+        let bits = if n == 16 { 2 } else { 3 };
+        let l = if n == 16 { last } else { 0 };
+        let had = if before.0 == l { before.1 } else { 0 };
+        let start = if had > 0 { had.checked_sub(2)?.checked_mul(1 << bits)? } else { 0 };
+        let all = start.checked_add(b.take(bits)?)?.checked_add(3)?;
+        let more = all.checked_sub(had)?;
+        before = (l, all);
+        let end = out.len().checked_add(more as usize)?;
+        if end > size || more == 0 {
+            return None;
+        }
+        out.resize(end, l);
+        if l > 0 {
+            room = room.checked_sub(more.checked_mul(0x8000 >> (l % 16) as u32)?)?;
+        }
+    }
+    if room != 0 {
+        return None;
+    }
+    if out.len() < size {
+        out.resize(size, 0);
+    }
+    prefix(&out)
+}
+/// The next code of a prefix code.
+fn pick(b: &mut Bits<'_>, tree: &Tree) -> Option<u32> {
+    let Tree::Prefix(counts, symbols) = tree else { return None };
+    if counts.is_empty() {
+        return Some(*symbols.first()? as u32);
+    }
+    let mut code: u32 = 0;
+    let mut first: u32 = 0;
+    let mut before: u32 = 0;
+    for size in 1..16usize {
+        code = code.checked_mul(2)?.checked_add(b.take(1)?)?;
+        first = first.checked_mul(2)?;
+        let count = get(counts, size);
+        let past = code.checked_sub(first)?;
+        if past < count {
+            return Some(*symbols.get(before.checked_add(past)? as usize)? as u32);
+        }
+        before = before.checked_add(count)?;
+        first = first.checked_add(count)?;
+    }
+    None
+}
+
+/// The code for how large a count is: 7 bits at most, the lowest first. 13 says that the last count is repeated.
+fn size_of_count(b: &mut Bits<'_>) -> Option<u32> {
+    let n = b.take(3)?;
+    Some(match n {
+        0 => 10,
+        2 => 7,
+        4 => 6,
+        5 => 8,
+        6 => 9,
+        3 => if b.yes()? { 1 } else { 3 },
+        7 => if b.yes()? { 2 } else { 5 },
+        _ => if b.yes()? {
+            4
+        } else if b.yes()? {
+            0
+        } else if b.yes()? {
+            11
+        } else if b.yes()? {
+            13
+        } else {
+            12
+        },
+    })
+}
+/// How likely each code is, of 4096.
+fn counts(b: &mut Bits<'_>) -> Option<Vec<u32>> {
+    if b.yes()? {
+        // One or two codes.
+        let two = b.yes()?;
+        let first = b.grown(3)? as usize;
+        let second = if two { b.grown(3)? as usize } else { first };
+        if two && first == second {
+            return None;
+        }
+        let some = if two { b.take(12)? } else { 4096 };
+        let mut out = vec![0u32; 256];
+        set(&mut out, second, 4096u32.checked_sub(some)?);
+        set(&mut out, first, some);
+        return Some(out);
+    }
+    if b.yes()? {
+        // All of them the same.
+        let count = b.grown(3)?.checked_add(1)?;
+        let mut out: Vec<u32> = Vec::new();
+        for i in 0..count {
+            out.push(4096u32.checked_div(count)? + if i < 4096u32.checked_rem(count)? { 1 } else { 0 });
+        }
+        return Some(out);
+    }
+    unlike(b)
+}
+/// The general form: how large each count is, and then as many of its bits as matter. One of them, the first of the
+/// largest, is what is left.
+fn unlike(b: &mut Bits<'_>) -> Option<Vec<u32>> {
+    let mut wide: u32 = 0;
+    // inv: .wide ≤ 3
+    for _i in 0..3u32 {
+        if !b.yes()? {
+            break;
+        }
+        wide = (wide + 1) % 4;
+    }
+    let shift = (1u32 << wide) % 16 + b.take(wide)? % 8;
+    if shift > 14 || shift == 0 {
+        return None;
+    }
+    let shift = shift - 1;
+    let length = b.grown(3)?.checked_add(3)? as usize;
+    // The size of each count, or from 100 on how often the one before it is repeated.
+    let mut sizes: Vec<u32> = Vec::new();
+    let mut largest: u32 = 0;
+    let mut place: usize = 0;
+    // size: .length - length .sizes
+    'sizes: while sizes.len() < length {
+        let n = size_of_count(b)? % 16;
+        if n == 13 {
+            let more = b.grown(3)?.checked_add(4)?;
+            let end = sizes.len().checked_add(more as usize)?;
+            if end > length {
+                return None;
+            }
+            sizes.resize(end, 100);
+            continue;
+        }
+        // Sizes start at 0, which is the least that can be the largest.
+        if n + 1 > largest {
+            largest = n + 1;
+            place = sizes.len();
+        }
+        sizes.push(n);
+    }
+    if largest == 0 {
+        return None;
+    }
+    let mut out: Vec<u32> = Vec::new();
+    let mut left: u32 = 4096;
+    for i in 0..length {
+        let n = get(&sizes, i);
+        let count = if n == 100 {
+            // The one that is left counts as nothing until the end.
+            out.last().copied().unwrap_or(0)
+        } else if i == place || n == 0 {
+            0
+        } else if n == 1 {
+            1
+        } else {
+            let n = (n - 1) % 16;
+            let most = shift.saturating_sub(12u32.checked_sub(n)? / 2);
+            let bits = if most < n { most } else { n };
+            (1u32 << n).checked_add(b.take(bits)? << (n - bits))?
+        };
+        left = left.checked_sub(count)?;
+        out.push(count);
+    }
+    if left == 0 {
+        return None;
+    }
+    set(&mut out, place, left);
+    Some(out)
+}
+/// Gives each of 4096 places to a code. The places are in groups, so that those that have too many give some to those that
+/// have too few, in an order that the format fixes.
+fn likely(counts: &[u32], bits: u32) -> Option<Tree>
+    requires { (5 ≤ bits) × (bits ≤ 8) }
+{
+    let groups = 1usize << bits;
+    let room = 4096u32 >> bits;
+    let mut own: Vec<u32> = Vec::new();
+    let mut other: Vec<(u16, u32)> = Vec::new();
+    let (mut over, mut under): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    for i in 0..groups {
+        let n = get(counts, i);
+        if n == 4096 {
+            // It takes no bits then.
+            let mut out: Vec<(u16, u16, u16)> = Vec::new();
+            for place in 0..4096u16 {
+                out.push(((i % 0x1_0000) as u16, 4096, place));
+            }
+            return Some(Tree::Likely(out));
+        }
+        if n > room {
+            over.push(i);
+        } else if n < room {
+            under.push(i);
+        }
+        own.push(n);
+        other.push(((i % 0x1_0000) as u16, 0));
+    }
+    // Each turn fills one group.
+    for _i in 0..groups {
+        let Some(from) = over.pop() else { break };
+        let to = under.pop()?;
+        let missing = room.checked_sub(get(&own, to))?;
+        let left = get(&own, from).checked_sub(missing)?;
+        set(&mut own, from, left);
+        if let Some(it) = other.get_mut(to) {
+            *it = ((from % 0x1_0000) as u16, left);
+        }
+        if left < room {
+            under.push(from);
+        } else if left > room {
+            over.push(from);
+        }
+    }
+    let mut out: Vec<(u16, u16, u16)> = Vec::new();
+    for i in 0..groups {
+        let cut = get(&own, i);
+        let &(name, start) = other.get(i)?;
+        for place in 0..room {
+            let (code, before) = if place < cut || cut >= room { (i, place) } else { (name as usize, start.checked_add(place - cut)?) };
+            out.push(((code % 0x1_0000) as u16, (get(counts, code) % 0x1_0000) as u16, (before % 0x1_0000) as u16));
+        }
+    }
+    Some(Tree::Likely(out))
+}
+
+// ---------------------------------------------------------------- all of it
+
+/// A way to read numbers, by what kind each is.
+#[derive(Drop)]
+pub(crate) struct Codes {
+    /// The first code that stands for a repeat, the shortest one, and how its length is stored.
+    repeats: Option<(u32, u32, Shape)>,
+    /// Which tree each kind uses. The last one is for distances if there are repeats.
+    which: Vec<u8>,
+    trees: Vec<(Shape, Tree)>,
+    state: u32,
+    /// All numbers up to now, which later ones can repeat, and how many of those from where are still to come.
+    seen: Vec<u32>,
+    left: u32,
+    from: usize,
+}
+impl Codes {
+    /// Reads how numbers of so many kinds are packed. `depth` limits codes that are packed with codes.
+    pub fn read(b: &mut Bits<'_>, kinds: usize, depth: usize) -> Option<Codes> {
+        if depth == 0 || kinds > 1000 {
+            return None;
+        }
+        let mut repeats: Option<(u32, u32, Shape)> = None;
+        let mut kinds = kinds;
+        if b.yes()? {
+            let first = b.one_of([(224, 0), (512, 0), (4096, 0), (8, 15)])?;
+            let least = b.one_of([(3, 0), (4, 0), (5, 2), (9, 8)])?;
+            repeats = Some((first, least, Shape::read(b, 8)?));
+            kinds += 1;
+        }
+        let which = if kinds == 1 { vec![0u8] } else { map(b, kinds, depth - 1)? };
+        let mut count: usize = 0;
+        for &n in &which {
+            if n as usize >= count {
+                count = n as usize + 1;
+            }
+        }
+        // All trees have a use, so that there can't be many for nothing.
+        if count > kinds {
+            return None;
+        }
+        let is_prefix = b.yes()?;
+        let bits = if is_prefix { 15 } else { b.take(2)? % 4 + 5 };
+        let mut shapes: Vec<Shape> = Vec::new();
+        for _shape in 0..count {
+            shapes.push(Shape::read(b, bits)?);
+        }
+        let mut trees: Vec<(Shape, Tree)> = Vec::new();
+        if is_prefix {
+            let mut sizes: Vec<u32> = Vec::new();
+            for _size in 0..count {
+                sizes.push(b.grown(4)?.checked_add(1)?);
+            }
+            for one in 0..count {
+                let size = get(&sizes, one);
+                if size > 0x8000 {
+                    return None;
+                }
+                trees.push((*shapes.get(one)?, read_prefix(b, size)?));
+            }
+        } else {
+            for i in 0..count {
+                let list = counts(b)?;
+                if beyond(&list, 1 << (bits % 16)) {
+                    return None;
+                }
+                trees.push((*shapes.get(i)?, likely(&list, if bits < 5 { 5 } else if bits > 8 { 8 } else { bits })?));
+            }
+        }
+        let state = if is_prefix { END } else { b.take(32)? };
+        Some(Codes { repeats, which, trees, state, seen: Vec::new(), left: 0, from: 0 })
+    }
+    /// The next code of a tree.
+    fn code(&mut self, b: &mut Bits<'_>, tree: usize) -> Option<(Shape, u32)> {
+        let (shape, tree) = self.trees.get(tree)?;
+        match tree {
+            Tree::Prefix(..) => Some((*shape, pick(b, tree)?)),
+            Tree::Likely(list) => {
+                let &(code, likely, before) = list.get((self.state % 4096) as usize)?;
+                let mut state = (likely as u32).checked_mul(self.state / 4096)?.checked_add(before as u32)?;
+                if state < 0x1_0000 {
+                    state = state * 0x1_0000 + b.take(16)? % 0x1_0000;
+                }
+                self.state = state;
+                Some((*shape, code as u32))
+            }
+        }
+    }
+    /// The next number, of this kind.
+    pub fn next(&mut self, b: &mut Bits<'_>, kind: usize) -> Option<u32> {
+        if self.left == 0 {
+            let (shape, code) = self.code(b, *self.which.get(kind)? as usize)?;
+            let repeat = match self.repeats {
+                Some(it) if code >= it.0 => Some(it),
+                _ => None,
+            };
+            let Some((first, least, own)) = repeat else {
+                let n = shape.number(b, code)?;
+                if self.repeats.is_some() {
+                    self.seen.push(n);
+                }
+                return Some(n);
+            };
+            self.left = own.number(b, code.checked_sub(first)?)?.checked_add(least)?;
+            let (shape, code) = self.code(b, *self.which.last()? as usize)?;
+            let back = (shape.number(b, code)? as usize).checked_add(1)?;
+            // One that goes back too far starts at the first number. The format looks back over a million at most.
+            let back = if back > 0x10_0000 { 0x10_0000 } else { back };
+            self.from = self.seen.len().checked_sub(back).unwrap_or(0);
+        }
+        self.left = self.left.checked_sub(1)?;
+        let n = get(&self.seen, self.from);
+        self.from = self.from.checked_add(1)?;
+        self.seen.push(n);
+        Some(n)
+    }
+    /// Whether it ended where it should.
+    pub fn is_done(&self) -> bool {
+        self.state == END
+    }
+}
+/// Codes that are packed with codes are packed with codes, and there it ends.
+pub(crate) const DEPTH: usize = 6;
+/// What is left of the state after all numbers.
+const END: u32 = 0x13_0000;
+
+/// Whether there is a code that has no place.
+fn beyond(counts: &[u32], size: usize) -> bool {
+    for i in size..counts.len() {
+        if get(counts, i) > 0 {
+            return true;
+        }
+    }
+    false
+}
+/// Which tree each kind of number uses.
+fn map(b: &mut Bits<'_>, kinds: usize, depth: usize) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    if b.yes()? {
+        let bits = b.take(2)? % 4;
+        for _i in 0..kinds {
+            out.push((b.take(bits)? % 256) as u8);
+        }
+        return Some(out);
+    }
+    if depth == 0 {
+        return None;
+    }
+    let moved = b.yes()?;
+    let mut codes = Codes::read(b, 1, depth - 1)?;
+    for _i in 0..kinds {
+        out.push(u8::try_from(codes.next(b, 0)?).ok()?);
+    }
+    if !codes.is_done() {
+        return None;
+    }
+    Some(if moved { unmoved(&out) } else { out })
+}
+/// Numbers that say where in a list something is, which moves to the front of it each time.
+fn unmoved(v: &[u8]) -> Vec<u8> {
+    let mut list: Vec<u8> = Vec::new();
+    for n in 0..=255u8 {
+        list.push(n);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    for &i in v {
+        let n = at(&list, i as usize);
+        out.push(n);
+        let mut next: Vec<u8> = vec![n];
+        next.extend_from_slice(base::bytes::part(&list, 0, i as usize));
+        next.extend_from_slice(base::bytes::tail(&list, i as usize + 1));
+        list = next;
+    }
+    out
+}
+
+// ---------------------------------------------------------------- an order
+
+/// The order of so many things: for each, where it is.
+pub(crate) fn order(b: &mut Bits<'_>, count: usize) -> Option<Vec<usize>> {
+    let mut codes = Codes::read(b, 8, DEPTH)?;
+    let end = codes.next(b, kind_of(u32::try_from(count).ok()?))? as usize;
+    if end > count {
+        return None;
+    }
+    let mut skips: Vec<usize> = Vec::new();
+    let mut last: u32 = 0;
+    for i in 0..count {
+        last = if i < end { codes.next(b, kind_of(last))? } else { 0 };
+        skips.push(last as usize);
+    }
+    if !codes.is_done() {
+        return None;
+    }
+    unskipped(&skips)
+}
+/// For each number of places to skip among those that are still free, the place. A tree has how many are free in each range,
+/// so that a long list doesn't take long: entry `n` is for as many places up to `n` as its lowest bit says.
+fn unskipped(skips: &[usize]) -> Option<Vec<usize>> {
+    let count = skips.len();
+    let mut tree: Vec<u32> = vec![0];
+    for n in 1..=count {
+        tree.push((low(n) % 0x4_0000) as u32);
+    }
+    let mut out: Vec<usize> = Vec::new();
+    for &skip in skips {
+        let mut left = u32::try_from(skip).ok()?;
+        let mut place: usize = 0;
+        for bit in 0..17u32 {
+            let next = place.checked_add(1 << (16 - bit))?;
+            let free = get(&tree, next);
+            if next <= count && free <= left {
+                left -= free;
+                place = next;
+            }
+        }
+        if place >= count {
+            return None;
+        }
+        out.push(place);
+        // It isn't free any more.
+        let mut n = place + 1;
+        for _bit in 0..17u32 {
+            if n > count {
+                break;
+            }
+            let now = get(&tree, n).checked_sub(1)?;
+            set(&mut tree, n, now);
+            n = n.checked_add(low(n))?;
+        }
+    }
+    Some(out)
+}
+/// The lowest bit of a number from 1 to 65536.
+fn low(n: usize) -> usize {
+    for bit in 0..17u32 {
+        if n % (2 << bit) != 0 {
+            return 1 << bit;
+        }
+    }
+    0x2_0000
+}
+/// The kind of a number after one of this size.
+fn kind_of(n: u32) -> usize {
+    let kind = bits_for(n.checked_add(1).unwrap_or(n)) as usize;
+    if kind < 7 { kind } else { 7 }
+}

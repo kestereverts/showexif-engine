@@ -1,0 +1,465 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! PNG files: chunks, and the texts and profiles that programs hide in them.
+
+use crate::small::tag_name;
+use crate::{Dir, Et};
+use base::bytes::{after, at, be32, cat, cut, find_byte, is_digit, is_space, is_word, lower, part, tail};
+use base::numbers::count_text;
+use store::names::{field, table};
+use store::Field;
+
+/// How a value is stored: as is, or compressed with zlib or with some unknown method.
+#[derive(Clone, Copy)]
+enum Packed {
+    No,
+    Zlib,
+    Other(u8),
+}
+/// How far the reader is.
+#[derive(Clone, Copy)]
+struct Progress {
+    header: bool,
+    ended: bool,
+    picture: bool,
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_png(&mut self, file: &[u8], depth: usize) -> bool {
+        if depth == 0 || !file.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return false;
+        }
+        let depth = depth - 1;
+        self.set_file_type(Some(b"PNG"), None, depth);
+        self.big = true;
+        let mut p = Progress { header: false, ended: false, picture: false };
+        let mut d = tail(file, 8);
+        let mut trailer = false;
+        // Each chunk takes twelve bytes at least.
+        for _i in 0..file.len() / 12 + 1 {
+            if p.ended {
+                if d.is_empty() {
+                    break;
+                }
+                self.minor(b"Trailer data after PNG IEND chunk", depth);
+                trailer = true;
+                self.set_group1 = Some(self.s.keep(b"Trailer"));
+            }
+            match self.png_chunk(d, &mut p, depth) {
+                Some(size) => d = tail(d, size),
+                None => break,
+            }
+        }
+        self.set_group1 = None;
+        if trailer && (file.ends_with(b"\0\0QDIOBS") || file.ends_with(b"\0\0SEFT")) {
+            self.samsung_trailer(file, file.len(), depth);
+        }
+        true
+    }
+    /// Reads the chunk that `d` starts with. Returns its size, or None to stop.
+    fn png_chunk(&mut self, d: &[u8], p: &mut Progress, depth: usize) -> Option<usize> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let (Some(len), true) = (be32(d, 0), d.len() >= 8) else {
+            if !p.ended {
+                self.warn(b"Truncated PNG image", depth);
+            }
+            return None;
+        };
+        let kind = part(d, 4, 4);
+        if len > 0x7fff_ffff {
+            if !p.ended {
+                self.warn(b"Invalid PNG chunk size", depth);
+            }
+            return None;
+        }
+        if !p.header {
+            if kind == b"IHDR" {
+                p.header = true;
+            } else if kind == b"CgBI" {
+                self.warn(b"Non-standard PNG image (Apple iPhone format)", depth);
+            } else {
+                self.warn(b"PNG image did not start with IHDR", depth);
+            }
+        }
+        let size = len.saturating_add(12);
+        if kind == b"IDAT" || kind == b"JDAT" || kind == b"JDAA" {
+            p.picture = true;
+            return Some(size);
+        }
+        if kind == b"IEND" {
+            if d.len() < 12 {
+                self.warn(b"Truncated PNG IEND chunk", depth);
+                return None;
+            }
+            p.ended = true;
+            return Some(12);
+        }
+        if p.picture && (kind == b"tEXt" || kind == b"zTXt" || kind == b"iTXt" || kind == b"eXIf") {
+            let file = self.text(b"FileType");
+            self.minor(&cat(&[b"Text/EXIF chunk(s) found after ", &file, b" IDAT (may be ignored by some readers)"]), depth);
+        }
+        if size > d.len() {
+            if !p.ended {
+                self.warn(b"Corrupted PNG image", depth);
+            }
+            return None;
+        }
+        let name = lower(kind);
+        let standard: &[u8] = if name.as_slice() == b"zxif" { b"zxIf" } else if name.as_slice() == b"exif" { b"eXIf" } else { kind };
+        let t = table::PNG_Main;
+        if standard != kind && !self.is_in_table(t, kind) {
+            self.minor(&cat(&[kind, b" chunk should be ", standard]), depth);
+        }
+        if self.is_in_table(t, standard) {
+            self.found_png(t, standard, part(d, 8, len), Packed::No, b"", b"", depth);
+        }
+        Some(size)
+    }
+
+    fn png_info(&mut self, t: u32, tag: &[u8], d: &[u8], depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let head = part(d, 0, 1024);
+        if let Some(i) = self.info_for(t, tag, head, depth) {
+            return Some(i);
+        }
+        self.info_for(t, &crate::tags::capitalised(tag), head, depth)
+    }
+    /// Stores the value of a chunk or of a text, or opens it as a directory.
+    fn found_png(&mut self, t: u32, tag: &[u8], value: &[u8], packed: Packed, charset: &[u8], lang: &[u8], depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let mut info = None;
+        if !lang.is_empty() {
+            info = self.png_info(t, &cat(&[tag, b"-", lang]), value, depth);
+        }
+        if info.is_none() {
+            info = self.png_info(t, tag, value, depth);
+            if let (Some(i), false) = (info, lang.is_empty()) {
+                // Profiles are the same in every language.
+                info = if self.s.has(i, field::SubDirectory) { None } else { Some(self.lang_info(t, i, &dashed(lang))) };
+            }
+        }
+        let mut value = value;
+        let mut unpacked = None;
+        let mut raw = false;
+        let mut direct = true;
+        match packed {
+            Packed::No => {}
+            Packed::Zlib => {
+                direct = false;
+                unpacked = unzipped(value, self.allowance());
+                match &unpacked {
+                    Some(v) => {
+                        let size = v.len();
+                        self.spend(size, depth);
+                    }
+                    None => {
+                        self.warn(&cat(&[b"Error inflating ", tag]), depth);
+                        raw = true;
+                        // ExifTool's library drops what it read before it gave up: usually a wrong header, or everything.
+                        value = if is_zlib(value) { b"" } else { tail(value, 2) };
+                    }
+                }
+            }
+            Packed::Other(n) => {
+                direct = false;
+                self.warn(&cat(&[b"Unknown compression method ", &count_text(n as usize), b" for ", tag]), depth);
+                raw = true;
+            }
+        }
+        let value = match &unpacked {
+            Some(v) => v.as_slice(),
+            None => value,
+        };
+        let is_dir = match info {
+            Some(i) => self.s.has(i, field::SubDirectory),
+            None => false,
+        };
+        let i = match info {
+            Some(i) => i,
+            None => self.new_png_tag(t, tag, lang),
+        };
+        if is_dir && !raw && !self.s.has(i, field::Pruned) {
+            let mut dir = Dir::new(value);
+            dir.info = Some(i);
+            dir.ignore_prop = self.s.field_value(i, field::IgnoreProp);
+            dir.name = self.s.field_text(i, field::DirName).unwrap_or(self.s.info(i).name);
+            let sub = self.s.sub_table(i).unwrap_or(t);
+            let mut process = self.s.field_text(i, field::ProcessProc);
+            if let (Some(p), false) = (process, direct) {
+                if self.s.is(p, b"PNG::ProcessPNG_Compressed") {
+                    process = None;
+                }
+            }
+            let processed = std::mem::take(&mut self.processed);
+            let ok = self.process(&mut dir, sub, process, depth);
+            self.processed = processed;
+            if ok {
+                return true;
+            }
+            raw = true;
+        }
+        let v = if !charset.is_empty() && !is_dir && !raw {
+            let t = self.decode(value, charset, b"", b"UTF8", depth);
+            self.s.text(&t)
+        } else {
+            self.s.text(value)
+        };
+        let v = if raw && !self.s.has(i, field::ValueConv) { self.s.cell(v) } else { v };
+        self.found_tag(i, v, depth);
+        true
+    }
+    /// "Raw profile type exif" → RawProfileTypeExif
+    fn new_png_tag(&mut self, t: u32, tag: &[u8], lang: &[u8]) -> u32 {
+        let mut name = Vec::new();
+        let mut up = true;
+        for &b in tag {
+            if is_space(b) {
+                up = true;
+            } else {
+                name.push(if up { b.to_ascii_uppercase() } else { b });
+                up = false;
+            }
+        }
+        let name = tag_name(&name);
+        let mut fields = Vec::new();
+        if tag.starts_with(b"Raw profile type ") {
+            fields.push((field::Binary, Field::Flag));
+        }
+        if !lang.is_empty() {
+            fields.push((field::LangCode, Field::S(self.s.keep(lang))));
+        }
+        self.new_tag(t, tag, &name, &fields)
+    }
+
+    /// The names of the readers of texts, as the tables call them.
+    pub(crate) fn run_png(&mut self, name: &[u8], dir: &mut Dir<'_>, t: u32, depth: usize) -> Option<bool> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        match name {
+            b"PNG::ProcessPNG_tEXt" => Some(self.png_plain_text(dir, t, depth)),
+            b"PNG::ProcessPNG_iTXt" => Some(self.png_international_text(dir, t, depth)),
+            b"PNG::ProcessPNG_Compressed" => Some(self.png_compressed(dir, t, depth)),
+            b"PNG::ProcessPNG_eXIf" => Some(self.png_exif(dir, depth)),
+            b"PNG::ProcessProfile" => Some(self.png_profile(dir, t, depth)),
+            _ => None,
+        }
+    }
+    fn png_plain_text(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let (tag, Some(rest)) = cut(dir.bytes(), 0) else { return false };
+        self.found_png(t, tag, rest, Packed::No, b"Latin", b"", depth - 1)
+    }
+    fn png_international_text(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let (tag, Some(rest)) = cut(dir.bytes(), 0) else { return false };
+        let [flag, method, _, _, ..] = rest else { return false };
+        let packed = if *flag == 0 { Packed::No } else if *method == 0 { Packed::Zlib } else { Packed::Other(*method) };
+        let (lang, Some(rest)) = cut(tail(rest, 2), 0) else { return false };
+        let (_, Some(value)) = cut(rest, 0) else { return false };
+        self.found_png(t, tag, value, packed, b"UTF8", &standard_case(lang), depth - 1)
+    }
+    fn png_compressed(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let (tag, Some(rest)) = cut(dir.bytes(), 0) else { return false };
+        let [method, value @ ..] = rest else { return false };
+        let packed = if *method == 0 { Packed::Zlib } else { Packed::Other(*method) };
+        let is_icc = match dir.info {
+            Some(i) => self.s.is(self.s.info(i).name, b"ICC_Profile"),
+            None => false,
+        };
+        if is_icc {
+            if !tag.is_empty() {
+                self.found_png(table::PNG_Main, b"iCCP-name", tag, Packed::No, b"", b"", depth);
+            }
+            return self.found_png(table::PNG_Main, b"iCCP", value, packed, b"", b"", depth);
+        }
+        self.found_png(t, tag, value, packed, b"Latin", b"", depth)
+    }
+    fn png_exif(&mut self, dir: &mut Dir<'_>, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let mut d = dir.bytes();
+        if let Some(rest) = after(d, b"Exif\0\0") {
+            self.warn(b"Improper \"Exif00\" header in EXIF chunk", depth);
+            d = rest;
+        }
+        match d.first() {
+            Some(0) => {
+                let mut tag = Vec::new();
+                if let Some(i) = dir.info {
+                    tag = self.s.copy(self.s.info(i).id);
+                }
+                self.found_png(table::PNG_Main, &tag, tail(d, 5), Packed::Zlib, b"", b"", depth)
+            }
+            Some(b'I' | b'M') => {
+                let mut own = *dir;
+                own.data = d;
+                own.start = 0;
+                own.len = None;
+                self.tiff_in(&own, None, depth)
+            }
+            _ => {
+                let mut tag = Vec::new();
+                if let Some(i) = dir.info {
+                    tag = self.s.copy(self.s.info(i).id);
+                }
+                self.warn(&cat(&[b"Invalid ", &tag, b" chunk"]), depth);
+                false
+            }
+        }
+    }
+    /// ImageMagick's profiles, written as text in hexadecimal: a line with the kind, one with the size, and the digits.
+    fn png_profile(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let Some((kind, size, digits)) = profile_text(dir.bytes()) else { return false };
+        let b = from_hex(digits);
+        let real = count_text(b.len());
+        let mut name = Vec::new();
+        if let Some(i) = dir.info {
+            name = self.s.copy(self.s.info(i).name);
+        }
+        if size != real.as_slice() {
+            let t = cat(&[&name, b" is wrong size (should be ", size, b" bytes but is ", &real, b")"]);
+            self.warn(&t, depth);
+        }
+        self.processed.clear();
+        let mut sub = Dir::new(&b);
+        sub.parent = self.s.keep(b"PNG");
+        if t != table::Exif_Main {
+            let own = if name.as_slice() == b"IPTC_Profile" && b.starts_with(b"\x1c") { table::IPTC_Main } else { t };
+            return self.process(&mut sub, own, None, depth);
+        }
+        if b.starts_with(b"Exif\0\0") {
+            sub.start = 6;
+            return self.tiff_in(&sub, None, depth);
+        }
+        if b.starts_with(b"http://ns.adobe.com/xap/1.0/\0") {
+            sub.start = 29;
+            return self.process(&mut sub, table::XMP_Main, None, depth);
+        }
+        if b.starts_with(b"MM\0\x2a") || b.starts_with(b"II\x2a\0") {
+            return self.tiff_in(&sub, None, depth);
+        }
+        let mut shown = Vec::new();
+        for &c in kind {
+            shown.push(if c >= 0x20 && c < 0x7f { c } else { b'.' });
+        }
+        self.warn(&cat(&[b"Unknown raw profile '", &shown, b"'"]), depth);
+        false
+    }
+}
+/// The code of a language in the usual case: `en-US`, but `zh-hant`.
+fn standard_case(lang: &[u8]) -> Vec<u8> {
+    let mut out = lower(lang);
+    let n = match cut(lang, b'-') {
+        (first, Some(_)) => first.len(),
+        _ => return out,
+    };
+    let two = part(&out, n.saturating_add(1), 2);
+    let short = (n == 2 || n == 3 || (n == 1 && (at(&out, 0) == b'x' || at(&out, 0) == b'i'))) && all_letters(part(&out, 0, n));
+    if short && two.len() == 2 && all_letters(two) && !is_word(at(lang, n.saturating_add(3))) {
+        let two = base::bytes::upper(two);
+        out = cat(&[part(&out, 0, n), b"-", &two, tail(&out, n.saturating_add(3))]);
+    }
+    out
+}
+fn all_letters(d: &[u8]) -> bool {
+    for &b in d {
+        if !base::bytes::is_letter(b) {
+            return false;
+        }
+    }
+    true
+}
+fn dashed(lang: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &b in lang {
+        out.push(if b == b'_' { b'-' } else { b });
+    }
+    standard_case(&out)
+}
+/// The data, if it is whole.
+fn unzipped(d: &[u8], limit: usize) -> Option<Vec<u8>> {
+    if !is_zlib(d) {
+        return None;
+    }
+    let (out, size) = base::inflate::zlib_with_size(d, limit)?;
+    if base::bytes::u32_at(d, size, true)? == base::checksum::adler(&out) { Some(out) } else { None }
+}
+/// Whether compressed data has a valid header.
+fn is_zlib(d: &[u8]) -> bool {
+    let (a, b) = (at(d, 0) as u32, at(d, 1) as u32);
+    a % 16 == 8 && a < 0x80 && (a * 256 + b) % 31 == 0
+}
+/// The parts of a profile in text: what is on its first line, the digits of its size, and the rest.
+fn profile_text(d: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    let start = after(d, b"\n")?;
+    let mut line = 0;
+    for _i in 0..start.len() {
+        let end = line_end(start, line)?;
+        // The size stands on the next line that isn't empty.
+        let mut i = end.saturating_add(1);
+        // size: length .start - .i
+        'spaces: while i < start.len() && is_space(start[i]) {
+            i += 1;
+        }
+        let from = i;
+        // size: length .start - .i
+        'digits: while i < start.len() && is_digit(start[i]) {
+            i += 1;
+        }
+        if i > from && at(start, i) == b'\n' {
+            return Some((part(start, 0, end), part(start, from, i - from), tail(start, i.saturating_add(1))));
+        }
+        line = end.saturating_add(1);
+    }
+    None
+}
+fn line_end(d: &[u8], from: usize) -> Option<usize> {
+    Some(find_byte(tail(d, from), b'\n')?.saturating_add(from))
+}
+fn from_hex(d: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(d.len() / 2);
+    let mut high = None;
+    for &b in d {
+        if is_space(b) {
+            continue;
+        }
+        // Letters that aren't digits count too, as in Perl.
+        let n = if base::bytes::is_letter(b) { (b & 15).wrapping_add(9) & 15 } else { b & 15 };
+        match high {
+            None => high = Some(n),
+            Some(h) => {
+                out.push((h & 15) << 4 | n);
+                high = None;
+            }
+        }
+    }
+    if let Some(h) = high {
+        out.push((h & 15) << 4);
+    }
+    out
+}

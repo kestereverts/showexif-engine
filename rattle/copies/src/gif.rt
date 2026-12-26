@@ -1,0 +1,381 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! GIF: a screen, and frames on it, each with its own colours and codes for its pixels.
+
+use crate::about::{self, About};
+use crate::fail::{Read, fail, no_picture, or_damaged, unknown};
+use crate::{lzw, xmp};
+use base::bytes::{at, byte, copy, exact, part, tail, u16_at};
+use base::write::{add, add8, little16};
+
+/// What a copy is made from.
+#[derive(Drop)]
+pub struct Gif {
+    pub width: u16,
+    pub height: u16,
+    pub colours: Colours,
+    /// How often an animation repeats.
+    pub repeats: Option<u16>,
+    pub profile: Option<profile::Profile>,
+    pub frames: Vec<Frame>,
+}
+#[derive(Drop)]
+pub struct Colours {
+    /// There are 2 to the power of this, or none for 0.
+    pub size: u8,
+    /// Those that no pixel uses are black.
+    pub list: Vec<u8>,
+}
+#[derive(Drop)]
+pub struct Frame {
+    pub time: Option<Time>,
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+    pub interlaced: bool,
+    pub colours: Colours,
+    /// How many bits the codes start with.
+    pub bits: u8,
+    /// The codes for the pixels, up to the one that ends them.
+    pub pixels: Vec<u8>,
+}
+#[derive(Clone, Copy)]
+pub struct Time {
+    /// What happens to the frame after it.
+    pub after: u8,
+    /// Whether one of the colours is see-through, and which.
+    pub clear: bool,
+    pub colour: u8,
+    /// In hundredths of a second, up to 82 seconds.
+    pub delay: u16,
+}
+
+// ---------------------------------------------------------------- whether it is sound
+
+/// The largest size. Browsers show nothing larger either.
+const LARGE: u16 = 16_383;
+
+fn are_colours(it: &Colours) -> bool
+    ensures { result ≡ true → specs.gif.AreColours it.now }
+{
+    if it.size > 8 {
+        return false;
+    }
+    if it.size == 0 { it.list.is_empty() } else { it.list.len() == 3 * (1usize << it.size) }
+}
+fn is_time(it: Option<Time>) -> bool
+    ensures { result ≡ true → specs.gif.IsTime it }
+{
+    match it {
+        Some(it) => it.after <= 7 && it.delay <= 8191 && (it.clear || it.colour == 0),
+        None => true,
+    }
+}
+fn is_frame(it: &Frame) -> bool
+    ensures { result ≡ true → specs.gif.IsFrame it.now }
+{
+    is_time(it.time)
+        && it.x <= LARGE
+        && it.y <= LARGE
+        && it.width >= 1
+        && it.width <= LARGE
+        && it.height >= 1
+        && it.height <= LARGE
+        && are_colours(&it.colours)
+        && it.bits >= 1
+        && it.bits <= 8
+}
+fn are_frames(list: &[Frame]) -> bool
+    ensures { result ≡ true → specs.gif.AreFrames list.now }
+{
+    // inv: specs.gif.AreFrames .it-iterator → specs.gif.AreFrames .list.now
+    for it in list {
+        if !is_frame(it) {
+            return false;
+        }
+    }
+    true
+}
+fn is_sound(it: &Gif) -> bool
+    ensures { result ≡ true → specs.gif.IsSound it.now }
+{
+    let coloured = match &it.profile {
+        Some(it) => profile::is_sound(it),
+        None => true,
+    };
+    it.width <= LARGE && it.height <= LARGE && are_colours(&it.colours) && coloured && are_frames(&it.frames)
+}
+
+// ---------------------------------------------------------------- writing
+
+/// What every reader of blocks finds after XMP, which is stored without blocks: numbers that lead to the end from
+/// wherever it is.
+const TRAILER: [u8; 258] = trailer();
+const fn trailer() -> [u8; 258] {
+    let mut t = [0u8; 258];
+    t[0] = 1;
+    let mut i: usize = 1;
+    // inv: (length .t ≡ 258) × (1 ≤ .i)
+    // size: 257 - .i
+    'numbers: while i < 257 {
+        t[i] = (256 - i) as u8;
+        i += 1;
+    }
+    t
+}
+
+fn block(out: &mut Vec<u8>, d: &[u8])
+    requires { length d.now ≤ 255 }
+    ensures { out.new ≡ out.old ++ specs.gif.block d.now }
+{
+    add8(out, d.len() as u8);
+    add(out, d);
+}
+/// Data in blocks of up to 255 bytes, and an empty one after them.
+fn blocks(out: &mut Vec<u8>, d: &[u8])
+    ensures { out.new ≡ out.old ++ specs.gif.blocks d.now }
+{
+    let count = d.len() / 255 + if d.len() % 255 > 0 { 1 } else { 0 };
+    let mut left = d;
+    // inv: .out.old ++ specs.gif.some_blocks (._i-end - ._i) .left.now
+    //      ≡ .args.out.old ++ specs.gif.some_blocks .count .d.now
+    for _i in 0..count {
+        block(out, part(left, 0, 255));
+        left = tail(left, 255);
+    }
+    add8(out, 0);
+}
+/// The part of the flags that says how many colours there are.
+fn flags(it: &Colours) -> u8
+    requires { specs.gif.AreColours it.now }
+    ensures { (result ≡ specs.gif.flags it.now) × (result ≤ 135) }
+{
+    if it.size == 0 { 0 } else { 127 + it.size }
+}
+fn head(it: &Gif) -> Vec<u8>
+    requires { specs.gif.IsSound it.now }
+    ensures { result ≡ specs.gif.head it.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    add(&mut out, b"GIF89a");
+    little16(&mut out, it.width);
+    little16(&mut out, it.height);
+    // Colours have eight bits.
+    add8(&mut out, flags(&it.colours) + 112);
+    // The colour behind the frames and the shape of pixels, which no browser uses.
+    add(&mut out, &[0, 0]);
+    add(&mut out, &it.colours.list);
+    out
+}
+fn repeats(out: &mut Vec<u8>, n: Option<u16>)
+    ensures { out.new ≡ out.old ++ specs.gif.repeats n }
+{
+    let Some(n) = n else { return };
+    add(out, b"\x21\xff\x0bNETSCAPE2.0\x03\x01");
+    little16(out, n);
+    add8(out, 0);
+}
+fn coloured(out: &mut Vec<u8>, it: &Option<profile::Profile>)
+    requires { specs.IsColoured it.now }
+    ensures { out.new ≡ out.old ++ specs.gif.coloured it.now }
+{
+    let Some(it) = it else { return };
+    add(out, b"\x21\xff\x0bICCRGBG1012");
+    blocks(out, &profile::write(it));
+}
+/// How the picture was made, as XMP.
+fn statement(out: &mut Vec<u8>, xmp: &[u8])
+    ensures { out.new ≡ out.old ++ specs.gif.statement xmp.now }
+{
+    if xmp.is_empty() {
+        return;
+    }
+    add(out, b"\x21\xff\x0bXMP DataXMP");
+    add(out, xmp);
+    add(out, &TRAILER);
+}
+fn time(out: &mut Vec<u8>, it: Option<Time>)
+    requires { specs.gif.IsTime it }
+    ensures { out.new ≡ out.old ++ specs.gif.time it }
+{
+    let Some(it) = it else { return };
+    add(out, b"\x21\xf9\x04");
+    add8(out, it.after * 4 + if it.clear { 1 } else { 0 });
+    little16(out, it.delay);
+    add8(out, it.colour);
+    add8(out, 0);
+}
+fn frame(out: &mut Vec<u8>, it: &Frame)
+    requires { specs.gif.IsFrame it.now }
+    ensures { out.new ≡ out.old ++ specs.gif.frame it.now }
+{
+    time(out, it.time);
+    add8(out, 0x2c);
+    little16(out, it.x);
+    little16(out, it.y);
+    little16(out, it.width);
+    little16(out, it.height);
+    add8(out, flags(&it.colours) + if it.interlaced { 64 } else { 0 });
+    add(out, &it.colours.list);
+    add8(out, it.bits);
+    blocks(out, &it.pixels);
+}
+fn frames(out: &mut Vec<u8>, list: &[Frame])
+    requires { specs.gif.AreFrames list.now }
+    ensures { out.new ≡ out.old ++ specs.gif.frames list.now }
+{
+    // inv: (.out.old ++ specs.gif.frames .it-iterator ≡ .args.out.old ++ specs.gif.frames .list.now)
+    //      × specs.gif.AreFrames .it-iterator
+    for it in list {
+        frame(out, it);
+    }
+}
+fn write(it: &Gif, about: &About) -> Vec<u8>
+    requires { specs.gif.IsSound it.now }
+    ensures { result ≡ specs.gif.write it.now about.now }
+{
+    let mut out = head(it);
+    repeats(&mut out, it.repeats);
+    coloured(&mut out, &it.profile);
+    statement(&mut out, &xmp::statement(about));
+    frames(&mut out, &it.frames);
+    add8(&mut out, 0x3b);
+    out
+}
+
+// ---------------------------------------------------------------- reading
+
+/// The colours that these flags announce, and where they end.
+fn colours_at(d: &[u8], from: usize, flags: u8) -> Option<(Colours, usize)> {
+    if flags & 0x80 == 0 {
+        return Some((Colours { size: 0, list: Vec::new() }, from));
+    }
+    let size = (flags & 7) + 1;
+    let len = 3 * (1usize << size);
+    let list = copy(exact(d, from, len)?);
+    Some((Colours { size, list }, from.checked_add(len)?))
+}
+/// The contents of all blocks from `from`, and where they end.
+fn joined(d: &[u8], from: usize) -> Option<(Vec<u8>, usize)>
+    ensures { (it : _) → result ≡ Some it → (from < it.1) × (it.1 ≤ length d.now) }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut at = from;
+    // inv: .from ≤ .at
+    // size: length .d - .at
+    'blocks: while at < d.len() {
+        let n = d[at] as usize;
+        at += 1;
+        if n == 0 {
+            return Some((out, at));
+        }
+        out.extend_from_slice(exact(d, at, n)?);
+        at += n;
+    }
+    None
+}
+/// Makes all colours black that no pixel uses. Some programs leave others there, of pictures from before.
+fn forget(it: &mut Colours, used: &[bool]) {
+    for i in 0..it.list.len() {
+        if i / 3 >= used.len() || !used[i / 3] {
+            if let Some(b) = it.list.get_mut(i) {
+                *b = 0;
+            }
+        }
+    }
+}
+fn read(d: &[u8]) -> Read<Gif> {
+    let flags = or_damaged(byte(d, 10))?;
+    let (colours, from) = or_damaged(colours_at(d, 13, flags))?;
+    let mut it = Gif {
+        width: or_damaged(u16_at(d, 6, false))?,
+        height: or_damaged(u16_at(d, 8, false))?,
+        colours,
+        repeats: None,
+        profile: None,
+        frames: Vec::new(),
+    };
+    let mut next: Option<Time> = None;
+    // Which of the colours for all frames are used.
+    let mut shared = vec![false; 256];
+    let mut from = from;
+    // inv: ⊤
+    // size: length .d - .from
+    'parts: while from < d.len() {
+        let kind = d[from];
+        if kind == 0x3b {
+            break;
+        }
+        if kind == 0x2c {
+            let head = or_damaged(exact(d, from, 10))?;
+            let flags = at(head, 9);
+            let (colours, after) = or_damaged(colours_at(d, from + 10, flags))?;
+            let bits = or_damaged(byte(d, after))?;
+            let (codes, end) = or_damaged(joined(d, after + 1))?;
+            let (width, height) = (or_damaged(u16_at(head, 5, false))?, or_damaged(u16_at(head, 7, false))?);
+            if width == 0 || height == 0 {
+                // It shows nothing.
+                if end <= from {
+                    break;
+                }
+                from = end;
+                continue;
+            }
+            let mut mine = vec![false; 256];
+            let used = if colours.size == 0 { &mut shared } else { &mut mine };
+            let Some(pixels) = lzw::ended(&codes, bits, width as usize * height as usize, used) else { return unknown(b"codes in a GIF") };
+            let mut colours = colours;
+            forget(&mut colours, &mine);
+            it.frames.push(Frame {
+                time: next,
+                x: or_damaged(u16_at(head, 1, false))?,
+                y: or_damaged(u16_at(head, 3, false))?,
+                width,
+                height,
+                interlaced: flags & 0x40 != 0,
+                colours,
+                bits,
+                pixels,
+            });
+            next = None;
+            if end <= from {
+                break;
+            }
+            from = end;
+            continue;
+        }
+        if kind != 0x21 {
+            return crate::fail::damaged();
+        }
+        let label = at(tail(d, from), 1);
+        let (v, end) = or_damaged(joined(d, from + 2))?;
+        match label {
+            0xf9 => if let [flags, a, b, colour] = v[..] {
+                next = Some(Time { after: (flags >> 2) & 7, clear: flags & 1 == 1, colour: if flags & 1 == 1 { colour } else { 0 }, delay: if b < 32 { a as u16 + b as u16 * 256 } else { 8191 } });
+            },
+            // Text that a program should draw into the picture. No browser does.
+            0x01 => return unknown(b"text in a GIF"),
+            0xff => match part(&v, 0, 11) {
+                b"NETSCAPE2.0" | b"ANIMEXTS1.0" => if v.len() == 14 && at(&v, 11) == 1 {
+                    it.repeats = u16_at(&v, 12, false);
+                },
+                b"ICCRGBG1012" => it.profile = profile::read(tail(&v, 11))?,
+                _ => {}
+            },
+            _ => {}
+        }
+        from = end;
+    }
+    forget(&mut it.colours, &shared);
+    if it.frames.is_empty() { no_picture() } else { Ok(it) }
+}
+pub(crate) fn clean(d: &[u8], about: &About) -> Read<Vec<u8>>
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.IsCopy types.Gif out }
+{
+    let it = read(d)?;
+    if !is_sound(&it) || !about::is_sound(about) {
+        return fail(b"The file has settings that are out of range");
+    }
+    Ok(write(&it, about))
+}

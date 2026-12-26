@@ -1,0 +1,46 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The statement about how a picture was made, as new XMP.
+
+use crate::about::{About, SOURCES, Source};
+use base::lists::text_of;
+use base::write::add;
+
+/// XMP that says nothing.
+pub(crate) const EMPTY_XMP: &[u8] = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>";
+const START: [u8; 254] = *b"<?xpacket begin='\xef\xbb\xbf' id='W5M0MpCehiHzreSzNTczkc9d'?>\n<x:xmpmeta xmlns:x='adobe:ns:meta/'>\n<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\n<rdf:Description rdf:about=''\n  xmlns:Iptc4xmpExt='http://iptc.org/std/Iptc4xmpExt/2008-02-29/'>\n";
+const END: [u8; 62] = *b"</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end='r'?>";
+
+/// Appends a field with a source type, if there is one.
+fn field(out: &mut Vec<u8>, name: &[u8], it: &Option<Source>)
+    ensures { out.new ≡ out.old ++ specs.xmp.field name.now it.now }
+{
+    let Some(it) = it else { return };
+    add(out, b"  <Iptc4xmpExt:");
+    add(out, name);
+    add(out, b">");
+    if it.style == 1 {
+        add(out, b"http://cv.iptc.org/newscodes/digitalsourcetype/");
+    }
+    if it.style == 2 {
+        add(out, b"https://cv.iptc.org/newscodes/digitalsourcetype/");
+    }
+    add(out, &text_of(&SOURCES, it.word as usize));
+    add(out, b"</Iptc4xmpExt:");
+    add(out, name);
+    add(out, b">\n");
+}
+/// Empty if there is nothing to say.
+pub(crate) fn statement(about: &About) -> Vec<u8>
+    ensures { result ≡ specs.xmp.statement about.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if about.picture.is_none() && about.file.is_none() {
+        return out;
+    }
+    add(&mut out, &START);
+    field(&mut out, b"DigitalSourceType", &about.picture);
+    field(&mut out, b"DigitalSourceFileType", &about.file);
+    add(&mut out, &END);
+    out
+}

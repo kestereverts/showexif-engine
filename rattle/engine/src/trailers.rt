@@ -1,0 +1,512 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! What phones and photo apps put after the end of an image.
+
+use crate::photoshop::without_zeros;
+use crate::small::tag_name;
+use crate::vm::length;
+use crate::{Dir, Et};
+use base::bytes::{at, be16, be32, cat, exact, find, find_byte, part, place, starts_at, tail};
+use base::numbers::{count_text, int_text};
+use store::names::{field, table};
+use store::{Field, V};
+
+/// Position right after the image data of a JPEG, given the start of that data.
+pub(crate) fn jpeg_end(d: &[u8], from: usize) -> Option<usize> {
+    let mut i = from;
+    for _i in 0..d.len() {
+        let n = find_byte(tail(d, i), 0xff)?;
+        i = i.saturating_add(n).saturating_add(1);
+        // size: length .d - .i
+        'fill: while i < d.len() && d[i] == 0xff {
+            i += 1;
+        }
+        let marker = base::bytes::byte(d, i)?;
+        i = i.saturating_add(1);
+        if marker == 0xd9 {
+            return Some(i);
+        }
+        if !crate::jpeg::is_bare(marker) {
+            let len = be16(d, i)?;
+            if len < 2 {
+                return None;
+            }
+            i = i.saturating_add(len);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Afcp,
+    FotoStation,
+    PhotoMechanic,
+    CanonVrd,
+    Mie,
+    Samsung,
+    Insta360,
+    NikonApp,
+    Vivo,
+    OnePlus,
+    Google,
+}
+impl Kind {
+    fn name(self) -> &'static [u8] {
+        match self {
+            Kind::Afcp => b"AFCP",
+            Kind::FotoStation => b"FotoStation",
+            Kind::PhotoMechanic => b"PhotoMechanic",
+            Kind::CanonVrd => b"CanonVRD",
+            Kind::Mie => b"MIE",
+            Kind::Samsung => b"Samsung",
+            Kind::Insta360 => b"Insta360",
+            Kind::NikonApp => b"NikonApp",
+            Kind::Vivo => b"Vivo",
+            Kind::OnePlus => b"OnePlus",
+            Kind::Google => b"Google",
+        }
+    }
+}
+
+impl<'f> Et<'f> {
+    /// Which trailer ends the data.
+    fn trailer_at(&self, d: &[u8]) -> Option<Kind> {
+        let n = d.len();
+        let last = part(d, n.saturating_sub(64), 64);
+        let foot = part(d, n.saturating_sub(12), 12);
+        if foot.starts_with(b"AXS!") || foot.starts_with(b"AXS*") {
+            Some(Kind::Afcp)
+        } else if d.ends_with(b"\xa1\xb2\xc3\xd4") && n >= 10 {
+            Some(Kind::FotoStation)
+        } else if d.ends_with(b"cbipcbbl") && n >= 12 {
+            Some(Kind::PhotoMechanic)
+        } else if last.len() == 64 && last.starts_with(b"CANON OPTIONAL DATA\0") {
+            Some(Kind::CanonVrd)
+        } else if n >= 34 && part(d, 0, n - 6).ends_with(b"~\0\x04\0zmie~\0\0\x06") && d.ends_with(b"\x04") {
+            Some(Kind::Mie)
+        } else if d.ends_with(b"\0\0QDIOBS") || d.ends_with(b"\0\0SEFT") {
+            Some(Kind::Samsung)
+        } else if d.ends_with(b"8db42d694ccc418790edff439fe026bf") {
+            Some(Kind::Insta360)
+        } else if d.ends_with(b"\0\0\0\0\0\0/NIKON APP") && n >= 20 {
+            Some(Kind::NikonApp)
+        } else if d.ends_with(b"\xff\xff\xff\xff\x1b*9HWfu\x84\x93\xa2\xb1") {
+            Some(Kind::Vivo)
+        } else if n >= 8 && starts_at(d, n - 8, b"jxrs") && d.ends_with(b"\0") {
+            Some(Kind::OnePlus)
+        } else if self.s.truthy(self.get(b"ProcessGoogleTrailer")) {
+            Some(Kind::Google)
+        } else {
+            None
+        }
+    }
+    /// Whether a trailer can only be read by someone who knows where the picture ends.
+    fn needs_start(&self, kind: Kind, d: &[u8]) -> bool {
+        match kind {
+            Kind::Vivo | Kind::OnePlus => true,
+            Kind::Google => self.google_items().is_some(),
+            Kind::Afcp => {
+                let foot = part(d, d.len().saturating_sub(12), 12);
+                let mark = part(foot, 0, 4);
+                let said = base::bytes::u32_at(foot, 4, mark.ends_with(b"!")).unwrap_or(0);
+                !starts_at(d, said as usize, mark)
+            }
+            _ => false,
+        }
+    }
+    /// Reads trailers from the end of the file backwards. `image` is where the image data of a JPEG starts. Returns the
+    /// size of the trailers, and whether the end of the picture was needed but is missing.
+    pub(crate) fn process_trailers(&mut self, file: &[u8], image: Option<usize>, depth: usize) -> (usize, bool) {
+        if depth == 0 {
+            return (0, false);
+        }
+        let depth = depth - 1;
+        let order = self.big;
+        let mut start = None;
+        let mut endless = false;
+        let mut d = file;
+        for _i in 0..100u32 {
+            if d.is_empty() {
+                break;
+            }
+            let Some(kind) = self.trailer_at(d) else { break };
+            if let (Some(at), None, true) = (image, start, self.needs_start(kind, d)) {
+                start = jpeg_end(file, at);
+                if start.is_none() {
+                    endless = true;
+                    break;
+                }
+            }
+            if let Kind::Google = kind {
+                // Its pictures may run into the other trailers, so it is the last one.
+                if let Some(s) = start {
+                    self.google_trailer(tail(file, s), depth);
+                }
+                self.unset(b"ProcessGoogleTrailer");
+                break;
+            }
+            let level = self.path.len();
+            let (outer, name) = (self.s.keep(b"Trailer"), self.s.keep(kind.name()));
+            self.path.push(outer);
+            self.path.push(name);
+            let found = self.read_trailer(kind, d, start, depth);
+            self.path.truncate(level);
+            let Some(n) = found else { break };
+            if n == 0 || n > d.len() {
+                break;
+            }
+            d = part(d, 0, d.len() - n);
+            if let Some(s) = start {
+                if d.len() <= s {
+                    break;
+                }
+            }
+        }
+        self.big = order;
+        (file.len().saturating_sub(d.len()), endless)
+    }
+    /// Reads the trailer that ends `d`, and returns its size if it is known.
+    fn read_trailer(&mut self, kind: Kind, d: &[u8], start: Option<usize>, depth: usize) -> Option<usize> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let end = d.len();
+        match kind {
+            Kind::Afcp => self.afcp_trailer(d, depth),
+            Kind::FotoStation => Some(self.foto_station_trailer(d, depth)),
+            Kind::PhotoMechanic => self.photo_mechanic_trailer(d, depth),
+            Kind::Samsung => self.samsung_trailer(d, end, depth),
+            Kind::Insta360 => {
+                let n = base::bytes::u32_at(d, end.checked_sub(40)?, false)? as usize;
+                if n > end || end < 78 {
+                    self.warn(b"Bad Insta360 trailer size", depth);
+                    return None;
+                }
+                self.minor(b"Use ExtractEmbedded option to extract timed metadata from Insta360 trailer", depth);
+                Some(n)
+            }
+            // Editing recipes, and ExifTool's own format: not read, but others may come before them.
+            Kind::CanonVrd => Some(be32(d, end.saturating_sub(44))?.saturating_add(0x5c)),
+            Kind::Mie => {
+                let big = at(d, end.saturating_sub(2)) == 0x10;
+                let n = base::bytes::u32_at(d, end.saturating_sub(6), big)?;
+                Some(n as usize)
+            }
+            Kind::NikonApp => self.nikon_app_trailer(d, depth),
+            Kind::Vivo => Some(self.vivo_trailer(tail(d, start?), depth)?),
+            Kind::OnePlus => self.one_plus_trailer(d, start?, depth),
+            Kind::Google => None,
+        }
+    }
+
+    fn photo_mechanic_trailer(&mut self, d: &[u8], depth: usize) -> Option<usize> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let end = d.len().saturating_sub(12);
+        let size = be32(d, end)?;
+        if size > end {
+            self.warn(b"Bad PhotoMechanic trailer", depth);
+            return None;
+        }
+        let from = end - size;
+        let mut dir = Dir::new(part(d, from, size));
+        dir.data_pos = length(from);
+        dir.parent = self.s.keep(b"PhotoMechanic");
+        let process = self.s.keep(b"IPTC::ProcessIPTC");
+        self.process(&mut dir, table::PhotoMechanic_Main, Some(process), depth);
+        Some(size.saturating_add(12))
+    }
+    fn foto_station_trailer(&mut self, d: &[u8], depth: usize) -> usize {
+        if depth == 0 {
+            return 0;
+        }
+        let depth = depth - 1;
+        let mut end = d.len();
+        // Each block takes ten bytes at least.
+        for _i in 0..d.len() / 10 {
+            if end < 10 || !starts_at(d, end - 4, b"\xa1\xb2\xc3\xd4") {
+                break;
+            }
+            let id = count_text(be16(d, end - 10).unwrap_or(0));
+            let size = be32(d, end - 8).unwrap_or(0);
+            if size < 10 || size > end {
+                break;
+            }
+            end -= size;
+            self.big = true;
+            let mut dir = Dir::new(part(d, end, size - 10));
+            dir.data_pos = length(end);
+            self.handle_data(table::FotoStation_Main, &id, dir, depth);
+        }
+        d.len().saturating_sub(end)
+    }
+    fn afcp_trailer(&mut self, d: &[u8], depth: usize) -> Option<usize> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let end = d.len().saturating_sub(12);
+        let foot = part(d, end, 12);
+        let mark = part(foot, 0, 4);
+        self.big = mark.ends_with(b"!");
+        let said = self.n32(foot, 4);
+        let start = if starts_at(d, place(said), mark) { place(said) } else { find(part(d, 0, end), mark)? };
+        let fix = length(start).wrapping_sub(said);
+        let count = self.u16(d, start.saturating_add(6))? as usize;
+        let Some(list) = exact(d, start.saturating_add(12), 12 * count) else {
+            self.fail(b"[minor] Error reading AFCP directory", depth);
+            return Some(d.len().saturating_sub(start));
+        };
+        let mut list = list;
+        if fix != 0 {
+            self.minor(&cat(&[b"Adjusted AFCP offsets by ", &int_text(fix)]), depth);
+        }
+        for _i in 0..count {
+            let e = part(list, 0, 12);
+            list = tail(list, 12);
+            let from = self.n32(e, 8).wrapping_add(fix);
+            let v = if from < 0 { None } else { exact(d, place(from), place(self.n32(e, 4))) };
+            let Some(v) = v else {
+                self.warn(b"Bad AFCP directory", depth);
+                break;
+            };
+            let mut dir = Dir::new(v);
+            dir.data_pos = from;
+            self.handle_data(table::AFCP_Main, part(e, 0, 4), dir, depth);
+        }
+        Some(d.len().saturating_sub(start))
+    }
+    fn nikon_app_trailer(&mut self, d: &[u8], depth: usize) -> Option<usize> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        self.big = true;
+        let len = be32(d, d.len().saturating_sub(20))?;
+        if len > d.len() {
+            self.warn(b"Bad NikonApp trailer size", depth);
+            return None;
+        }
+        let b = tail(d, d.len() - len);
+        if len < 0x40 || find(part(b, 0, 0x40), b"NIKON APP\0").is_none() {
+            self.warn(b"Error reading NikonApp trailer", depth);
+            return None;
+        }
+        self.set_group0 = Some(self.s.keep(b"NikonApp"));
+        let mut rest = tail(b, 0x40);
+        for _i in 0..len / 8 {
+            let (Some(id), Some(n)) = (be32(rest, 0), be32(rest, 4)) else { break };
+            if id == 0 && n == 0 {
+                break;
+            }
+            if n >= 0x8000_0000 {
+                self.warn(b"Invalid NikonApp record length", depth);
+                break;
+            }
+            let Some(v) = exact(rest, 8, n) else {
+                self.warn(b"Truncated NikonApp record", depth);
+                break;
+            };
+            if id != 1 {
+                self.warn(&cat(&[b"Unknown NikonApp record ", &count_text(id)]), depth);
+                break;
+            }
+            let mut dir = Dir::new(v);
+            dir.relative = true;
+            dir.name = self.s.keep(b"NikonApp");
+            self.process(&mut dir, table::XMP_Main, None, depth);
+            rest = tail(rest, n.saturating_add(8));
+        }
+        self.set_group0 = None;
+        Some(len)
+    }
+    /// `d` starts after the picture.
+    fn vivo_trailer(&mut self, d: &[u8], depth: usize) -> Option<usize> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        if d.len() >= 10_000_000 {
+            return None;
+        }
+        let from = match (find(d, b"streamdata"), find(d, b"vivo{\"")) {
+            (Some(a), Some(b)) => if a < b { a } else { b },
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => return None,
+        };
+        let b = tail(d, from);
+        let mut after_picture = b;
+        if b.starts_with(b"streamdata\xff\xd8\xff") {
+            let info = find(b, b"\xff\xd9streaminfo").unwrap_or(b.len());
+            let count = find(b, b"\xff\xd9streamcoun").unwrap_or(b.len());
+            let end = if info < count { info } else { count };
+            if end < b.len() {
+                self.handle_text(table::Trailer_Vivo, b"HDRImage", part(b, 10, end.saturating_sub(8)), depth);
+                after_picture = tail(b, end.saturating_add(12));
+            }
+        }
+        if let Some(at) = find(after_picture, b"vivo{\"") {
+            let json = tail(after_picture, at.saturating_add(4));
+            if let Some(n) = find(json, b"}\0") {
+                self.handle_text(table::Trailer_Vivo, b"JSONInfo", part(json, 0, n.saturating_add(1)), depth);
+            }
+        }
+        Some(b.len())
+    }
+    fn one_plus_trailer(&mut self, d: &[u8], start: usize, depth: usize) -> Option<usize> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let len = base::bytes::u32_at(d, d.len().saturating_sub(4), false)? as usize;
+        if len <= 8 || len >= d.len().checked_sub(start)? {
+            return None;
+        }
+        let from = d.len().saturating_sub(len);
+        let json = without_zeros(part(d, from, len - 8));
+        self.handle_text(table::Trailer_OnePlus, b"JSONInfo", json, depth);
+        let list = self.parse_json(json);
+        let Some(V::Arr(list)) = list else {
+            self.warn(b"Error parsing OnePlus JSON information", depth);
+            return None;
+        };
+        let mut furthest = 0;
+        for &x in &self.s.copy_list(list) {
+            let offset = self.s.count(self.s.member(x, b"offset"));
+            let name = self.s.text_of(self.s.member(x, b"name"));
+            let size = self.s.count(self.s.member(x, b"length"));
+            if offset > furthest {
+                furthest = offset;
+            }
+            if offset > 0 && offset <= from && size > 0 && !name.is_empty() {
+                if let Some(v) = exact(d, from - offset, size) {
+                    self.handle_text(table::Trailer_OnePlus, &name, v, depth);
+                }
+            }
+        }
+        Some(furthest.saturating_add(len))
+    }
+
+    /// The items of a tag that is a list.
+    fn items_of(&self, name: &[u8]) -> Option<Vec<V>> {
+        match self.tag(self.find_tag(name)?)?.value {
+            V::Arr(l) => Some(self.s.copy_list(l)),
+            _ => None,
+        }
+    }
+    /// The same, or the one value of a tag that isn't.
+    fn all_of(&self, name: &[u8]) -> Vec<V> {
+        if let Some(l) = self.items_of(name) {
+            return l;
+        }
+        let mut out = Vec::new();
+        if let Some(n) = self.find_tag(name) {
+            if let Some(t) = self.tag(n) {
+                out.push(t.value);
+            }
+        }
+        out
+    }
+    fn google_items(&self) -> Option<GoogleItems> {
+        if let (Some(tags), Some(mimes)) = (self.items_of(b"DirectoryItemSemantic"), self.items_of(b"DirectoryItemMime")) {
+            let (lengths, padding) = (self.all_of(b"DirectoryItemLength"), self.all_of(b"DirectoryItemPadding"));
+            return Some(GoogleItems { tags, mimes, lengths, padding });
+        }
+        let tags = self.items_of(b"ContainerDirectoryItemDataURI")?;
+        let mimes = self.items_of(b"ContainerDirectoryItemMime")?;
+        Some(GoogleItems { tags, mimes, lengths: self.all_of(b"ContainerDirectoryItemLength"), padding: Vec::new() })
+    }
+    /// The pictures and video of a Pixel phone's file, as its XMP lists them. `d` starts after the first picture.
+    fn google_trailer(&mut self, d: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let Some(GoogleItems { tags, mimes, lengths, padding }) = self.google_items() else { return };
+        // The first picture often has no length, so the lengths belong to the last items.
+        let missing = mimes.len().saturating_sub(lengths.len());
+        let mut at: usize = 0;
+        for i in 1..mimes.len() {
+            let tag = self.s.text_of(crate::services::arg(&tags, i));
+            let mime = self.s.text_of(crate::services::arg(&mimes, i));
+            let len = if i < missing { 0 } else { self.s.count(crate::services::arg(&lengths, i - missing)) };
+            let b = tail(d, at);
+            let mut trouble = Vec::new();
+            if i < tags.len() {
+                trouble = cat(&[b"Error reading ", &tag, b" ", &mime, b" from trailer"]);
+            }
+            if b.len() < 16 {
+                self.google_trouble(&trouble, depth);
+                break;
+            }
+            if len == 0 || i >= tags.len() {
+                continue;
+            }
+            if len > b.len() {
+                self.google_trouble(&trouble, depth);
+                break;
+            }
+            let is_jpeg = mime.as_slice() == b"image/jpeg";
+            if !is_jpeg && mime.as_slice() != b"video/mp4" {
+                self.warn(&cat(&[b"Google trailer ", &tag, b" ", &mime, b" not handled"]), depth);
+                continue;
+            }
+            let skip = (if is_jpeg { jpeg_start(b) } else { film_start(b) }).unwrap_or(b.len());
+            if (skip > 0 && at > 0) || skip.saturating_add(len) > b.len() {
+                self.google_trouble(&trouble, depth);
+                break;
+            }
+            if !self.is_in_table(table::Trailer_Google, &tag) {
+                let name = cat(&[&tag_name(&tag), if is_jpeg { b"Image" } else { b"Video" }]);
+                self.new_tag(table::Trailer_Google, &tag, &name, &[(field::Binary, Field::Flag)]);
+            }
+            let v = self.s.text(part(b, skip, len));
+            let v = self.s.cell(v);
+            self.handle(table::Trailer_Google, &tag, v, depth);
+            let gap = self.s.count(crate::services::arg(&padding, i));
+            at = at.saturating_add(skip).saturating_add(len).saturating_add(gap);
+        }
+    }
+    fn google_trouble(&mut self, message: &[u8], depth: usize) {
+        if depth > 0 && !message.is_empty() {
+            self.minor(message, depth - 1);
+        }
+    }
+}
+/// What XMP says of the pictures after the first: what they are for, their types and their lengths.
+#[derive(Drop)]
+struct GoogleItems {
+    tags: Vec<V>,
+    mimes: Vec<V>,
+    lengths: Vec<V>,
+    padding: Vec<V>,
+}
+fn jpeg_start(d: &[u8]) -> Option<usize> {
+    let mut from = 0;
+    for _i in 0..d.len() {
+        let n = base::bytes::find_from(d, from, b"\xff\xd8\xff")?;
+        let kind = at(d, n.saturating_add(3));
+        if kind == 0xdb || kind == 0xe0 || kind == 0xe1 {
+            return Some(n);
+        }
+        from = n.saturating_add(1);
+    }
+    None
+}
+fn film_start(d: &[u8]) -> Option<usize> {
+    let mut from = 0;
+    for _i in 0..d.len() {
+        let n = base::bytes::find_from(d, from, b"ftyp")?;
+        let brand = part(d, n.saturating_add(4), 4);
+        if n >= 4 && starts_at(d, n - 4, b"\0\0\0") && (brand == b"mp42" || brand == b"isom") {
+            return Some(n - 4);
+        }
+        from = n.saturating_add(1);
+    }
+    None
+}

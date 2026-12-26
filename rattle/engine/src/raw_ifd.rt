@@ -1,0 +1,306 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Directories that look like those of TIFF, but with other sizes: BigTIFF and the notes of Phase One.
+
+use crate::exif::format_name;
+use crate::numbers::{format_size, split_number};
+use crate::raw::MOST_DIRS;
+use crate::vm::length;
+use crate::{Dir, Et, Lookup};
+use base::bytes::{cat, copy, exact, part, place, size};
+use base::numbers::{count_text, hex_text, int_text};
+use store::names::{field, table};
+use store::{Text, V};
+
+impl<'f> Et<'f> {
+    // ---- Phase One
+
+    pub(crate) fn process_phase_one(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        let start = size(dir.start);
+        // A block without a length goes on to the end of the data.
+        let len = if dir.len == Some(0) { d.len().saturating_sub(start) } else { size(dir.size()) };
+        let is_main = t == table::PhaseOne_Main;
+        let entry_size: usize = if is_main { 16 } else { 12 };
+        let kind = self.s.meta(t).prefix;
+        let kind = self.s.copy(kind);
+        let Some(head) = exact(d, start, 12) else { return false };
+        if len < 12 {
+            return false;
+        }
+        if is_main {
+            let little = head.starts_with(b"IIII") && base::bytes::starts_at(head, 5, b"waR");
+            if !head.starts_with(b"MMMMRaw") && !little {
+                return false;
+            }
+        } else if !head.starts_with(b"IIII\x01\0\0\0") && !head.starts_with(b"MMMM\0\0\0\x01") {
+            self.warn(&cat(&[b"Unrecognized ", &kind, b" directory version"]), depth);
+            return false;
+        }
+        self.set_order(part(head, 0, 2));
+        let ifd = self.size32(head, 8);
+        let list = ifd.saturating_add(8);
+        if list > len {
+            return false;
+        }
+        let n = self.size32(d, start.saturating_add(ifd));
+        if n < 2 || n > 300 || list.saturating_add(entry_size * n) > len {
+            return false;
+        }
+        for i in 0..n {
+            let at = start.saturating_add(list).saturating_add(entry_size.saturating_mul(i));
+            let Some(e) = exact(d, at, entry_size) else { return false };
+            if !self.phase_one_entry(dir, t, e, at, i, len, &kind, depth) {
+                return false;
+            }
+        }
+        true
+    }
+    /// Reads the entry `e`, which is at `entry` in a block of `most` bytes. False if it makes no sense, and so the rest doesn't
+    /// either.
+    fn phase_one_entry(&mut self, dir: &Dir<'_>, t: u32, e: &[u8], entry: usize, index: usize, most: usize, kind: &[u8], depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        let mut format = copy(b"int32s");
+        // Those of the main directory also tell the format.
+        let more: usize = if e.len() >= 16 { 4 } else { 0 };
+        let len = self.size32(e, more + 4);
+        if more > 0 {
+            match self.size32(e, 4) {
+                1 => format = copy(b"string"),
+                2 => format = copy(b"int16s"),
+                4 => {}
+                x => {
+                    self.minor(&cat(&[b"Unrecognized ", kind, b" format size ", &count_text(x)]), depth);
+                    format = copy(b"undef");
+                }
+            }
+        } else if len % 4 != 0 {
+            format = copy(b"undef");
+        }
+        let mut at = entry.saturating_add(more + 8);
+        if len > 4 {
+            if len > 0x7fff_ffff {
+                self.warn(&cat(&[b"Invalid size for ", kind, b" IFD entry ", &count_text(index)]), depth);
+                return false;
+            }
+            at = self.size32(e, more + 8);
+            if at.saturating_add(len) > most {
+                let t = cat(&[b"Invalid offset ", &hex_text(at as u64, 4), b" for ", kind, b" IFD entry ", &count_text(index)]);
+                self.warn(&t, depth);
+                return false;
+            }
+            at = at.saturating_add(size(dir.start));
+        }
+        let id = count_text(self.size32(e, 0));
+        let Some(i) = self.info_for(t, &id, part(d, at, if len < 1024 { len } else { 1024 }), depth) else { return true };
+        if let Some(f) = self.s.field_text(i, field::Format) {
+            format = self.s.copy(f);
+        }
+        if self.s.has(i, field::SubDirectory) {
+            let mut sub = Dir::new(d);
+            sub.data_pos = dir.data_pos;
+            sub.base = dir.base;
+            sub.start = length(at);
+            sub.len = Some(length(len));
+            self.handle_info(i, sub, t, depth);
+            return true;
+        }
+        let unit = format_size(&format);
+        let count = if unit > 0 { len / unit } else { len };
+        let mut v;
+        if count > 100_000 && !self.is_requested(self.s.bytes(self.s.info(i).name)) {
+            v = self.note(len);
+        } else {
+            // Any number of entries may point to the same data.
+            if !self.spend(len, depth) {
+                return false;
+            }
+            v = self.read_value(d, at, &format, Some(count), len);
+            // Whole numbers and fractions are not told apart, but the exponent gives fractions away.
+            if format.as_slice() == b"int32s" && v.is_def() {
+                let exponent = self.s.int(v) & 0x7f80_0000;
+                if exponent > 0x3c00_0000 && exponent < 0x4600_0000 {
+                    v = self.read_value(d, at, b"float", Some(count), len);
+                }
+            }
+        }
+        if v.is_def() {
+            self.found_tag(i, v, depth);
+        }
+        true
+    }
+
+    // ---- BigTIFF
+
+    pub(crate) fn process_big_tiff(&mut self, d: &[u8], depth: usize) -> bool {
+        if depth == 0 || d.len() < 16 || (!d.starts_with(b"MM\0\x2b\0\x08\0\0") && !d.starts_with(b"II\x2b\0\x08\0\0\0")) {
+            return false;
+        }
+        let depth = depth - 1;
+        self.set_file_type(Some(b"BTF"), None, depth);
+        self.set_order(part(d, 0, 2));
+        let mut dir = Dir::new(d);
+        dir.start = self.u64(d, 8).unwrap_or(0).cast_signed();
+        dir.name = self.s.keep(b"IFD0");
+        let process = self.s.keep(b"BigTIFF::ProcessBigIFD");
+        self.process(&mut dir, table::Exif_Main, Some(process), depth);
+        true
+    }
+    /// Reads a directory, and those that follow it in a chain.
+    pub(crate) fn process_big_ifd(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.data;
+        let mut name = dir.name;
+        let mut start = dir.start;
+        // Each has to be at a new place, and the number of them is limited too.
+        'chain: for _i in 0..MOST_DIRS {
+            let label = self.s.copy(name);
+            if start < 0 {
+                self.warn(&cat(&[b"Bad ", &label, b" offset"]), depth);
+                return false;
+            }
+            let at = place(start);
+            let Some(n) = self.u64(d, at) else {
+                self.warn(&cat(&[b"Truncated ", &label, b" count"]), depth);
+                return false;
+            };
+            if n > 0x7fff_ffff / 20 {
+                self.warn(b"Huge directory counts not yet supported", depth);
+                return true;
+            }
+            let n = n as usize;
+            let bytes = n.saturating_mul(20);
+            let Some(list) = exact(d, at.saturating_add(8), bytes) else {
+                self.warn(&cat(&[b"Truncated ", &label, b" directory"]), depth);
+                return false;
+            };
+            if !self.count_big_entries(n) {
+                self.warn(b"Too many entries", depth);
+                return true;
+            }
+            for i in 0..n {
+                if !self.big_entry(d, part(list, i.saturating_mul(20), 20), i, name, t, depth) {
+                    return false;
+                }
+            }
+            let (stem, number) = split_number(&label);
+            if stem != b"IFD" && stem != b"SubIFD" {
+                return true;
+            }
+            let label = cat(&[stem, &int_text(number.wrapping_add(1))]);
+            name = self.s.keep(&label);
+            let Some(next) = self.u64(d, at.saturating_add(8).saturating_add(bytes)) else {
+                self.warn(&cat(&[b"Bad ", &label, b" pointer"]), depth);
+                return false;
+            };
+            if next == 0 {
+                return true;
+            }
+            start = next.cast_signed();
+            if let Some(previous) = self.processed_at(start) {
+                self.warn(&cat(&[&label, b" pointer references previous ", self.s.bytes(previous), b" directory"]), depth);
+                return true;
+            }
+            if !self.count_big_dir() {
+                self.warn(b"Too many directories", depth);
+                return true;
+            }
+            self.remember(start, name);
+        }
+        true
+    }
+    /// Reads an entry of 20 bytes. False if it makes no sense, and so the rest doesn't either.
+    fn big_entry(&mut self, d: &[u8], e: &[u8], index: usize, name: Text, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let (id, format) = (self.n16(e, 0), self.n16(e, 2));
+        let kind = format_name(format);
+        if kind.is_empty() {
+            let t = cat(&[b"Unknown format (", &int_text(format), b") for ", self.s.bytes(name), b" tag ", &hex_text(id.cast_unsigned(), 1)]);
+            self.warn(&t, depth);
+            return false;
+        }
+        let count = self.u64(e, 4).unwrap_or(0);
+        let count = if count < 0x8000_0000 { count as usize } else { 0x8000_0000 };
+        let len = count.saturating_mul(format_size(kind));
+        let mut from: usize = 0;
+        let v = if len > 8 {
+            from = place(self.u64(e, 12).unwrap_or(0).cast_signed());
+            exact(d, from, len)
+        } else {
+            exact(e, 12, len)
+        };
+        let start = match v {
+            Some(v) => Some(part(v, 0, 1024)),
+            None => None,
+        };
+        let found = self.tag_info(t, &int_text(id), start, kind, count, depth);
+        if let Lookup::Nothing = found {
+            return true;
+        }
+        let entry = cat(&[self.s.bytes(name), b" entry ", &count_text(index)]);
+        if len > 0x7fff_ffff {
+            self.warn(&cat(&[b"Can't handle ", &entry, b" (huge size)"]), depth);
+            return true;
+        }
+        let Some(v) = v else {
+            self.warn(&cat(&[b"Error reading ", &entry]), depth);
+            return true;
+        };
+        let Lookup::Definition(i) = found else { return true };
+        if len > 8 && !self.spend(len, depth) {
+            return false;
+        }
+        let value = self.read_value(v, 0, kind, Some(count), len);
+        if self.s.has(i, field::SubIFD) {
+            self.big_subdirs(d, i, value, name, t, depth);
+        } else if self.s.has(i, field::SubDirectory) {
+            let mut dir = Dir::new(v);
+            dir.data_pos = length(from);
+            dir.raf = Some(d);
+            self.handle_info(i, dir, t, depth);
+        } else if let Some(tag) = self.found_tag(i, value, depth) {
+            self.set_group(tag, name);
+        }
+        true
+    }
+    /// Reads the directories that a value points to.
+    fn big_subdirs(&mut self, d: &[u8], i: u32, value: V, parent: Text, t: u32, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let name = self.s.info(i).name;
+        let process = self.s.keep(b"BigTIFF::ProcessBigIFD");
+        let mut k: i64 = 0;
+        for &offset in &self.words(value) {
+            if !self.count_big_dir() {
+                self.warn(b"Too many directories", depth);
+                return;
+            }
+            let mut dir = Dir::new(d);
+            dir.start = self.s.int(offset);
+            dir.parent = parent;
+            dir.name = name;
+            if k > 0 {
+                let own = cat(&[self.s.bytes(name), &int_text(k)]);
+                dir.name = self.s.keep(&own);
+            }
+            self.process(&mut dir, t, Some(process), depth);
+            k = k.wrapping_add(1);
+        }
+    }
+}

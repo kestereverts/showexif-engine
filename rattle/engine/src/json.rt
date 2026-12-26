@@ -1,0 +1,348 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Writes the result in the format of `exiftool -json -long -hex -G0:1:4 -a -u -struct`.
+
+use crate::Et;
+use crate::tags::{copy_number, describe};
+use base::bytes::{all_digits, cat, find_byte, is_digit, lower, tail};
+use base::numbers::{count_text, hex_text};
+use store::names::field;
+use store::{Text, V};
+
+/// A group of tags, in the order in which the groups were found.
+#[derive(Drop)]
+struct Group {
+    name: Vec<u8>,
+    tags: Vec<u32>,
+}
+
+/// A text between quotes. What isn't valid becomes question marks.
+fn quote(t: &[u8], out: &mut Vec<u8>) {
+    out.push(b'"');
+    let mut e = Vec::with_capacity(t.len());
+    for &b in t {
+        match b {
+            b'"' | b'\\' => {
+                e.push(b'\\');
+                e.push(b);
+            }
+            b'\n' => e.extend_from_slice(b"\\n"),
+            b'\r' => e.extend_from_slice(b"\\r"),
+            b'\t' => e.extend_from_slice(b"\\t"),
+            0 => {}
+            _ => if b < 32 || b == 127 {
+                e.extend_from_slice(b"\\u");
+                base::numbers::push_based(&mut e, b as u64, 16, 4, true);
+            } else {
+                e.push(b);
+            },
+        }
+    }
+    base::utf8::push_fixed(out, &e);
+    out.push(b'"');
+}
+fn digits(d: &[u8]) -> usize {
+    let mut i = 0;
+    // size: length .d - .i
+    'digits: while i < d.len() && is_digit(d[i]) {
+        i += 1;
+    }
+    i
+}
+/// Whether JSON can hold this text as a number: up to 15 digits, 16 decimals and an exponent of 3.
+fn is_number(t: &[u8]) -> bool {
+    let d = match t {
+        [b'-', rest @ ..] => rest,
+        _ => t,
+    };
+    let n = digits(d);
+    if n == 0 || n > 15 || (n > 1 && d.starts_with(b"0")) {
+        return false;
+    }
+    let mut d = tail(d, n);
+    if let [b'.', rest @ ..] = d {
+        let n = digits(rest);
+        if n == 0 || n > 16 {
+            return false;
+        }
+        d = tail(rest, n);
+    }
+    match d {
+        [] => true,
+        [b'e' | b'E', rest @ ..] => {
+            let rest = match rest {
+                [b'-' | b'+', more @ ..] => more,
+                _ => rest,
+            };
+            let n = digits(rest);
+            n > 0 && n <= 3 && n == rest.len()
+        }
+        _ => false,
+    }
+}
+fn scalar(t: &[u8], out: &mut Vec<u8>) {
+    // ExifTool's patterns let a line end after a number.
+    let whole = t;
+    let t = base::bytes::without_end(t, b"\n");
+    if t.eq_ignore_ascii_case(b"true") || t.eq_ignore_ascii_case(b"false") {
+        out.extend_from_slice(&lower(t));
+    } else if is_number(t) {
+        out.extend_from_slice(t);
+    } else {
+        quote(whole, out);
+    }
+}
+
+impl<'f> Et<'f> {
+    fn write_binary(&self, v: V, out: &mut Vec<u8>) {
+        let d = self.s.text_of(self.s.deref(v));
+        let mut size = count_text(d.len());
+        // Data that wasn't read has only a note of its size.
+        if let (Some(rest), true) = (base::bytes::after(&d, b"Binary data "), d.ends_with(b" bytes")) {
+            let n = base::bytes::without_end(rest, b" bytes");
+            if all_digits(n) {
+                size = base::bytes::copy(n);
+            }
+        }
+        quote(&cat(&[b"(Binary data ", &size, b" bytes, use -b option to extract)"]), out);
+    }
+    /// Writes a value. `raw` is for one before its last conversion.
+    fn write_json(&self, v: V, raw: bool, out: &mut Vec<u8>, depth: usize) {
+        if depth == 0 {
+            out.extend_from_slice(b"\"\"");
+            return;
+        }
+        let depth = depth - 1;
+        let mut first = true;
+        match v {
+            V::Arr(a) => {
+                out.push(b'[');
+                for &x in self.s.list(a) {
+                    if !first {
+                        out.push(b',');
+                    }
+                    first = false;
+                    self.write_json(x, raw, out, depth);
+                }
+                out.push(b']');
+            }
+            V::Hash(_) => {
+                out.push(b'{');
+                'each_field: for &(k, x) in &self.fields(v) {
+                    if !first {
+                        out.push(b',');
+                    }
+                    first = false;
+                    quote(self.s.bytes(k), out);
+                    out.push(b':');
+                    self.write_json(x, raw, out, depth);
+                }
+                out.push(b'}');
+            }
+            V::Ref(c) => if raw || self.s.load(c).is_ref() {
+                // ExifTool can't show this either, nor binary items of a value before its last conversion.
+                out.extend_from_slice(b"\"<err>\"");
+            } else {
+                self.write_binary(v, out)
+            },
+            _ => scalar(&self.s.text_of(v), out),
+        }
+    }
+    /// The members of a hash, in the order that it was given if it has one.
+    pub(crate) fn fields(&self, v: V) -> Vec<(Text, V)> {
+        let V::Hash(h) = v else { return Vec::new() };
+        let Some(V::Arr(keys)) = self.s.look(h, crate::ORDER) else { return self.s.copy_members(h) };
+        let mut out = Vec::new();
+        for &k in self.s.list(keys) {
+            if let V::Str(k) = k {
+                out.push((k, self.s.look(h, self.s.bytes(k)).unwrap_or(V::Undef)));
+            }
+        }
+        out
+    }
+    /// Whether two results are the same, counting any binary value as equal.
+    fn is_same(&self, a: V, b: V, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        match (a, b) {
+            (V::Ref(_), _) => true,
+            (V::Arr(x), V::Arr(y)) => {
+                let (x, y) = (self.s.list(x), self.s.list(y));
+                if x.len() != y.len() {
+                    return false;
+                }
+                let mut i = 0;
+                // size: length .x - .i
+                'items: while i < x.len() && i < y.len() {
+                    if !self.is_same(x[i], y[i], depth) {
+                        return false;
+                    }
+                    i += 1;
+                }
+                true
+            }
+            (V::Hash(x), V::Hash(y)) => {
+                if self.s.members(x).len() != self.s.members(y).len() {
+                    return false;
+                }
+                'each_member: for &(k, p) in self.s.members(x) {
+                    match self.s.look(y, self.s.bytes(k)) {
+                        Some(q) => if !self.is_same(p, q, depth) {
+                            return false;
+                        },
+                        None => return false,
+                    }
+                }
+                true
+            }
+            (V::Arr(_), _) | (V::Hash(_), _) | (_, V::Arr(_)) | (_, V::Hash(_)) => false,
+            (V::Str(x), V::Str(y)) => self.s.is(x, self.s.bytes(y)),
+            _ => self.s.text_of(a) == self.s.text_of(b),
+        }
+    }
+
+    /// Warnings that came more than once say how often.
+    fn count_warnings(&mut self) {
+        let all = std::mem::take(&mut self.warned);
+        'warnings: for &(t, n) in &all {
+            if n < 2 {
+                continue;
+            }
+            let v = self.s.text(&cat(&[self.s.bytes(t), b" [x", &base::numbers::int_text(n), b"]"]));
+            'copies: for &tag in &self.keys_of(b"Warning") {
+                if let Some(found) = self.tag(tag) {
+                    if self.s.equals(found.value, self.s.bytes(t)) {
+                        self.set_value(tag, v);
+                    }
+                }
+            }
+        }
+    }
+    /// The groups of a tag, such as `EXIF:IFD0:Copy1`.
+    pub(crate) fn full_group(&mut self, tag: u32) -> Vec<u8> {
+        let Some(t) = self.tag(tag) else { return Vec::new() };
+        let (g0, g1) = self.groups(tag);
+        let mut name = self.s.copy(g0);
+        if g1.len > 0 && self.s.bytes(g1) != name.as_slice() {
+            if !name.is_empty() {
+                name.push(b':');
+            }
+            name.extend_from_slice(self.s.bytes(g1));
+        }
+        if let Some(n) = copy_number(self.s.bytes(t.key)) {
+            if !name.is_empty() {
+                name.push(b':');
+            }
+            name.extend_from_slice(b"Copy");
+            name.extend_from_slice(n);
+        }
+        name
+    }
+    /// The tags by group, in the order in which they were found.
+    fn grouped(&mut self) -> Vec<Group> {
+        let mut order: Vec<(i64, u32)> = Vec::new();
+        let mut i: u32 = 0;
+        // size: 4294967295 - .i
+        'tags: while (i as usize) < self.tags.len() && i < 0xffff_ffff {
+            if let Some(t) = self.tag(i) {
+                let mut at = order.len();
+                // inv: .at ≤ length .order
+                // size: .at
+                'later: while at > 0 {
+                    if order[at - 1].0 <= t.order {
+                        break;
+                    }
+                    at -= 1;
+                }
+                order.insert(at, (t.order, i));
+            }
+            i += 1;
+        }
+        let mut groups: Vec<Group> = Vec::new();
+        // Where each group is, by its name. There is one for every copy of a tag, so there may be many.
+        let V::Hash(places) = self.s.hash() else { return groups };
+        let mut current = 0;
+        'sorted: for &(_, tag) in &order {
+            let name = self.full_group(tag);
+            // Most tags are of the same group as the one before.
+            let same = match groups.get(current) {
+                Some(g) => g.name == name,
+                None => false,
+            };
+            if !same {
+                current = match self.s.look(places, &name) {
+                    Some(v) => self.s.count(v),
+                    None => groups.len(),
+                };
+                if current >= groups.len() {
+                    self.s.put(places, &name, V::size(current));
+                    groups.push(Group { name, tags: Vec::new() });
+                }
+            }
+            if let Some(g) = groups.get_mut(current) {
+                g.tags.push(tag);
+            }
+        }
+        groups
+    }
+    pub(crate) fn to_json(&mut self, depth: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        if depth == 0 {
+            return out;
+        }
+        let depth = depth - 1;
+        self.count_warnings();
+        out.extend_from_slice(b"[{\"SourceFile\":");
+        quote(self.s.bytes(self.file_name), &mut out);
+        let groups = self.grouped();
+        for g in &groups {
+            let seen = self.s.hash();
+            let V::Hash(seen) = seen else { break };
+            'tags: for &tag in &g.tags {
+                let Some((num, val)) = self.both(tag, depth) else { continue };
+                let Some(t) = self.tag(tag) else { continue };
+                let info = self.s.info(t.info);
+                if self.s.look(seen, self.s.bytes(info.name)).is_some() {
+                    continue;
+                }
+                self.s.insert(seen, info.name, V::Int(1));
+                out.push(b',');
+                quote(&cat(&[&g.name, b":", self.s.bytes(info.name)]), &mut out);
+                out.extend_from_slice(b":{\"desc\":");
+                match self.s.field_text(t.info, field::Description) {
+                    Some(d) => scalar(self.s.bytes(d), &mut out),
+                    None => scalar(&describe(self.s.bytes(info.name)), &mut out),
+                }
+                out.extend_from_slice(b",\"id\":");
+                let id = self.s.field_text(t.info, field::KeysID).unwrap_or(info.id);
+                self.write_id(id, &mut out);
+                if let Some(l) = self.s.field_text(t.info, field::LangCode) {
+                    out.extend_from_slice(b",\"lang\":");
+                    scalar(self.s.bytes(l), &mut out);
+                }
+                if !self.is_same(num, val, 100) {
+                    out.extend_from_slice(b",\"num\":");
+                    self.write_json(num, true, &mut out, 100);
+                }
+                out.extend_from_slice(b",\"val\":");
+                self.write_json(val, false, &mut out, 100);
+                out.push(b'}');
+            }
+        }
+        out.extend_from_slice(b"}]");
+        out
+    }
+    fn write_id(&self, id: Text, out: &mut Vec<u8>) {
+        let d = self.s.bytes(id);
+        if all_digits(d) {
+            let n = self.s.int(V::Str(id)).cast_unsigned();
+            quote(&hex_text(n, 4), out);
+        } else if base::floats::is_float(d) && find_byte(d, b'.').is_some() {
+            quote(d, out);
+        } else {
+            scalar(d, out);
+        }
+    }
+}

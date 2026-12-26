@@ -1,0 +1,624 @@
+# jis_ii.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"EXIF:ExifIFD:UserComment":{"desc":"User Comment","id":"0x9286","val":"日本語テキスト"}
+"EXIF:GPS:GPSVersionID":{"desc":"GPS Version ID","id":"0x0000","num":"2 3 0 0","val":"2.3.0.0"}
+"EXIF:GPS:GPSProcessingMethod":{"desc":"GPS Processing Method","id":"0x001b","val":"日本語テキスト"}
+"EXIF:GPS:GPSAreaInformation":{"desc":"GPS Area Information","id":"0x001c","val":"日本語テキスト"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# jis_mm.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"MM","val":"Big-endian (Motorola, MM)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"EXIF:ExifIFD:UserComment":{"desc":"User Comment","id":"0x9286","val":"日本語テキスト"}
+"EXIF:GPS:GPSVersionID":{"desc":"GPS Version ID","id":"0x0000","num":"2 3 0 0","val":"2.3.0.0"}
+"EXIF:GPS:GPSProcessingMethod":{"desc":"GPS Processing Method","id":"0x001b","val":"日本語テキスト"}
+"EXIF:GPS:GPSAreaInformation":{"desc":"GPS Area Information","id":"0x001c","val":"日本語テキスト"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# jis_ascii.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"EXIF:ExifIFD:UserComment":{"desc":"User Comment","id":"0x9286","val":"斐跛鍖⁷闥趙"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# jis_space.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"MM","val":"Big-endian (Motorola, MM)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"EXIF:ExifIFD:UserComment":{"desc":"User Comment","id":"0x9286","val":"日本語テキスト††††"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# jis_mixed.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"MM","val":"Big-endian (Motorola, MM)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"EXIF:ExifIFD:UserComment":{"desc":"User Comment","id":"0x9286","val":"日本語テキスト肁???"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# jis_bom.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"EXIF:ExifIFD:UserComment":{"desc":"User Comment","id":"0x9286","val":"日本語テキスト"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# utf8.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:ImageDescription":{"desc":"Image Description","id":"0x010e","val":"Grüße 日本"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Te?st"}
+"EXIF:ExifIFD:UserComment":{"desc":"User Comment","id":"0x9286","val":"x"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# newline.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:ImageDescription":{"desc":"Image Description","id":"0x010e","val":12}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":true}
+"EXIF:IFD0:Software":{"desc":"Software","id":"0x0131","val":1.5e3}
+"EXIF:IFD0:Artist":{"desc":"Artist","id":"0x013b","val":"007"}
+"EXIF:IFD0:Copyright":{"desc":"Copyright","id":"0x8298","val":false}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# raw_tags.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"EXIF:IFD0:OwnerName":{"desc":"Owner Name","id":"0xfde8","val":"Some One"}
+"EXIF:IFD0:SerialNumber":{"desc":"Serial Number","id":"0xfde9","val":"first\nSerial Number: A: 12"}
+"EXIF:IFD0:Exposure":{"desc":"Exposure","id":"0xfe51","val":"no colon"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# ifd_format.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"ExifIFD tag 0xa001 IFD format not handled"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"EXIF:IFD0:BaselineExposureOffset":{"desc":"Baseline Exposure Offset","id":"0xc7a5","val":"1 2"}
+"EXIF:ExifIFD:ExifVersion":{"desc":"Exif Version","id":"0x9000","val":"0232"}
+"EXIF:ExifIFD:ColorSpace":{"desc":"Color Space","id":"0xa001","num":1,"val":"sRGB"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"IFD0 tag 0x9999 IFD format not handled"}
+"ExifTool:Copy2:Warning":{"desc":"Warning","id":"Warning","val":"IFD0 tag 0xc7a5 IFD format not handled"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# behind.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Processing JPEG-like data after unknown 12-byte header"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"EXIF:ExifIFD:ExifVersion":{"desc":"Exif Version","id":"0x9000","val":"0232"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# behind.tif
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Processing TIFF-like data after unknown 12-byte header"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"EXIF:ExifIFD:ExifVersion":{"desc":"Exif Version","id":"0x9000","val":"0232"}
+# zeros.jpg
+"ExifTool:Error":{"desc":"Error","id":"Error","val":"Entire file is binary zeros"}
+# part.jpg
+"ExifTool:Error":{"desc":"Error","id":"Error","val":"First 12 kB of file is binary zeros"}
+# odd.jpg
+"ExifTool:Error":{"desc":"Error","id":"Error","val":"File format error"}
+# odd.raw
+"ExifTool:Error":{"desc":"Error","id":"Error","val":"Unsupported RAW file type"}
+# short.jpg
+"ExifTool:Error":{"desc":"Error","id":"Error","val":"File format error"}
+# early.jpg
+"ExifTool:Error":{"desc":"Error","id":"Error","val":"File format error"}
+# hdp.tif
+"ExifTool:Error":{"desc":"Error","id":"Error","val":"Windows HD Photo version 2 files not yet supported"}
+# hdp1.tif
+"File:FileType":{"desc":"File Type","id":"FileType","val":"HDP"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"HDP","val":"hdp"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/vnd.ms-photo"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"EXIF:ExifIFD:ExifVersion":{"desc":"Exif Version","id":"0x9000","val":"0232"}
+# big_ii.tif
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+"File:PageCount":{"desc":"Page Count","id":"PageCount","val":1}
+"EXIF:IFD0:SubfileType":{"desc":"Subfile Type","id":"0x00fe","num":2,"val":"Single page of multi-page image"}
+"EXIF:IFD0:ImageWidth":{"desc":"Image Width","id":"0x0100","val":10}
+"EXIF:IFD0:ImageHeight":{"desc":"Image Height","id":"0x0101","val":20}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test maker"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"10 20","val":"10x20"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":0.0002,"val":0.000200}
+# big_cut_ii.tif
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Truncated IFD0 directory"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"BTF"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"BTF","val":"btf"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-tiff-big"}
+# fuji.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-T1"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:FujiFilm:Version":{"desc":"Version","id":"0x0000","val":"0130"}
+"MakerNotes:FujiFilm:InternalSerialNumber":{"desc":"Internal Serial Number","id":"0x0010","val":"FPX12345"}
+"MakerNotes:FujiFilm:Quality":{"desc":"Quality","id":"0x1000","val":"NORMAL "}
+"MakerNotes:FujiFilm:Saturation":{"desc":"Saturation","id":"0x1003","num":0,"val":"0 (normal)"}
+# fuji_mm.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"MM","val":"Big-endian (Motorola, MM)"}
+"File:MakerNoteByteOrder":{"desc":"Maker Note Byte Order","id":"MakerNoteByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"FUJIFILM"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"X-T1"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:FujiFilm:Version":{"desc":"Version","id":"0x0000","val":"0130"}
+"MakerNotes:FujiFilm:InternalSerialNumber":{"desc":"Internal Serial Number","id":"0x0010","val":"FPX12345"}
+"MakerNotes:FujiFilm:Quality":{"desc":"Quality","id":"0x1000","val":"NORMAL "}
+"MakerNotes:FujiFilm:Saturation":{"desc":"Saturation","id":"0x1003","num":0,"val":"0 (normal)"}
+# leica_0.dng
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"M8 Digital Camera"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:Leica:Quality":{"desc":"Quality","id":"0x0300","num":1,"val":"Fine"}
+"MakerNotes:Leica:UserProfile":{"desc":"User Profile","id":"0x0302","num":12345,"val":"Unknown (12345)"}
+"MakerNotes:Leica:SerialNumber":{"desc":"Serial Number","id":"0x0303","num":"2101A02","val":"0002101"}
+"MakerNotes:Leica:LensType":{"desc":"Lens Type","id":"0x0310","num":"0 0","val":"Uncoded lens"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","num":"0 0","val":"Uncoded lens"}
+# leica_8.dng
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Suspicious MakerNotes offset for SerialNumber"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"DNG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"DNG","val":"dng"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-adobe-dng"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"M8 Digital Camera"}
+"EXIF:IFD0:DNGVersion":{"desc":"DNG Version","id":"0xc612","num":"1 4 0 0","val":"1.4.0.0"}
+"MakerNotes:Leica:Quality":{"desc":"Quality","id":"0x0300","num":1,"val":"Fine"}
+"MakerNotes:Leica:UserProfile":{"desc":"User Profile","id":"0x0302","num":12345,"val":"Unknown (12345)"}
+"MakerNotes:Leica:LensType":{"desc":"Lens Type","id":"0x0310","num":"525 1","val":"Unknown (525 1)"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","num":"525 1","val":"Unknown (525 1)"}
+# trail_s2_right.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Possibly incorrect maker notes offsets (fixed by -8)"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"S2"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Suspicious MakerNotes offset for PreviewImage"}
+"MakerNotes:Leica:LensType":{"desc":"Lens Type","id":"0x0303","val":"xxxxxxxxSummicro"}
+"MakerNotes:Leica:FocusDistance":{"desc":"Focus Distance","id":"0x0304","val":5}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","val":"xxxxxxxxSummicro"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# trail_s2_bad.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Invalid Leica MakerNote offset"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"S2"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Possibly incorrect maker notes offsets (fixed by -8)"}
+"ExifTool:Copy2:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Suspicious MakerNotes offset for PreviewImage"}
+"MakerNotes:Leica:LensType":{"desc":"Lens Type","id":"0x0303","val":"xxxxxxxxSummicro"}
+"MakerNotes:Leica:FocusDistance":{"desc":"Focus Distance","id":"0x0304","val":5}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","val":"xxxxxxxxSummicro"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# trail_s2_wrong.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Possibly incorrect maker notes offsets (fixed by -8)"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"S2"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Suspicious MakerNotes offset for PreviewImage"}
+"MakerNotes:Leica:LensType":{"desc":"Lens Type","id":"0x0303","val":"xxxxxxxxSummicro"}
+"MakerNotes:Leica:FocusDistance":{"desc":"Focus Distance","id":"0x0304","val":5}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","val":"xxxxxxxxSummicro"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# trail_s2_none.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Error reading Leica MakerNote trailer"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"S2"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# trail_s2_junk.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Possibly incorrect maker notes offsets (fixed by -8)"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"S2"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Suspicious MakerNotes offset for PreviewImage"}
+"MakerNotes:Leica:LensType":{"desc":"Lens Type","id":"0x0303","val":"xxxxxxxxSummicro"}
+"MakerNotes:Leica:FocusDistance":{"desc":"Focus Distance","id":"0x0304","val":5}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","val":"xxxxxxxxSummicro"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# trail_s2_noend.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"JPEG format error"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"S2"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# trail_m_right.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Possibly incorrect maker notes offsets (fixed by 106)"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"LEICA M (Typ 240)"}
+"MakerNotes:Leica:LensType":{"desc":"Lens Type","id":"0x0303","val":""}
+"MakerNotes:Leica:FocusDistance":{"desc":"Focus Distance","id":"0x0304","val":5}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Error reading PreviewImage"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# trail_m_junk.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Possibly incorrect maker notes offsets (fixed by 106)"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"LEICA M (Typ 240)"}
+"MakerNotes:Leica:LensType":{"desc":"Lens Type","id":"0x0303","val":""}
+"MakerNotes:Leica:FocusDistance":{"desc":"Focus Distance","id":"0x0304","val":5}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Error reading PreviewImage"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# sigma.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"SIGMA"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"sd Quattro"}
+"EXIF:ExifIFD:FocalLength":{"desc":"Focal Length","id":"0x920a","num":30,"val":"30.0 mm"}
+"EXIF:ExifIFD:LensModel":{"desc":"Lens Model","id":"0xa434","val":8008}
+"MakerNotes:Sigma:LensType":{"desc":"Lens Type","id":"0x0027","num":32776,"val":"Unknown (0x8008)"}
+"MakerNotes:Sigma:LensFocalRange":{"desc":"Lens Focal Range","id":"0x002a","num":"30 30","val":"30 to 30"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:LensID":{"desc":"Lens ID","id":"Exif-LensID","num":32776,"val":8008}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+"Composite:FocalLength35efl":{"desc":"Focal Length 35mm Equiv","id":"Exif-FocalLength35efl","num":30,"val":"30.0 mm"}
+# canon_plain.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Canon EOS"}
+"EXIF:ExifIFD:FNumber":{"desc":"F Number","id":"0x829d","num":8,"val":8.0}
+"EXIF:ExifIFD:FocalLength":{"desc":"Focal Length","id":"0x920a","num":50,"val":"50.0 mm"}
+"EXIF:ExifIFD:ExifImageWidth":{"desc":"Exif Image Width","id":"0xa002","val":3888}
+"EXIF:ExifIFD:ExifImageHeight":{"desc":"Exif Image Height","id":"0xa003","val":2592}
+"EXIF:ExifIFD:FocalPlaneXResolution":{"desc":"Focal Plane X Resolution","id":"0xa20e","val":4433.295325}
+"EXIF:ExifIFD:FocalPlaneYResolution":{"desc":"Focal Plane Y Resolution","id":"0xa20f","val":4453.608247}
+"EXIF:ExifIFD:FocalPlaneResolutionUnit":{"desc":"Focal Plane Resolution Unit","id":"0xa210","num":2,"val":"inches"}
+"Composite:Aperture":{"desc":"Aperture","id":"Exif-Aperture","num":8,"val":8.0}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+"Composite:ScaleFactor35efl":{"desc":"Scale Factor To 35 mm Equivalent","id":"Exif-ScaleFactor35efl","num":1.61837118238079,"val":1.6}
+"Composite:CircleOfConfusion":{"desc":"Circle Of Confusion","id":"Exif-CircleOfConfusion","num":0.0185657412563819,"val":"0.019 mm"}
+"Composite:FOV":{"desc":"Field Of View","id":"Exif-FOV","num":25.0820585326339,"val":"25.1 deg"}
+"Composite:FocalLength35efl":{"desc":"Focal Length 35mm Equiv","id":"Exif-FocalLength35efl","num":80.9185591190395,"val":"50.0 mm (35 mm equivalent: 80.9 mm)"}
+"Composite:HyperfocalDistance":{"desc":"Hyperfocal Distance","id":"Exif-HyperfocalDistance","num":16.8320777330978,"val":"16.83 m"}
+# canon_signed.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Canon EOS"}
+"EXIF:ExifIFD:FNumber":{"desc":"F Number","id":"0x829d","num":8,"val":8.0}
+"EXIF:ExifIFD:FocalLength":{"desc":"Focal Length","id":"0x920a","num":50,"val":"50.0 mm"}
+"EXIF:ExifIFD:ExifImageWidth":{"desc":"Exif Image Width","id":"0xa002","val":3888}
+"EXIF:ExifIFD:ExifImageHeight":{"desc":"Exif Image Height","id":"0xa003","val":2592}
+"EXIF:ExifIFD:FocalPlaneXResolution":{"desc":"Focal Plane X Resolution","id":"0xa20e","val":4433.295325}
+"EXIF:ExifIFD:FocalPlaneYResolution":{"desc":"Focal Plane Y Resolution","id":"0xa20f","val":4453.608247}
+"EXIF:ExifIFD:FocalPlaneResolutionUnit":{"desc":"Focal Plane Resolution Unit","id":"0xa210","num":2,"val":"inches"}
+"Composite:Aperture":{"desc":"Aperture","id":"Exif-Aperture","num":8,"val":8.0}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+"Composite:ScaleFactor35efl":{"desc":"Scale Factor To 35 mm Equivalent","id":"Exif-ScaleFactor35efl","num":1.61837118238079,"val":1.6}
+"Composite:CircleOfConfusion":{"desc":"Circle Of Confusion","id":"Exif-CircleOfConfusion","num":0.0185657412563819,"val":"0.019 mm"}
+"Composite:FOV":{"desc":"Field Of View","id":"Exif-FOV","num":25.0820585326339,"val":"25.1 deg"}
+"Composite:FocalLength35efl":{"desc":"Focal Length 35mm Equiv","id":"Exif-FocalLength35efl","num":80.9185591190395,"val":"50.0 mm (35 mm equivalent: 80.9 mm)"}
+"Composite:HyperfocalDistance":{"desc":"Hyperfocal Distance","id":"Exif-HyperfocalDistance","num":16.8320777330978,"val":"16.83 m"}
+# notes.cr3
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[minor] MakerNotes shouldn't exist ExifIFD of CR3 image"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"CR3"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"CR3","val":"cr3"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/x-canon-cr3"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"QuickTime:MajorBrand":{"desc":"Major Brand","id":"0x0000","num":"crx ","val":"Canon Raw (.CRX)"}
+"QuickTime:MinorVersion":{"desc":"Minor Version","id":"0x0001","val":"0.0.1"}
+"QuickTime:CompatibleBrands":{"desc":"Compatible Brands","id":"0x0002","val":["crx ","isom"]}
+"QuickTime:MediaDataSize":{"desc":"Media Data Size","id":"mdat-size","val":8}
+"QuickTime:MediaDataOffset":{"desc":"Media Data Offset","id":"mdat-offset","val":242}
+"QuickTime:MediaData":{"desc":"Media Data","id":"mdat","val":"(Binary data 8 bytes, use -b option to extract)"}
+"MakerNotes:Canon:CompressorVersion":{"desc":"Compressor Version","id":"CNCV","val":"CanonCR3_001/00.09.00/00.00.00"}
+"MakerNotes:Canon:CanonImageType":{"desc":"Canon Image Type","id":"0x0006","val":"0231|?\u0007"}
+"File:Copy1:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Canon"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Canon EOS R"}
+"EXIF:ExifIFD:ExifVersion":{"desc":"Exif Version","id":"0x9000","val":"0231"}
+"ExifTool:Copy1:Warning":{"desc":"Warning","id":"Warning","val":"[minor] Possibly incorrect maker notes offsets (fix by 38?)"}
+# place_state.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[Minor] Multiple Geolocation cities are possible"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"XMP:XMP-photoshop:State":{"desc":"State","id":"State","val":"Limburg"}
+"XMP:XMP-photoshop:City":{"desc":"City","id":"City","val":"Utrecht"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# place_iptc.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[Minor] Multiple Geolocation cities are possible"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:CurrentIPTCDigest":{"desc":"Current IPTC Digest","id":"CurrentIPTCDigest","val":"aa2099f56b4f0aafa375ae5eaea59fa6"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"IPTC:Copy1:City":{"desc":"City","id":"0x005a","val":"Wageningen"}
+"XMP:XMP-photoshop:City":{"desc":"City","id":"City","val":"Paris"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# place_xmp.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"[Minor] Multiple Geolocation cities are possible"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:CurrentIPTCDigest":{"desc":"Current IPTC Digest","id":"CurrentIPTCDigest","val":"0f17dd85b01ea01da6859cabd9792c0a"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"XMP:XMP-photoshop:Copy1:City":{"desc":"City","id":"City","val":"Wageningen"}
+"IPTC:City":{"desc":"City","id":"0x005a","val":"Paris"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# place_none.jpg
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"XMP:XMP-photoshop:City":{"desc":"City","id":"City","val":""}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# place_numbers.jpg
+"ExifTool:GeolocationCity":{"desc":"Geolocation City","id":"GeolocationCity","val":"Utrecht"}
+"ExifTool:GeolocationRegion":{"desc":"Geolocation Region","id":"GeolocationRegion","val":"Utrecht"}
+"ExifTool:GeolocationSubregion":{"desc":"Geolocation Subregion","id":"GeolocationSubregion","val":"Gemeente Utrecht"}
+"ExifTool:GeolocationCountryCode":{"desc":"Geolocation Country Code","id":"GeolocationCountryCode","val":"NL"}
+"ExifTool:GeolocationCountry":{"desc":"Geolocation Country","id":"GeolocationCountry","val":"The Netherlands"}
+"ExifTool:GeolocationTimeZone":{"desc":"Geolocation Time Zone","id":"GeolocationTimeZone","val":"Europe/Amsterdam"}
+"ExifTool:GeolocationFeatureCode":{"desc":"Geolocation Feature Code","id":"GeolocationFeatureCode","val":"PPLA"}
+"ExifTool:GeolocationFeatureType":{"desc":"Geolocation Feature Type","id":"GeolocationFeatureType","val":"Seat of a First-order Administrative Division"}
+"ExifTool:GeolocationPopulation":{"desc":"Geolocation Population","id":"GeolocationPopulation","val":380000}
+"ExifTool:GeolocationPosition":{"desc":"Geolocation Position","id":"GeolocationPosition","num":"52.0908 5.1224","val":"52.0908, 5.1224"}
+"ExifTool:GeolocationDistance":{"desc":"Geolocation Distance","id":"GeolocationDistance","num":1.83,"val":"1.83 km"}
+"ExifTool:GeolocationBearing":{"desc":"Geolocation Bearing","id":"GeolocationBearing","val":112}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"XMP:XMP-photoshop:City":{"desc":"City","id":"City","val":52.1}
+"XMP:XMP-photoshop:State":{"desc":"State","id":"State","val":5.1}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}
+# place_strange.jpg
+"ExifTool:Warning":{"desc":"Warning","id":"Warning","val":"Insufficient information to determine geolocation"}
+"File:FileType":{"desc":"File Type","id":"FileType","val":"JPEG"}
+"File:FileTypeExtension":{"desc":"File Type Extension","id":"FileTypeExtension","num":"JPG","val":"jpg"}
+"File:MIMEType":{"desc":"MIME Type","id":"MIMEType","val":"image/jpeg"}
+"File:ExifByteOrder":{"desc":"Exif Byte Order","id":"ExifByteOrder","num":"II","val":"Little-endian (Intel, II)"}
+"File:ImageWidth":{"desc":"Image Width","id":"ImageWidth","val":8}
+"File:ImageHeight":{"desc":"Image Height","id":"ImageHeight","val":8}
+"File:EncodingProcess":{"desc":"Encoding Process","id":"EncodingProcess","num":0,"val":"Baseline DCT, Huffman coding"}
+"File:BitsPerSample":{"desc":"Bits Per Sample","id":"BitsPerSample","val":8}
+"File:ColorComponents":{"desc":"Color Components","id":"ColorComponents","val":1}
+"EXIF:IFD0:Make":{"desc":"Make","id":"0x010f","val":"Test"}
+"EXIF:IFD0:Model":{"desc":"Camera Model Name","id":"0x0110","val":"Model 1"}
+"XMP:XMP-exif:GPSLatitude":{"desc":"GPS Latitude","id":"GPSLatitude","val":""}
+"XMP:XMP-exif:GPSLongitude":{"desc":"GPS Longitude","id":"GPSLongitude","num":4.885,"val":"4 deg 53' 6.00\" E"}
+"Composite:GPSLongitudeRef":{"desc":"GPS Longitude Ref","id":"XMP-GPSLongitudeRef","num":"E","val":"East"}
+"Composite:GPSPosition":{"desc":"GPS Position","id":"Exif-GPSPosition","num":" 4.885","val":", 4 deg 53' 6.00\" E"}
+"Composite:ImageSize":{"desc":"Image Size","id":"Exif-ImageSize","num":"8 8","val":"8x8"}
+"Composite:Megapixels":{"desc":"Megapixels","id":"Exif-Megapixels","num":6.4e-05,"val":0.000064}

@@ -1,0 +1,102 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Turns the numbers of the channels into colours that every browser knows.
+
+use base::floats::{F, power, to_int, whole};
+
+/// What the channels of a picture are.
+#[derive(Clone, Copy)]
+pub enum Colours {
+    /// Numbers of colours in a palette.
+    Palette,
+    Rgb,
+    /// Cyan, magenta, yellow and perhaps black, stored as the paper that is left white. So more is lighter.
+    Ink,
+    Lab,
+    Grey,
+}
+impl Colours {
+    /// How many bytes a pixel of the result has.
+    pub fn count(self) -> usize
+        ensures { (result ≡ specs.bytes_of self) × (result ≤ 3) }
+    {
+        match self {
+            Colours::Grey => 1,
+            _ => 3,
+        }
+    }
+}
+
+/// The rows of a PNG file, each with a 0 in front. That means that it is stored as it is.
+/// It takes the samples, so that their room is free again when the file is written.
+pub fn lines(samples: Vec<u8>, used: usize, colours: Colours, palette: &[u8], w: usize, h: usize) -> Vec<u8>
+    requires { specs.HasChannels colours used (length palette.now) }
+    requires { (length samples ≡ used * (w * h)) × (0 < w) × (0 < h) × (w * h ≤ 16000000) }
+    ensures { length result ≡ h * (1 + w * specs.bytes_of colours) }
+{
+    let size = w * h;
+    let mut out = Vec::with_capacity(h * (1 + w * colours.count()));
+    // inv: length .out ≡ .y * (1 + .w * specs.bytes_of .colours)
+    for y in 0..h {
+        out.push(0);
+        let from = y * w;
+        if let Colours::Grey = colours {
+            out.extend_from_slice(&samples[from..from + w]);
+            continue;
+        }
+        prove! { specs.bytes_of colours ≡ 3 };
+        // inv: length .out ≡ length .out-initial + 3 * (.i - .from)
+        for i in from..from + w {
+            let a = samples[i];
+            let [r, g, b] = match colours {
+                Colours::Palette => [palette[a as usize], palette[256 + a as usize], palette[512 + a as usize]],
+                Colours::Rgb => [a, samples[size + i], samples[2 * size + i]],
+                Colours::Lab => lab(a, samples[size + i], samples[2 * size + i]),
+                _ => {
+                    let black = if used > 3 { samples[3 * size + i] } else { 255 };
+                    [ink(a, black), ink(samples[size + i], black), ink(samples[2 * size + i], black)]
+                }
+            };
+            out.push(r);
+            out.push(g);
+            out.push(b);
+        }
+    }
+    out
+}
+fn ink(light: u8, black: u8) -> u8 {
+    (light as u32 * black as u32 / 255) as u8
+}
+
+/// A linear value as sRGB.
+#[inline(always)]
+pub fn encode(v: F) -> u8 {
+    let mut v = v;
+    if v < 0.0 {
+        v = 0.0;
+    } else if v > 1.0 {
+        v = 1.0;
+    }
+    let bent = if v <= 0.0031308 { v * 12.92 } else { power(v, 0.4166666666666667) * 1.055 - 0.055 };
+    let n = to_int(bent * 255.0 + 0.5);
+    if n < 0 { 0 } else if n > 255 { 255 } else { n as u8 }
+}
+fn lab(l: u8, a: u8, b: u8) -> [u8; 3] {
+    let y = (byte(l) / 2.55 + 16.0) / 116.0;
+    // The white of paper under D50 light.
+    let x = unbend(y + (byte(a) - 128.0) / 500.0) * 0.96422;
+    let z = unbend(y - (byte(b) - 128.0) / 200.0) * 0.82521;
+    let y = unbend(y);
+    [
+        encode(x * 3.1338561 - y * 1.6168667 - z * 0.4906146),
+        encode(y * 1.9161415 - x * 0.9787684 + z * 0.033454),
+        encode(x * 0.0719453 - y * 0.2289914 + z * 1.4052427),
+    ]
+}
+fn byte(n: u8) -> F {
+    whole(n as i64)
+}
+fn unbend(t: F) -> F {
+    // 6 / 29 and 4 / 29.
+    if t > 0.20689655172413793 { t * t * t } else { (t - 0.13793103448275862) * 108.0 / 841.0 }
+}

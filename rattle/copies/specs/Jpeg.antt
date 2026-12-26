@@ -1,0 +1,283 @@
+-- What a clean copy of a JPEG file is. Read `IsSound`, and then `write`.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, ltb, take, drop, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌||◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌/◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.base.specs use big16
+from Rattle.copies.specs.Numbers use numbers16
+from Rattle.copies.types use
+    about-About as About, jpeg-Codes as Codes, jpeg-Component as Component, jpeg-Frame as Frame, jpeg-Jpeg as Jpeg,
+    Large, jpeg-Part as Part, jpeg-Scan as Scan,
+    Small, jpeg-Steps as Steps
+from Rattle.profile.types use Profile
+use Rattle.copies.specs.Exif as exif
+use Rattle.copies.specs.Xmp as xmp
+use Rattle.profile.specs as profiles
+from native.List use get_or, set
+from text.TextBytes use bytes
+
+-- ---------------------------------------------------------------- what a sound picture is
+
+abbrev pub AreComponents : List Component → Type 0
+AreComponents [] = ⊤
+AreComponents (it ∷ rest) = (it.across ≤ 4) × (it.down ≤ 4) × (it.steps ≤ 3) × AreComponents rest
+
+abbrev pub IsFrame : Frame → Type 0
+IsFrame it =
+    (it.kind ≤ 3)
+    × (it.precision ≤ 16) × (length it.components ≤ 4) × AreComponents it.components
+
+-- A step for each of the 64 numbers of a block.
+abbrev pub IsSteps : Steps → Type 0
+IsSteps (Small list) = length list ≡ 64
+IsSteps (Large list) = length list ≡ 64
+
+abbrev pub AreSteps : List Steps → Type 0
+AreSteps [] = ⊤
+AreSteps (it ∷ rest) = IsSteps it × AreSteps rest
+
+-- Whether there are bits enough for this many codes of each length. `left` rows of bits have no meaning yet.
+abbrev pub DoFit : (left : ℕ) (counts : List ℕ) → Type 0
+DoFit left [] = ⊤
+DoFit left (n ∷ ns) = (n ≤ 2 * left) × DoFit (2 * left - n) ns
+
+abbrev pub sum : List ℕ → ℕ
+sum [] = 0
+sum (n ∷ ns) = n + sum ns
+
+abbrev pub none : ℕ → List Bool
+none zero = []
+none (suc n) = false ∷ none n
+
+-- No symbol is there twice, and none is above `most`. `seen` says which ones came before.
+abbrev pub AreNew : (most : ℕ) (seen : List Bool) (symbols : List ℕ) → Type 0
+AreNew most seen [] = ⊤
+AreNew most seen (n ∷ ns) = (n ≤ most) × (get_or seen n true ≡ false) × AreNew most (set seen n true) ns
+
+abbrev pub IsCodes : Codes → Type 0
+IsCodes it =
+    (it.slot ≤ 3) × (length it.counts ≡ 16) × (length it.symbols ≡ sum it.counts)
+    × DoFit 1 it.counts × AreNew (cond it.ac 255 16) (none 256) it.symbols
+
+-- Whether a part of a scan uses this code.
+abbrev pub is_used : (ac : Bool) (slot : ℕ) → List Part → Bool
+is_used ac slot [] = false
+is_used ac slot (it ∷ rest) = cond (eqb slot (cond ac it.ac it.dc)) true (is_used ac slot rest)
+
+-- Whether a scan uses codes for the first number of a block, or for the others.
+abbrev pub has_kind : (ac : Bool) → Scan → Bool
+has_kind ac it = cond ac (ltb 0 it.to) (eqb it.high 0 && (eqb it.from 0 || eqb it.to 0))
+
+abbrev pub number : Codes → ℕ
+number it = cond it.ac (4 + it.slot) it.slot
+
+-- All codes of a scan are used, but they can have symbols that aren't. That depends on the data of the pixels, which nothing
+-- here looks into.
+abbrev pub AreCodes : List Codes → Scan → Type 0
+AreCodes [] scan = ⊤
+AreCodes (it ∷ rest) scan =
+    (IsCodes it × (is_used it.ac it.slot scan.parts ≡ true) × (has_kind it.ac scan ≡ true)) × AreCodes rest scan
+
+-- They come in order, so none is there twice.
+abbrev pub AreInOrder : (least : ℕ) → List Codes → Type 0
+AreInOrder least [] = ⊤
+AreInOrder least (it ∷ rest) = (least ≤ number it) × AreInOrder (number it + 1) rest
+
+abbrev pub AreParts : List Part → Type 0
+AreParts [] = ⊤
+AreParts (it ∷ rest) = (it.component ≤ 3) × (it.dc ≤ 3) × (it.ac ≤ 3) × AreParts rest
+
+abbrev pub IsScan : Scan → Type 0
+IsScan it =
+    AreCodes it.codes it × AreInOrder 0 it.codes
+    × (1 ≤ length it.parts) × (length it.parts ≤ 4) × AreParts it.parts
+    × (it.from ≤ 63) × (it.to ≤ 63) × (it.high ≤ 15) × (it.low ≤ 15)
+
+-- Which numbers of a block and which of their bits a scan has. All of them in the usual kinds. In a progressive picture a scan
+-- has the first number, or some of the others of one component, and either all but the lowest bits or one bit more. In one
+-- without loss, `from` says which pixels are used to guess the next one.
+abbrev pub IsShape : (kind : ℕ) → Scan → Type 0
+IsShape kind it =
+    ((kind ≤ 1) × (it.from ≡ 0) × (it.to ≡ 63) × (it.high ≡ 0) × (it.low ≡ 0))
+    ⊎ (((kind ≡ 2) × (((it.from ≡ 0) × (it.to ≡ 0)) ⊎ ((1 ≤ it.from) × (it.from ≤ it.to) × (length it.parts ≤ 1)))
+        × ((it.high ≡ 0) ⊎ (it.high ≡ it.low + 1)))
+      ⊎ ((3 ≤ kind) × (it.from ≤ 7) × (it.to ≡ 0) × (it.high ≡ 0)))
+
+-- What a decoder knows of a picture: for each of the 64 numbers of each component, how many of its lowest bits are missing.
+-- 16 is all of them.
+abbrev pub copies : (count n : ℕ) → List ℕ
+copies zero n = []
+copies (suc count) n = n ∷ copies count n
+
+abbrev pub nothing : (count : ℕ) → List ℕ
+nothing count = copies count 16
+
+abbrev pub AreAll : (one : ℕ) → List ℕ → Type 0
+AreAll one [] = ⊤
+AreAll one (n ∷ ns) = (n ≡ one) × AreAll one ns
+
+-- `count` numbers from `at` on all lack `was` bits, and what is known once they lack `low`.
+abbrev pub IsOpen : (count at was : ℕ) (known : List ℕ) → Type 0
+IsOpen count at was known = (at + count ≤ length known) × AreAll was (take count (drop at known))
+
+abbrev pub sent : (count at low : ℕ) (known : List ℕ) → List ℕ
+sent count at low known = take at known ++ (copies count low ++ drop (at + count) known)
+
+abbrev pub first : (kind : ℕ) → Scan → ℕ
+first kind it = cond (eqb kind 2) it.from 0
+
+abbrev pub size : (kind : ℕ) → Scan → ℕ
+size kind it = cond (eqb kind 2) it.to 63 + 1 - first kind it
+
+-- What is known after these parts of a scan, and whether it was their turn: nothing is sent that was sent before.
+abbrev pub after : (kind : ℕ) → Scan → List Part → (known : List ℕ) → List ℕ
+after kind it [] known = known
+after kind it (p ∷ rest) known =
+    after kind it rest (sent (size kind it) (64 * p.component + first kind it) it.low known)
+
+abbrev pub IsTurn : (kind : ℕ) → Scan → List Part → (known : List ℕ) → Type 0
+IsTurn kind it [] known = ⊤
+IsTurn kind it (p ∷ rest) known =
+    IsOpen (size kind it) (64 * p.component + first kind it) (cond (eqb it.high 0) 16 it.high) known
+    × IsTurn kind it rest (sent (size kind it) (64 * p.component + first kind it) it.low known)
+
+abbrev pub AreScans : List Scan → (kind : ℕ) → Type 0
+AreScans [] kind = ⊤
+AreScans (it ∷ rest) kind = (IsScan it × IsShape kind it) × AreScans rest kind
+
+abbrev pub AreTurns : List Scan → (kind : ℕ) (known : List ℕ) → Type 0
+AreTurns [] kind known = ⊤
+AreTurns (it ∷ rest) kind known = IsTurn kind it it.parts known × AreTurns rest kind (after kind it it.parts known)
+
+abbrev pub IsTransform : Option ℕ → Type 0
+IsTransform None = ⊤
+IsTransform (Some n) = n ≤ 2
+
+abbrev pub IsProfile : Option Profile → Type 0
+IsProfile None = ⊤
+IsProfile (Some it) = profiles.IsSound it
+
+abbrev pub AreTrue : List Bool → Type 0
+AreTrue [] = ⊤
+AreTrue (b ∷ rest) = (b ≡ true) × AreTrue rest
+
+-- Which steps the components use.
+abbrev pub chosen : List Component → (shown : List Bool) → List Bool
+chosen [] shown = shown
+chosen (it ∷ rest) shown = chosen rest (cond (ltb it.steps (length shown)) (set shown it.steps true) shown)
+
+abbrev pub IsSound : Jpeg → Type 0
+IsSound it =
+    IsFrame it.frame × IsTransform it.transform × IsProfile it.profile
+    × (length it.steps ≤ 4) × AreSteps it.steps
+    × AreTrue (chosen it.frame.components (none (length it.steps))) × (length it.scans ≤ 100) 
+    × AreScans it.scans it.frame.kind × AreTurns it.scans it.frame.kind (nothing (64 * length it.frame.components))
+
+-- ---------------------------------------------------------------- the bytes of a copy
+
+-- A segment: its marker, its length and what is in it.
+abbrev pub segment : (marker : ℕ) (body : List ℕ) → List ℕ
+segment marker body = [ 255, marker, (length body + 2) / 256 % 256, (length body + 2) % 256 ] ++ body
+
+-- A segment that is left out if there is nothing in it.
+abbrev pub some : (marker : ℕ) (start body : List ℕ) → List ℕ
+some marker start [] = []
+some marker start (b ∷ body) = segment marker (start ++ (b ∷ body))
+
+-- A profile is divided over segments of up to 65519 bytes, which are numbered from 1.
+abbrev pub count : (size : ℕ) → ℕ
+count size = size / 65519 + cond (ltb 0 (size % 65519)) 1 0
+
+abbrev pub piece : (number count : ℕ) → List ℕ → List ℕ
+piece number count d = segment 226 (bytes "ICC_PROFILE" ++ ([ 0 ] ++ ([ number % 256, count % 256 ] ++ d)))
+
+-- `more` pieces are still to come after this one.
+abbrev pub pieces : (left count : ℕ) → List ℕ → List ℕ
+pieces zero count d = []
+pieces (suc more) count d = piece (count - more) count (take 65519 d) ++ pieces more count (drop 65519 d)
+
+abbrev pub profile : Option Profile → List ℕ
+profile None = []
+profile (Some it) =
+    let d = profiles.write it in
+    pieces (count (length d)) (count (length d)) d
+
+-- The note of Adobe about the colours.
+abbrev pub adobe : Option ℕ → List ℕ
+adobe None = []
+adobe (Some n) = segment 238 [ 65, 100, 111, 98, 101, 0, 100, 0, 0, 0, 0, n ]
+
+abbrev pub steps : List Steps → (n : ℕ) → List ℕ
+steps [] n = []
+steps (Small list ∷ rest) n = segment 219 ([ n ] ++ list) ++ steps rest (n + 1)
+steps (Large list ∷ rest) n = segment 219 ([ 16 + n ] ++ numbers16 list) ++ steps rest (n + 1)
+
+abbrev pub rgb : Option ℕ → (count : ℕ) → Bool
+rgb None count = false
+rgb (Some n) count = eqb n 0 && eqb count 3
+
+abbrev pub is_rgb : Jpeg → Bool
+is_rgb it = rgb it.transform (length it.frame.components)
+
+-- The names of components: 1, 2, 3 and so on, or the letters R, G and B.
+abbrev pub id : (n : ℕ) (rgb : Bool) → ℕ
+id n rgb = cond rgb (get_or [ 82, 71, 66 ] n 0) (n + 1)
+
+abbrev pub components : List Component → (n : ℕ) (rgb : Bool) → List ℕ
+components [] n rgb = []
+components (it ∷ rest) n rgb = [ id n rgb, it.across * 16 + it.down, it.steps ] ++ components rest (n + 1) rgb
+
+abbrev pub frame : Frame → (rgb : Bool) → List ℕ
+frame it rgb =
+    segment (192 + it.kind)
+      ([ it.precision ] ++ (big16 it.height ++ (big16 it.width ++ ([ length it.components ] ++ components it.components 0 rgb))))
+
+abbrev pub place : (ac : Bool) (slot : ℕ) → ℕ
+place ac slot = cond ac (16 + slot) slot
+
+abbrev pub codes : List Codes → List ℕ
+codes [] = []
+codes (it ∷ rest) = segment 196 ([ place it.ac it.slot ] ++ (it.counts ++ it.symbols)) ++ codes rest
+
+abbrev pub parts : List Part → (rgb : Bool) → List ℕ
+parts [] rgb = []
+parts (it ∷ rest) rgb = [ id it.component rgb, it.dc * 16 + it.ac ] ++ parts rest rgb
+
+-- Coded data, with a zero after each byte of 255. So there is no marker in it.
+abbrev pub stuffed : List ℕ → List ℕ
+stuffed [] = []
+stuffed (b ∷ d) = [ b ] ++ (cond (eqb b 255) [ 0 ] [] ++ stuffed d)
+
+-- The data after each restart, with marks that count from 0 to 7 and then start again.
+abbrev pub restarts : List (List ℕ) → (mark : ℕ) → List ℕ
+restarts [] mark = []
+restarts (it ∷ rest) mark = [ 255, 208 + mark ] ++ (stuffed it ++ restarts rest ((mark + 1) % 8))
+
+abbrev pub interval : (now last : ℕ) → List ℕ
+interval now last = cond (eqb now last) [] (segment 221 (big16 now))
+
+abbrev pub start : Scan → (rgb : Bool) → List ℕ
+start it rgb = segment 218 ([ length it.parts ] ++ (parts it.parts rgb ++ [ it.from, it.to, it.high * 16 + it.low ]))
+
+abbrev pub scan : Scan → (last : ℕ) (rgb : Bool) → List ℕ
+scan it last rgb =
+    interval it.interval last ++ (codes it.codes ++ (start it rgb ++ (stuffed it.pixels ++ restarts it.restarts 0)))
+
+abbrev pub scans : List Scan → (last : ℕ) (rgb : Bool) → List ℕ
+scans [] last rgb = []
+scans (it ∷ rest) last rgb = scan it last rgb ++ scans rest it.interval rgb
+
+abbrev pub picture : Jpeg → List ℕ
+picture it =
+    adobe it.transform ++ (steps it.steps 0 ++ (frame it.frame (is_rgb it) ++ (scans it.scans 0 (is_rgb it) ++ [ 255, 217 ])))
+
+-- The picture alone, as a part of a file of another format.
+abbrev pub image : Jpeg → List ℕ
+image it = [ 255, 216 ] ++ picture it
+
+abbrev pub write : Jpeg → About → List ℕ
+write it about =
+    [ 255, 216 ]
+      ++ (some 225 (bytes "Exif" ++ [ 0, 0 ]) (exif.new about)
+      ++ (some 225 (bytes "http://ns.adobe.com/xap/1.0/" ++ [ 0 ]) (xmp.statement about)
+      ++ (profile it.profile ++ picture it)))

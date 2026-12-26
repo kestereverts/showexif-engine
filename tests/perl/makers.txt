@@ -1,0 +1,210 @@
+== ricoh_sound
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"RICOH"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"G700SE"}
+APP5:RMETA:SoundFile	{"desc":"Sound File","id":"_audio","val":"(Binary data 17 bytes, use -b option to extract)"}
+== ricoh_codes
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"RICOH"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"G700SE"}
+APP5:RMETA:Barcodes	{"desc":"Barcodes","id":"_barcode","val":["","X"]}
+== ricoh_names
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"RICOH"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"G700SE"}
+APP5:RMETA:Lit	{"desc":"Lit","id":"Lit","num":3,"val":5}
+APP5:RMETA:TagA	{"desc":"Tag A","id":"a","val":1}
+APP5:RMETA:RMETA_Unknown	{"desc":"RMETA Unknown","id":"","num":0,"val":"y"}
+APP5:RMETA:Barcodes	{"desc":"Barcodes","id":"_barcode","val":[""]}
+APP5:RMETA:Copy1:RMETA_Unknown	{"desc":"RMETA Unknown","id":"","num":1,"val":"Verge"}
+APP5:RMETA:Copy2:RMETA_Unknown	{"desc":"RMETA Unknown","id":"","num":1,"val":"Verge"}
+== kodak_words
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Kodak"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"DCS760"}
+MakerNotes:Kodak:A_Bc	{"desc":"A Bc","id":"A b c","val":"x "}
+== kodak_zero
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Kodak"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"DCS760"}
+MakerNotes:Kodak:NoName	{"desc":"No Name","id":"0x0000","val":"x "}
+== leica_size
+ExifTool:Warning	{"desc":"Warning","id":"Warning","val":"[minor] Error reading Leica MakerNote trailer"}
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"S2"}
+== leica_offset
+ExifTool:Warning	{"desc":"Warning","id":"Warning","val":"Suspicious ExifIFD offset for tag 0x927c"}
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"S2"}
+ExifTool:Copy1:Warning	{"desc":"Warning","id":"Warning","val":"[minor] Invalid Leica MakerNote offset"}
+ExifTool:Copy2:Warning	{"desc":"Warning","id":"Warning","val":"[minor] Possibly incorrect maker notes offsets (fixed by -7)"}
+MakerNotes:Leica:LensType	{"desc":"Lens Type","id":"0x0303","val":"Vario-Elmar"}
+MakerNotes:Leica:Panasonic_Leica6_0x0311	{"desc":"Panasonic Leica 6 0x0311","id":"0x0311","val":2410877818}
+MakerNotes:Leica:Panasonic_Leica6_0x0312	{"desc":"Panasonic Leica 6 0x0312","id":"0x0312","val":1}
+ExifTool:Copy3:Warning	{"desc":"Warning","id":"Warning","val":"[minor] Bad offset for MakerNotes Panasonic_Leica6_0x035b"}
+ExifTool:Copy4:Warning	{"desc":"Warning","id":"Warning","val":"[minor] Error reading PreviewImage"}
+== leica_notes
+ExifTool:Warning	{"desc":"Warning","id":"Warning","val":"Suspicious ExifIFD offset for tag 0x927c"}
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Leica Camera AG"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"S2"}
+ExifTool:Copy1:Warning	{"desc":"Warning","id":"Warning","val":"[minor] Invalid Leica MakerNote offset"}
+MakerNotes:Leica:LensType	{"desc":"Lens Type","id":"0x0303","val":"Vario-Elmar"}
+MakerNotes:Leica:Panasonic_Leica6_0x0311	{"desc":"Panasonic Leica 6 0x0311","id":"0x0311","val":666062067}
+MakerNotes:Leica:Panasonic_Leica6_0x0312	{"desc":"Panasonic Leica 6 0x0312","id":"0x0312","val":1}
+MakerNotes:Leica:Panasonic_Leica6_0x035b	{"desc":"Panasonic Leica 6 0x035b","id":"0x035b","num":"126 79 67 205 71 169 99 66 70 59 65 17 142 139 180 3 74 4 32 233 221 203 158 68 200 218 184 229 179 149 243 95 137 4 159 117 27 255 30 3","val":"126 79 67 205 71 169 99 66 70 59 65 17 142 139 180 3 74[...]"}
+ExifTool:Copy2:Warning	{"desc":"Warning","id":"Warning","val":"[minor] Error reading PreviewImage"}
+== dji_line
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"DJI"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"FC330"}
+MakerNotes:DJI:AEDebugInfo	{"desc":"AE Debug Info","id":"ae_dbg_info","val":"abc"}
+== dji_name
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"DJI"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"FC330"}
+APP7:DJI:Taga	{"desc":"Taga","id":"a","val":"abc"}
+== google_zero
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Google"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"Pixel 2"}
+== google_gzip
+ExifTool:Warning	{"desc":"Warning","id":"Warning","val":"Error inflating stream: Inflation Error: data error"}
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Google"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"Pixel 2"}
+== leaf_empty
+ExifTool:Warning	{"desc":"Warning","id":"Warning","val":"Bad format Leaf data"}
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Leaf"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"Aptus 75"}
+== count
+ExifTool:Warning	{"desc":"Warning","id":"Warning","val":"[minor] Bad MakerNotes directory"}
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Minolta Co., Ltd."}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"DiMAGE X20"}
+ExifTool:Copy1:Warning	{"desc":"Warning","id":"Warning","val":"[minor] Possibly incorrect maker notes offsets (fix by -22?)"}
+ExifTool:Copy2:Warning	{"desc":"Warning","id":"Warning","val":"[minor] Bad offset for MakerNotes Minolta_0x0023"}
+== sony_same
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"SONY"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"SLT-A77V"}
+MakerNotes:Sony:Sony_MoreInfo_0x0009	{"desc":"Sony More Info 0x0009","id":"0x0009","val":""}
+MakerNotes:Sony:Copy1:Sony_MoreInfo_0x0009	{"desc":"Sony More Info 0x0009","id":"0x0009","val":""}
+== flir_text
+APP1:FLIR:CreatorSoftware	{"desc":"Creator Software","id":"0x0004","val":"MTX IR"}
+APP1:FLIR:Label9	{"desc":"Label 9","id":"Label9","val":"anbt\\c"}
+== flir_paint
+ExifTool:Warning	{"desc":"Warning","id":"Warning","val":"Unrecognized FLIR PaintImage data format"}
+APP1:FLIR:CreatorSoftware	{"desc":"Creator Software","id":"0x0004","val":"MTX IR"}
+APP1:FLIR:PaintImageWidth	{"desc":"Paint Image Width","id":"0x0005","val":34911}
+APP1:FLIR:PaintImageHeight	{"desc":"Paint Image Height","id":"0x0006","val":45932}
+APP1:FLIR:PaintImageType	{"desc":"Paint Image Type","id":"0x0014","val":"DAT"}
+APP1:FLIR:PaintImage	{"desc":"Paint Image","id":"20.1","val":"<err>"}
+== canon_filters
+ExifTool:Warning	{"desc":"Warning","id":"Warning","val":"[minor] Truncated value for filter 0 param 1"}
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Canon"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"Canon EOS D60"}
+MakerNotes:Canon:CanonImageType	{"desc":"Canon Image Type","id":"0x0006","val":"Canon EOS R6"}
+MakerNotes:Canon:SoftFocusFilter	{"desc":"Soft Focus Filter","id":"0x0201","num":94,"val":"On (94)"}
+MakerNotes:Canon:Copy1:SoftFocusFilter	{"desc":"Soft Focus Filter","id":"0x0201","num":"27 9","val":"On (27 9)"}
+== canon_curves
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Canon"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"Canon EOS R6"}
+MakerNotes:Canon:CanonImageType	{"desc":"Canon Image Type","id":"0x0006","val":"Canon EOS R6"}
+MakerNotes:Canon:VignettingCorrVersion	{"desc":"Vignetting Corr Version","id":"0x0000","val":96}
+MakerNotes:Canon:DistortionCorrAxis	{"desc":"Distortion Corr Axis","id":"0x00da","val":"3 10 17 24 31 38 45 52 59 66 73 80 87 94 101 108 115 122 129"}
+MakerNotes:Canon:DistortionCorrParams	{"desc":"Distortion Corr Params","id":"0x0191","val":"16384 168 162 130 3 253 166 28 35 99 154 257 67 228 232 275 25 268 130 44"}
+MakerNotes:Canon:DistortionCorrParams2	{"desc":"Distortion Corr Params 2","id":"0x01ce","val":"16384 210 58 87 256 288 128 193 154 134 286 53 144 83 174 269 79 27 244 110"}
+== nikon_short
+ExifTool:Warning	{"desc":"Warning","id":"Warning","val":"[minor] Data too short for RotationInfoOffset"}
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"NIKON CORPORATION"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"NIKON D7500"}
+MakerNotes:Nikon:MakerNoteVersion	{"desc":"Maker Note Version","id":"0x0001","num":"0210","val":2.10}
+MakerNotes:Nikon:SerialNumber	{"desc":"Serial Number","id":"0x001d","val":"NO= 1"}
+MakerNotes:Nikon:ShotInfoVersion	{"desc":"Shot Info Version","id":"0x0000","val":"0238"}
+MakerNotes:Nikon:FirmwareVersion	{"desc":"Firmware Version","id":"0x0004","val":""}
+MakerNotes:Nikon:Rotation	{"desc":"Rotation","id":"0x001a","num":0,"val":"Horizontal"}
+MakerNotes:Nikon:ShutterCount	{"desc":"Shutter Count","id":"0x00a7","val":3522926}
+== nikon_levels
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"NIKON CORPORATION"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"NIKON D40"}
+MakerNotes:Nikon:MakerNoteVersion	{"desc":"Maker Note Version","id":"0x0001","num":"0210","val":2.10}
+MakerNotes:Nikon:SerialNumber	{"desc":"Serial Number","id":"0x001d","val":""}
+MakerNotes:Nikon:WB_GRBGLevels	{"desc":"WB GRBG Levels","id":"0x0000","val":"24640 3195 58591 62034"}
+MakerNotes:Nikon:ShutterCount	{"desc":"Shutter Count","id":"0x00a7","val":2442695}
+Composite:BlueBalance	{"desc":"Blue Balance","id":"Exif-BlueBalance","num":1.35198560121836,"val":1.351986}
+Composite:RedBalance	{"desc":"Red Balance","id":"Exif-RedBalance","num":0.073724531001223,"val":0.073725}
+== nikon_info
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"NIKON CORPORATION"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"NIKON D7500"}
+MakerNotes:Nikon:MakerNoteVersion	{"desc":"Maker Note Version","id":"0x0001","num":"0210","val":2.10}
+MakerNotes:Nikon:SerialNumber	{"desc":"Serial Number","id":"0x001d","val":""}
+MakerNotes:Nikon:ShotInfoVersion	{"desc":"Shot Info Version","id":"0x0000","val":"0246"}
+MakerNotes:Nikon:FirmwareVersion	{"desc":"Firmware Version","id":"0x0004","val":""}
+MakerNotes:Nikon:NumberOffsets	{"desc":"Number Offsets","id":"0x0024","val":0}
+MakerNotes:Nikon:ShutterCount	{"desc":"Shutter Count","id":"0x00a7","val":3467692}
+== nikon_capture
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"NIKON CORPORATION"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"NIKON D3"}
+MakerNotes:Nikon:MakerNoteVersion	{"desc":"Maker Note Version","id":"0x0001","num":"0210","val":2.10}
+MakerNotes:Nikon:SerialNumber	{"desc":"Serial Number","id":"0x001d","val":1234567}
+MakerNotes:Nikon:ShutterCount	{"desc":"Shutter Count","id":"0x00a7","val":602968}
+MakerNotes:NikonCapture:ColorBooster	{"desc":"Color Booster","id":"0x5f0e7d23","num":"","val":"Unknown ()"}
+MakerNotes:NikonCapture:ColorAberrationControl	{"desc":"Color Aberration Control","id":"0xc89224b","num":134,"val":"Unknown (134)"}
+MakerNotes:NikonCapture:ColorBalanceAdj	{"desc":"Color Balance Adj","id":"0x76a43202","num":198,"val":"Unknown (198)"}
+== gopro_gps
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"GoPro"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"HERO8 Black"}
+APP6:GoPro:GPSLatitude	{"desc":"GPS Latitude","id":"0x0000","num":23582.35184,"val":"23582 deg 21' 6.62\" N"}
+APP6:GoPro:GPSLongitude	{"desc":"GPS Longitude","id":"0x0001","num":-15215.26794,"val":"15215 deg 16' 4.58\" W"}
+Composite:GPSPosition	{"desc":"GPS Position","id":"Exif-GPSPosition","num":"23582.35184 -15215.26794","val":"23582 deg 21' 6.62\" N, 15215 deg 16' 4.58\" W"}
+== gopro_text
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"GoPro"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"HERO8 Black"}
+APP6:GoPro:ClassificationDataPresent	{"desc":"Classification Data Present","id":"CLDP","num":"??\u0012`???\u00188\u0008|N|gMz\n??\u0015?\txf??\u0002\u0018\u0002Vm?b;?R\u0006???\u000B???\nN+?","val":"Unknown (??\u0012`???\u00188\u0008|N|gMz\n??\u0015?\txf??\u0002\u0018\u0002Vm?b;?R\u0006???\u000B???\nN+?)"}
+APP6:GoPro:CreationDate	{"desc":"Creation Date","id":"CDAT","val":"1970:01:01 00:08:58"}
+APP6:ExifTool:Warning	{"desc":"Warning","id":"Warning","val":"RawConv CreationDate: Argument \"537.97818 24403.20779 31866.40843\" isn't numeric in numeric eq (==)"}
+== nikon_app
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"NIKON CORPORATION"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"Z"}
+NikonApp:ExifTool:Warning	{"desc":"Warning","id":"Warning","val":"Invalid NikonApp record length"}
+== lens_canon
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Canon"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"Canon EOS 800D"}
+EXIF:ExifIFD:FocalLength	{"desc":"Focal Length","id":"0x920a","num":18,"val":"18.0 mm"}
+EXIF:ExifIFD:LensModel	{"desc":"Lens Model","id":"0xa434","val":"EF-S18-55mm f/4-5.6 IS STM"}
+XMP:XMP-aux:Copy1:LensID	{"desc":"Lens ID","id":"LensID","val":4158}
+XMP:XMP-aux:LensInfo	{"desc":"Lens Info","id":"LensInfo","num":"18 55 undef undef","val":"18-55mm f/?"}
+Composite:FocalLength35efl	{"desc":"Focal Length 35mm Equiv","id":"Exif-FocalLength35efl","num":18,"val":"18.0 mm"}
+Composite:LensID	{"desc":"Lens ID","id":"XMP-LensID","num":4158,"val":"Canon EF-S 18-55mm f/4-5.6 IS STM"}
+== lens_sony
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"SONY"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"ILCE-7M3"}
+EXIF:ExifIFD:FocalLength	{"desc":"Focal Length","id":"0x920a","num":24,"val":"24.0 mm"}
+EXIF:ExifIFD:LensModel	{"desc":"Lens Model","id":"0xa434","val":"FE 24-70mm F2.8 GM"}
+XMP:XMP-aux:Copy1:LensID	{"desc":"Lens ID","id":"LensID","val":32784}
+XMP:XMP-aux:LensInfo	{"desc":"Lens Info","id":"LensInfo","num":"24 70 2.8 2.8","val":"24-70mm f/2.8"}
+Composite:FocalLength35efl	{"desc":"Focal Length 35mm Equiv","id":"Exif-FocalLength35efl","num":24,"val":"24.0 mm"}
+Composite:LensID	{"desc":"Lens ID","id":"XMP-LensID","num":32784,"val":"FE 24-70mm F2.8 GM"}
+== lens_samsung
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"SAMSUNG"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"NX300"}
+EXIF:ExifIFD:FocalLength	{"desc":"Focal Length","id":"0x920a","num":30,"val":"30.0 mm"}
+EXIF:ExifIFD:LensModel	{"desc":"Lens Model","id":"0xa434","val":"x"}
+XMP:XMP-aux:Copy1:LensID	{"desc":"Lens ID","id":"LensID","val":1}
+XMP:XMP-aux:LensInfo	{"desc":"Lens Info","id":"LensInfo","val":""}
+Composite:FocalLength35efl	{"desc":"Focal Length 35mm Equiv","id":"Exif-FocalLength35efl","num":30,"val":"30.0 mm"}
+Composite:LensID	{"desc":"Lens ID","id":"XMP-LensID","num":1,"val":"Samsung NX 30mm F2 Pancake"}
+== lens_sigma
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"SIGMA"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"fp"}
+EXIF:ExifIFD:FocalLength	{"desc":"Focal Length","id":"0x920a","num":18,"val":"18.0 mm"}
+EXIF:ExifIFD:LensModel	{"desc":"Lens Model","id":"0xa434","val":""}
+XMP:XMP-aux:Copy1:LensID	{"desc":"Lens ID","id":"LensID","val":1003}
+XMP:XMP-aux:LensInfo	{"desc":"Lens Info","id":"LensInfo","val":""}
+Composite:FocalLength35efl	{"desc":"Focal Length 35mm Equiv","id":"Exif-FocalLength35efl","num":18,"val":"18.0 mm"}
+Composite:LensID	{"desc":"Lens ID","id":"XMP-LensID","num":1003,"val":"Unknown (1003)"}
+== hp_name
+ExifTool:Warning	{"desc":"Warning","id":"Warning","val":"[minor] Unknown APP6 segment"}
+== apple_list
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Apple"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"iPhone 15"}
+MakerNotes:Apple:RunTimeFlags	{"desc":"Run Time Flags","id":"flags","num":[1,"<err>"],"val":["Valid","(none)"]}
+MakerNotes:Apple:RunTimeValue	{"desc":"Run Time Value","id":"value","val":"17294106256055010823"}
+MakerNotes:Apple:RunTimeScale	{"desc":"Run Time Scale","id":"timescale","val":1000000000}
+MakerNotes:Apple:RunTimeEpoch	{"desc":"Run Time Epoch","id":"epoch","val":0}
+MakerNotes:Apple:SemanticStyle	{"desc":"Semantic Style","id":"0x0040","val":{"Tag4":["17294106256055010823","x"],"_0":"17294106256055010823","_1":"03020100-0504-0706-0809-0A0B0C0D0E0F","_2":"2001:01:02 00:00:00+00:00","_3":"1900:01:00 00:00:00+00:00"}}
+MakerNotes:Apple:Apple_0x004e	{"desc":"Apple 0x004e","id":"0x004e","val":[258,"18446744073709551615","0x6162636465"]}
+Composite:RunTimeSincePowerUp	{"desc":"Run Time Since Power Up","id":"Apple-RunTimeSincePowerUp","num":17294106256.055,"val":"200163 days 6:24:16"}
+== hasselblad_list
+EXIF:IFD0:Make	{"desc":"Make","id":"0x010f","val":"Hasselblad"}
+EXIF:IFD0:Model	{"desc":"Camera Model Name","id":"0x0110","val":"X2D 100C"}
+PLIST:TagA	{"desc":"Tag A","id":"a","val":"b"}

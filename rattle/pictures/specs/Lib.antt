@@ -1,0 +1,67 @@
+from RattleGenerated.Prelude use List, None, Option, Some, [], cond, drop, eqb, length, take, ℕ, ⊤, ◌*◌, ◌+◌, ◌++◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, ◌⊎◌
+from native.List use get_elem?
+pub from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.pictures.types use colour-Colours, Grey, Ink, Lab, Palette, Rgb
+
+-- The number of 32 bits at this place in a file.
+abbrev pub number : (d : List ℕ) (at : ℕ) → ℕ
+number d at = of_big_endian (take 4 (drop at d))
+
+-- The first 29 bytes of a PNG file: its signature and the head, up to its checksum.
+abbrev pub start_of_png : (w h colour : ℕ) → List ℕ
+start_of_png w h colour =
+    [ 137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82 ]
+    ++ (big_endian 4 w ++ (big_endian 4 h ++ [ 8, colour, 0, 0, 0 ]))
+
+-- What `picture` promises of a PNG file that it makes of `d`. Its size is that of the picture in the file divided by a
+-- whole number, and at most 16 million pixels. All of it is at most 48.4 MB and twice the size of the file, which a
+-- colour profile can fill.
+abbrev pub IsPicture : (d png : List ℕ) → Type 0
+IsPicture d png =
+    (w : ℕ) × (h : ℕ) × (factor : ℕ) × (colour : ℕ)
+    × (0 < factor) × (w ≡ number d 18 / factor) × (h ≡ number d 14 / factor)
+    × (0 < w) × (0 < h) × (w * h ≤ 16000000)
+    × (take 29 png ≡ start_of_png w h colour)
+    × (length png ≤ 48400000 + 2 * length d)
+
+abbrev pub bytes_of : colour-Colours → ℕ
+bytes_of c = elim c [ Palette ↦ 3 | Rgb ↦ 3 | Ink ↦ 3 | Lab ↦ 3 | Grey ↦ 1 ]
+
+abbrev pub colour_type : (channels : ℕ) → ℕ
+colour_type channels = cond (eqb channels 1) 0 2
+
+-- Whether there are as many channels as these colours need, and a palette for all numbers of a byte.
+abbrev pub HasChannels : colour-Colours → (used palette : ℕ) → Type 0
+HasChannels c used palette = elim c [
+  | Palette ↦ (1 ≤ used) × (768 ≤ palette)
+  | Rgb ↦ 3 ≤ used
+  | Ink ↦ 3 ≤ used
+  | Lab ↦ 3 ≤ used
+  | Grey ↦ 1 ≤ used
+]
+
+-- The most that data of this size takes when it is stored.
+abbrev pub stored_size : ℕ → ℕ
+stored_size n = n + n / 13107 + 11
+
+-- What a file becomes with one more chunk. It stays as it is if the chunk is too large.
+abbrev pub HasChunk : (old kind v new : List ℕ) → Type 0
+HasChunk old kind v new =
+    ((length v ≤ 2147483647)
+      × (check : ℕ) × (new ≡ old ++ (big_endian 4 (length v) ++ (kind ++ (v ++ big_endian 4 check)))))
+    ⊎ ((2147483647 < length v) × (new ≡ old))
+
+-- ---- The sums of the pixels that become one
+
+abbrev pub AllAtMost : (most : ℕ) → List ℕ → Type 0
+AllAtMost most list = (i n : ℕ) → get_elem? list i ≡ Some n → n ≤ most
+
+-- Those before `x` have at most `more` added to them, and the others nothing.
+abbrev pub Added : (x more : ℕ) → (old new : List ℕ) → Type 0
+Added x more old new =
+    (i n : ℕ) → get_elem? new i ≡ Some n
+      → (m : ℕ) × (get_elem? old i ≡ Some m) × (n ≤ m + more) × (x ≤ i → n ≡ m)
+
+-- Those before `x` are 0.
+abbrev pub Emptied : (x most : ℕ) → List ℕ → Type 0
+Emptied x most list = (i n : ℕ) → get_elem? list i ≡ Some n → (n ≤ most) × (i < x → n ≡ 0)

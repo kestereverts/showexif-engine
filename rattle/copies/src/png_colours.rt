@@ -1,0 +1,91 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Which colours of a palette the pixels of a PNG use. Some programs leave others in it, of pictures from before.
+
+use crate::png::{PASSES, pass};
+use base::bytes::{at, part};
+
+/// A byte of a row as it was before it was stored, from its neighbours: the one before it, the one above, and the one before
+/// that.
+fn plain(how: u8, b: u8, left: u8, up: u8, corner: u8) -> u8 {
+    let (l, u, c) = (left as i32, up as i32, corner as i32);
+    let guess = match how {
+        1 => l,
+        2 => u,
+        3 => (l + u) / 2,
+        4 => {
+            // Whichever is nearest to what a slope would give.
+            let (a, b, both) = ((u - c).abs(), (l - c).abs(), (l + u - 2 * c).abs());
+            if a <= b && a <= both { l } else if b <= both { u } else { c }
+        }
+        _ => 0,
+    };
+    ((b as u32 + (guess % 256) as u32) % 256) as u8
+}
+/// Marks the colours of a row of so many pixels.
+fn mark(used: &mut Vec<bool>, row: &[u8], depth: usize, width: usize) -> Option<()> {
+    if depth == 8 {
+        for &b in row {
+            if let Some(slot) = used.get_mut(b as usize) {
+                *slot = true;
+            }
+        }
+        return Some(());
+    }
+    let count = match depth {
+        1 => 8usize,
+        2 => 4,
+        4 => 2,
+        _ => 1,
+    };
+    for i in 0..width {
+        let b = at(row, i / count) as usize;
+        // The first pixel is in the highest bits.
+        let shift = 8usize.checked_sub(depth.checked_mul(i % count + 1)?)?;
+        let n = b >> shift % 8 & (1usize << depth % 9) - 1;
+        if let Some(slot) = used.get_mut(n) {
+            *slot = true;
+        }
+    }
+    Some(())
+}
+fn rows(used: &mut Vec<bool>, d: &[u8], from: usize, depth: u8, width: u32, height: u32) -> Option<usize> {
+    let mut from = from;
+    if width == 0 || height == 0 {
+        return Some(from);
+    }
+    let size = (width as usize).checked_mul(depth as usize)?.checked_add(7)? / 8;
+    let mut last = vec![0u8; size];
+    for _i in 0..height {
+        let how = at(d, from);
+        let row = part(d, from.checked_add(1)?, size);
+        let mut now: Vec<u8> = Vec::with_capacity(size);
+        if how == 0 {
+            now.extend_from_slice(row);
+        } else {
+            let (mut left, mut corner) = (0, 0);
+            for (i, &b) in row.iter().enumerate() {
+                let up = at(&last, i);
+                left = plain(how, b, left, up, corner);
+                corner = up;
+                now.push(left);
+            }
+        }
+        mark(used, &now, depth as usize, width as usize)?;
+        last = now;
+        from = from.checked_add(size)?.checked_add(1)?;
+    }
+    Some(from)
+}
+/// Marks all colours that the unpacked rows of a picture use.
+pub(crate) fn mark_all(used: &mut Vec<bool>, d: &[u8], depth: u8, interlaced: bool, width: u32, height: u32) -> Option<()> {
+    if !interlaced {
+        rows(used, d, 0, depth, width, height)?;
+        return Some(());
+    }
+    let mut from = 0;
+    for &(x, y, right, down) in &PASSES {
+        from = rows(used, d, from, depth, pass(width, x, right)?, pass(height, y, down)?)?;
+    }
+    Some(())
+}

@@ -1,0 +1,490 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! WebP: chunks with a picture, or with the frames of an animation.
+
+use crate::about::{self, About};
+use crate::fail::{Read, fail, no_picture, or_damaged};
+use crate::webp_codes::{self, Turns, Use};
+use crate::{exif, webp_lossy, xmp};
+use base::bytes::{at, copy, part, tail, u16_at, u32_at};
+use base::write::{add, add8, little16, little32, little_size};
+
+/// What a copy is made from.
+#[derive(Drop)]
+pub struct Webp {
+    /// Of the whole picture. Frames can be smaller.
+    pub width: u32,
+    pub height: u32,
+    /// Whether any of it is see-through.
+    pub clear: bool,
+    pub profile: Option<profile::Profile>,
+    /// How many times an animation plays. None for a still picture, which has one frame.
+    pub plays: Option<u16>,
+    pub frames: Vec<Frame>,
+}
+#[derive(Drop)]
+pub struct Frame {
+    /// Where it is, in units of two pixels.
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// In thousandths of a second.
+    pub time: u32,
+    /// Whether it replaces what was there, and whether it goes after its time.
+    pub replaces: bool,
+    pub goes: bool,
+    pub picture: Picture,
+}
+#[derive(Drop)]
+pub enum Picture {
+    Lossy(Lossy),
+    Exact(Exact),
+}
+/// A picture as VP8, for photos.
+#[derive(Drop)]
+pub struct Lossy {
+    /// How see-through each pixel is: how that is stored, and its data. Nothing if none is.
+    pub how: u8,
+    pub clear: Vec<u8>,
+    /// Which way to make pixels between others: 0 to 3.
+    pub kind: u8,
+    /// How each block is stored, and the numbers of the blocks in one or more parts.
+    pub first: Vec<u8>,
+    pub parts: Vec<Part>,
+}
+#[derive(Drop)]
+pub struct Part {
+    pub pixels: Vec<u8>,
+}
+/// A picture as VP8L, which loses nothing.
+#[derive(Drop)]
+pub struct Exact {
+    /// Whether any of it is see-through.
+    pub clear: bool,
+    pub pixels: Vec<u8>,
+}
+
+// ---------------------------------------------------------------- whether it is sound
+
+/// The largest size that the format has room for.
+const LARGE: u32 = 16_384;
+
+fn is_size(n: u32) -> bool
+    ensures { result ≡ true → specs.webp.IsSize n }
+{
+    n >= 1 && n <= LARGE
+}
+/// Whether all parts have a size that fits in three bytes.
+fn are_parts(list: &[Part]) -> bool
+    ensures { result ≡ true → specs.webp.AreParts list.now }
+{
+    // inv: specs.webp.AreParts .it-iterator → specs.webp.AreParts .list.now
+    for it in list {
+        if it.pixels.len() > 0xff_ffff {
+            return false;
+        }
+    }
+    true
+}
+fn is_picture(it: &Picture) -> bool
+    ensures { result ≡ true → specs.webp.IsPicture it.now }
+{
+    match it {
+        Picture::Lossy(it) => it.how <= 0x1f && it.how % 4 <= 1 && it.kind <= 3 && it.first.len() <= 0x7_ffff
+            && it.parts.len() <= 8 && are_parts(&it.parts),
+        Picture::Exact(_) => true,
+    }
+}
+/// Whether a frame lies inside of the picture.
+fn is_frame(it: &Frame, width: u32, height: u32) -> bool
+    ensures { result ≡ true → specs.webp.IsFrame width height it.now }
+{
+    it.x <= LARGE && it.y <= LARGE && is_size(it.width) && is_size(it.height) && it.x * 2 + it.width <= width
+        && it.y * 2 + it.height <= height && it.time <= 1_000_000 && is_picture(&it.picture)
+}
+fn are_frames(list: &[Frame], width: u32, height: u32) -> bool
+    ensures { result ≡ true → specs.webp.AreFrames width height list.now }
+{
+    // inv: specs.webp.AreFrames .width .height .it-iterator → specs.webp.AreFrames .width .height .list.now
+    for it in list {
+        if !is_frame(it, width, height) {
+            return false;
+        }
+    }
+    true
+}
+fn is_sound(it: &Webp) -> bool
+    ensures { result ≡ true → specs.webp.IsSound it.now }
+{
+    let coloured = match &it.profile {
+        Some(it) => profile::is_sound(it),
+        None => true,
+    };
+    let plays = match it.plays {
+        Some(n) => n <= 10_000,
+        None => it.frames.len() == 1,
+    };
+    is_size(it.width) && is_size(it.height) && coloured && plays && are_frames(&it.frames, it.width, it.height)
+}
+
+// ---------------------------------------------------------------- writing
+
+/// A number in three bytes, the smallest part first.
+fn little24(out: &mut Vec<u8>, n: u32)
+    ensures { out.new ≡ out.old ++ specs.webp.little24 n }
+{
+    add(out, &[(n % 256) as u8, (n / 256 % 256) as u8, (n / 0x1_0000 % 256) as u8]);
+}
+/// A chunk, with a zero behind it if its length is odd.
+fn chunk(out: &mut Vec<u8>, kind: &[u8], v: &[u8])
+    ensures { out.new ≡ out.old ++ specs.webp.chunk kind.now v.now }
+{
+    add(out, kind);
+    little_size(out, v.len());
+    add(out, v);
+    if v.len() % 2 == 1 {
+        add8(out, 0);
+    }
+}
+fn some(out: &mut Vec<u8>, kind: &[u8], v: &[u8])
+    ensures { out.new ≡ out.old ++ specs.webp.some kind.now v.now }
+{
+    if !v.is_empty() {
+        chunk(out, kind, v);
+    }
+}
+/// How long each part is, but for the last one.
+fn lengths(out: &mut Vec<u8>, list: &[Part])
+    ensures { out.new ≡ out.old ++ specs.webp.lengths list.now }
+{
+    let mut rest = list;
+    // inv: .out.old ++ specs.webp.lengths .rest.now ≡ .args.out.old ++ specs.webp.lengths .list.now
+    // size: length .rest
+    'parts: loop {
+        let [it, more @ ..] = rest else { return };
+        if more.is_empty() {
+            return;
+        }
+        little24(out, (it.pixels.len() % 0x100_0000) as u32);
+        rest = more;
+    }
+}
+fn parts(out: &mut Vec<u8>, list: &[Part])
+    ensures { out.new ≡ out.old ++ specs.webp.parts list.now }
+{
+    // inv: .out.old ++ specs.webp.parts .it-iterator ≡ .args.out.old ++ specs.webp.parts .list.now
+    for it in list {
+        add(out, &it.pixels);
+    }
+}
+/// How see-through pixels are.
+fn clear(out: &mut Vec<u8>, how: u8, clear: &[u8])
+    ensures { out.new ≡ out.old ++ specs.webp.clear how clear.now }
+{
+    if clear.is_empty() {
+        return;
+    }
+    let mut v: Vec<u8> = Vec::new();
+    add8(&mut v, how);
+    add(&mut v, clear);
+    chunk(out, b"ALPH", &v);
+}
+/// The data of a picture with losses: a frame that stands alone and is shown, the size of its first part, its own size,
+/// and its parts.
+fn lossy(it: &Lossy, width: u32, height: u32) -> Vec<u8>
+    requires { length it.now.first ≤ 524287 × (it.now.kind ≤ 3) }
+    ensures { result ≡ specs.webp.lossy it.now width height }
+{
+    let mut v: Vec<u8> = Vec::new();
+    little24(&mut v, it.first.len() as u32 * 32 + it.kind as u32 * 2 + 16);
+    add(&mut v, b"\x9d\x01\x2a");
+    little16(&mut v, (width % 0x4000) as u16);
+    little16(&mut v, (height % 0x4000) as u16);
+    add(&mut v, &it.first);
+    lengths(&mut v, &it.parts);
+    parts(&mut v, &it.parts);
+    v
+}
+/// The data of a picture without losses: its size, whether any of it is see-through, and its pixels.
+fn exact(it: &Exact, width: u32, height: u32) -> Vec<u8>
+    requires { specs.webp.IsSize width × specs.webp.IsSize height }
+    ensures { result ≡ specs.webp.exact it.now width height }
+{
+    let mut v: Vec<u8> = Vec::new();
+    add8(&mut v, 0x2f);
+    little32(&mut v, width - 1 + (height - 1) * 0x4000 + if it.clear { 0x1000_0000 } else { 0 });
+    add(&mut v, &it.pixels);
+    v
+}
+/// The chunks with the pixels of a frame.
+fn pixels(out: &mut Vec<u8>, it: &Frame)
+    requires { specs.webp.IsSize it.now.width × specs.webp.IsSize it.now.height × specs.webp.IsPicture it.now.picture }
+    ensures { out.new ≡ out.old ++ specs.webp.pixels it.now }
+{
+    match &it.picture {
+        Picture::Lossy(own) => {
+            clear(out, own.how, &own.clear);
+            chunk(out, b"VP8 ", &lossy(own, it.width, it.height));
+        }
+        Picture::Exact(own) => chunk(out, b"VP8L", &exact(own, it.width, it.height)),
+    }
+}
+fn frame(out: &mut Vec<u8>, it: &Frame)
+    requires { specs.webp.IsSize it.now.width × specs.webp.IsSize it.now.height × specs.webp.IsPicture it.now.picture }
+    ensures { out.new ≡ out.old ++ specs.webp.frame it.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    little24(&mut v, it.x);
+    little24(&mut v, it.y);
+    little24(&mut v, it.width - 1);
+    little24(&mut v, it.height - 1);
+    little24(&mut v, it.time);
+    add8(&mut v, if it.replaces { 2 } else { 0 } + if it.goes { 1 } else { 0 });
+    pixels(&mut v, it);
+    chunk(out, b"ANMF", &v);
+}
+fn moving(out: &mut Vec<u8>, list: &[Frame], width: u32, height: u32)
+    requires { specs.webp.AreFrames width height list.now }
+    ensures { out.new ≡ out.old ++ specs.webp.moving list.now }
+{
+    // inv: (.out.old ++ specs.webp.moving .it-iterator ≡ .args.out.old ++ specs.webp.moving .list.now)
+    //      × specs.webp.AreFrames .width .height .it-iterator
+    for it in list {
+        frame(out, it);
+    }
+}
+fn still(out: &mut Vec<u8>, list: &[Frame], width: u32, height: u32)
+    requires { specs.webp.AreFrames width height list.now }
+    ensures { out.new ≡ out.old ++ specs.webp.still list.now }
+{
+    // inv: (.out.old ++ specs.webp.still .it-iterator ≡ .args.out.old ++ specs.webp.still .list.now)
+    //      × specs.webp.AreFrames .width .height .it-iterator
+    for it in list {
+        pixels(out, it);
+    }
+}
+/// What the file has: a profile, something see-through, EXIF, XMP, and an animation.
+fn head(it: &Webp, exif: bool, xmp: bool) -> Vec<u8>
+    requires { specs.webp.IsSound it.now }
+    ensures { result ≡ specs.webp.head it.now exif xmp }
+{
+    let mut v: Vec<u8> = Vec::new();
+    let has = if it.profile.is_some() { 32 } else { 0 }
+        + if it.clear { 16 } else { 0 }
+        + if exif { 8 } else { 0 }
+        + if xmp { 4 } else { 0 }
+        + if it.plays.is_some() { 2 } else { 0 };
+    add8(&mut v, has);
+    add(&mut v, &[0, 0, 0]);
+    little24(&mut v, it.width - 1);
+    little24(&mut v, it.height - 1);
+    v
+}
+fn coloured(out: &mut Vec<u8>, it: &Option<profile::Profile>)
+    requires { specs.IsColoured it.now }
+    ensures { out.new ≡ out.old ++ specs.webp.coloured it.now }
+{
+    if let Some(it) = it {
+        chunk(out, b"ICCP", &profile::write(it));
+    }
+}
+fn pictures(out: &mut Vec<u8>, it: &Webp)
+    requires { specs.webp.IsSound it.now }
+    ensures { out.new ≡ out.old ++ specs.webp.pictures it.now }
+{
+    let Some(n) = it.plays else {
+        still(out, &it.frames, it.width, it.height);
+        return;
+    };
+    // The colour behind the frames is only advice, which browsers don't follow.
+    let mut v: Vec<u8> = Vec::new();
+    add(&mut v, &[0; 4]);
+    little16(&mut v, n);
+    chunk(out, b"ANIM", &v);
+    moving(out, &it.frames, it.width, it.height);
+}
+fn write(it: &Webp, about: &About) -> Vec<u8>
+    requires { specs.webp.IsSound it.now }
+    ensures { result ≡ specs.webp.write it.now about.now }
+{
+    let block = exif::new(about);
+    let statement = xmp::statement(about);
+    let mut body: Vec<u8> = Vec::new();
+    add(&mut body, b"WEBP");
+    chunk(&mut body, b"VP8X", &head(it, !block.is_empty(), !statement.is_empty()));
+    coloured(&mut body, &it.profile);
+    pictures(&mut body, it);
+    some(&mut body, b"EXIF", &block);
+    some(&mut body, b"XMP ", &statement);
+    let mut out: Vec<u8> = Vec::new();
+    add(&mut out, b"RIFF");
+    little_size(&mut out, body.len());
+    add(&mut out, &body);
+    out
+}
+
+// ---------------------------------------------------------------- reading
+
+/// The kind and contents of the chunk at `from`, and where the next one starts.
+fn chunk_at(d: &[u8], from: usize) -> Option<(&[u8], &[u8], usize)>
+    ensures { (it : _) → result ≡ Some it → from < it.2 }
+{
+    let kind = base::bytes::exact(d, from, 4)?;
+    let len = u32_at(d, from.checked_add(4)?, false)? as usize;
+    let v = base::bytes::exact(d, from.checked_add(8)?, len)?;
+    Some((kind, v, from + 8 + len + len % 2))
+}
+fn n24(d: &[u8], from: usize) -> Option<u32> {
+    let [a, b, c] = base::bytes::exact(d, from, 3)? else { return None };
+    Some(*a as u32 + *b as u32 * 256 + *c as u32 * 65536)
+}
+/// What there is of a frame while its chunks are read.
+#[derive(Drop)]
+struct Found {
+    width: u32,
+    height: u32,
+    /// How see-through it is, with one byte before it that says how that is stored.
+    alpha: Vec<u8>,
+    picture: Option<Picture>,
+}
+fn empty() -> Found {
+    Found { width: 0, height: 0, alpha: Vec::new(), picture: None }
+}
+/// How see-through pixels are, without what is behind the last of them: how it is stored, and its data.
+fn alpha(v: &[u8], width: u32, height: u32, turns: &mut Turns) -> Option<(u8, Vec<u8>)> {
+    let [how, rest @ ..] = v else { return Some((0, Vec::new())) };
+    // Two of its bits mean nothing.
+    let how = *how & 0x3f;
+    match how % 4 {
+        0 => Some((how, copy(part(rest, 0, (width as usize).checked_mul(height as usize)?)))),
+        1 => Some((how, webp_codes::ended(rest, width, height, Use::Alpha, turns)?)),
+        _ => None,
+    }
+}
+/// Pixels with losses: a frame that stands alone and is shown. Its size, and what is in it.
+fn read_lossy(v: &[u8], clear: &[u8], turns: &mut Turns) -> Option<(u32, u32, Lossy)> {
+    let tag = n24(v, 0)?;
+    // The lowest bit is for frames that change the one before.
+    if tag & 0x11 != 0x10 || base::bytes::exact(v, 3, 3)? != b"\x9d\x01\x2a" {
+        return None;
+    }
+    let (width, height) = (u16_at(v, 6, false)? as u32 & 0x3fff, u16_at(v, 8, false)? as u32 & 0x3fff);
+    let it = webp_lossy::lossy(tail(v, 10), (tag >> 5) as usize, width, height, turns)?;
+    let mut parts: Vec<Part> = Vec::new();
+    for pixels in it.parts {
+        parts.push(Part { pixels });
+    }
+    let (how, clear) = alpha(clear, width, height, turns)?;
+    Some((width, height, Lossy { how, clear, kind: (tag >> 1 & 7) as u8, first: it.first, parts }))
+}
+/// Pixels without losses: their size, and what is in them.
+fn read_exact(v: &[u8], turns: &mut Turns) -> Option<(u32, u32, Exact)> {
+    let n = u32_at(v, 1, false)?;
+    // The last three bits are for a version of which there is only one.
+    if at(v, 0) != 0x2f || n >> 29 != 0 {
+        return None;
+    }
+    let (width, height) = ((n & 0x3fff) + 1, ((n >> 14) & 0x3fff) + 1);
+    let clear = (n >> 28) & 1 == 1;
+    let pixels = webp_codes::ended(tail(v, 5), width, height, if clear { Use::Clear } else { Use::Plain }, turns)?;
+    Some((width, height, Exact { clear, pixels }))
+}
+/// Takes a chunk with pixels into a frame, if it has none yet.
+fn take(it: &mut Found, clear: &mut bool, kind: &[u8], v: &[u8], turns: &mut Turns) -> Read<()> {
+    if it.picture.is_some() {
+        return Ok(());
+    }
+    match kind {
+        b"ALPH" => if it.alpha.is_empty() {
+            it.alpha = copy(v);
+        },
+        b"VP8 " => {
+            let (width, height, own) = or_damaged(read_lossy(v, &it.alpha, turns))?;
+            *clear = *clear || !own.clear.is_empty();
+            (it.width, it.height, it.picture) = (width, height, Some(Picture::Lossy(own)));
+        }
+        b"VP8L" => {
+            let (width, height, own) = or_damaged(read_exact(v, turns))?;
+            *clear = *clear || own.clear;
+            (it.width, it.height, it.picture) = (width, height, Some(Picture::Exact(own)));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+fn most(n: u32, limit: u32) -> u32 {
+    if n < limit { n } else { limit }
+}
+/// A frame of an animation: 16 bytes about its place and time, and then chunks of its own.
+fn frame_of(v: &[u8], clear: &mut bool, turns: &mut Turns) -> Read<Frame> {
+    let mut it = empty();
+    let mut from = 16;
+    // size: length .v - .from
+    'chunks: while from < v.len() && v.len() - from >= 8 {
+        let (kind, body, next) = or_damaged(chunk_at(v, from))?;
+        take(&mut it, clear, kind, body, turns)?;
+        from = next;
+    }
+    let Some(picture) = it.picture else { return no_picture() };
+    let flags = at(v, 15);
+    Ok(Frame {
+        x: or_damaged(n24(v, 0))?,
+        y: or_damaged(n24(v, 3))?,
+        width: it.width,
+        height: it.height,
+        time: most(or_damaged(n24(v, 12))?, 1_000_000),
+        replaces: flags & 2 == 2,
+        goes: flags & 1 == 1,
+        picture,
+    })
+}
+fn read(d: &[u8]) -> Read<Webp> {
+    let size = or_damaged(u32_at(d, 4, false))? as usize;
+    let d = or_damaged(base::bytes::exact(d, 8, size))?;
+    let mut it = Webp { width: 0, height: 0, clear: false, profile: None, plays: None, frames: Vec::new() };
+    let mut picture = empty();
+    let mut turns = Turns { left: 0x1000_0000 };
+    let mut from = 4;
+    // size: length .d - .from
+    'chunks: while from < d.len() && d.len() - from >= 8 {
+        let (kind, v, next) = or_damaged(chunk_at(d, from))?;
+        from = next;
+        match kind {
+            b"VP8X" => {
+                it.width = or_damaged(or_damaged(n24(v, 4))?.checked_add(1))?;
+                it.height = or_damaged(or_damaged(n24(v, 7))?.checked_add(1))?;
+                it.clear = at(v, 0) & 16 != 0;
+            }
+            b"ICCP" => if it.profile.is_none() {
+                it.profile = profile::read(v)?;
+                if it.profile.is_none() {
+                    return fail(b"The colour profile is damaged");
+                }
+            },
+            b"ANIM" => it.plays = Some((most(or_damaged(u16_at(v, 4, false))? as u32, 10_000) % 0x1_0000) as u16),
+            b"ANMF" => {
+                let frame = frame_of(v, &mut it.clear, &mut turns)?;
+                it.frames.push(frame);
+            }
+            _ => take(&mut picture, &mut it.clear, kind, v, &mut turns)?,
+        }
+    }
+    if it.plays.is_some() {
+        return if it.frames.is_empty() { no_picture() } else { Ok(it) };
+    }
+    let Some(own) = picture.picture else { return no_picture() };
+    let (width, height) = (picture.width, picture.height);
+    (it.width, it.height) = (width, height);
+    it.frames = vec![Frame { x: 0, y: 0, width, height, time: 0, replaces: false, goes: false, picture: own }];
+    Ok(it)
+}
+pub(crate) fn clean(d: &[u8], about: &About) -> Read<Vec<u8>>
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.IsCopy types.Webp out }
+{
+    let it = read(d)?;
+    if !is_sound(&it) || !about::is_sound(about) {
+        return fail(b"The file has settings that are out of range");
+    }
+    Ok(write(&it, about))
+}

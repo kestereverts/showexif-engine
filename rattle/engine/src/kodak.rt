@@ -1,0 +1,384 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The notes of Kodak and Ricoh, which are partly text.
+
+use crate::named::is_gap;
+use crate::small::tag_name;
+use crate::{Dir, Et, Lookup};
+use base::bytes::{cat, cut, exact, is_letter, is_lower, is_upper, is_word, part, place, size, tail};
+use base::numbers::{count_text, int_text};
+use store::names::field;
+use store::{Conv, Field, V};
+
+/// How many bar codes are read of one segment. People scan a few for a photo.
+const MOST_CODES: usize = 200;
+
+/// Joins words where one that ends with `before` is followed by a letter, which becomes a capital. A letter that was used
+/// for one gap doesn't count for the next.
+fn joined(t: &[u8], capitals: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(t.len());
+    let mut i = 0;
+    // size: length .t - .i
+    'bytes: while i < t.len() {
+        let b = t[i];
+        out.push(b);
+        i += 1;
+        if !(if capitals { is_upper(b) } else { is_lower(b) }) {
+            continue;
+        }
+        let rest = tail(t, i);
+        let word = after_spaces(rest);
+        let next = base::bytes::at(word, 0);
+        if word.len() < rest.len() && (is_letter(next) || (!capitals && base::bytes::is_digit(next))) {
+            if capitals {
+                out.push(b'_');
+            }
+            out.push(next.to_ascii_uppercase());
+            i = i.saturating_add(rest.len().saturating_sub(word.len())).saturating_add(1);
+        }
+    }
+    out
+}
+/// Turns the name before a colon into one for a tag. "Image Number" becomes ImageNumber, but "AF Mode" becomes AF_Mode.
+fn joined_name(id: &[u8]) -> Vec<u8> {
+    let name = crate::small::plain_name(&joined(&joined(id, true), false));
+    if name.is_empty() || name.as_slice() == b"0" { base::bytes::copy(b"NoName") } else { name }
+}
+/// What is after the spaces that a text starts with.
+fn after_spaces(d: &[u8]) -> &[u8] {
+    let mut i = 0;
+    // size: length .d - .i
+    'spaces: while i < d.len() && is_gap(d[i]) {
+        i += 1;
+    }
+    tail(d, i)
+}
+
+impl<'f> Et<'f> {
+    /// A directory with a mark for the byte order before it.
+    pub(crate) fn process_kodak_ifd(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        if dir.start <= 0 {
+            return true;
+        }
+        let Some(mark) = exact(dir.data, place(dir.start), 2) else { return true };
+        if !self.set_order(mark) {
+            let label = self.s.copy(dir.label);
+            self.warn(&cat(&[b"Invalid Kodak ", &label, b" directory"]), depth - 1);
+            return true;
+        }
+        dir.start = dir.start.wrapping_add(2);
+        if let Some(n) = dir.len {
+            dir.len = Some(n.wrapping_sub(2));
+        }
+        self.process_exif(dir, t, depth - 1)
+    }
+    /// Lines of a name, a colon and a value.
+    pub(crate) fn process_kodak_text(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = base::bytes::text(dir.bytes());
+        let mut other = Vec::new();
+        let mut ok = false;
+        let mut at: usize = 0;
+        // size: length .d - .at
+        'lines: while at < d.len() {
+            let line = first_line(tail(d, at));
+            at = at.saturating_add(line.len()).saturating_add(1);
+            let (id, Some(v)) = cut(line, b':') else {
+                let text = base::bytes::trim(line);
+                if !text.is_empty() {
+                    other.push(self.s.text(text));
+                }
+                continue;
+            };
+            let v = after_spaces(v);
+            let known = if self.is_in_table(t, id) { self.info_for(t, id, v, depth) } else { None };
+            let i = match known {
+                Some(i) => i,
+                None => self.new_tag(t, id, &tag_name(&joined_name(id)), &[]),
+            };
+            let v = self.s.text(v);
+            self.found_tag(i, v, depth);
+            ok = true;
+        }
+        if !ok {
+            self.minor(b"Can't parse Kodak TextualInfo data", depth);
+        } else if !other.is_empty() {
+            if let Lookup::Definition(i) = self.tag_info(t, b"_other_info", None, b"", 0, depth) {
+                let v = self.s.arr(other);
+                self.found_tag(i, v, depth);
+            }
+        }
+        ok
+    }
+
+    /// Two or three letters with a hexadecimal number and a semicolon, over and over.
+    pub(crate) fn process_ricoh_text(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.starts_with(b"\0") {
+            return true;
+        }
+        if !d.starts_with(b"Rev") && !d.starts_with(b"Rv") {
+            self.warn(b"Bad Ricoh maker notes", depth);
+            return false;
+        }
+        let mut at = 0;
+        // size: length .d - .at
+        'items: while at < d.len() {
+            let Some((name, value)) = ricoh_item(tail(d, at)) else {
+                at += 1;
+                continue;
+            };
+            let (id, v) = (part(d, at, name), part(d, at.saturating_add(name), value));
+            at = at.saturating_add(name).saturating_add(value).saturating_add(1);
+            let i = match self.tag_info(t, id, None, b"", 0, depth) {
+                Lookup::Definition(i) => i,
+                _ => self.limited_tag(t, id, &cat(&[b"Ricoh_Text_", id])),
+            };
+            let v = self.s.text(v);
+            self.found_tag(i, v, depth);
+        }
+        true
+    }
+    /// The names and values that people can add to photos on Ricoh's cameras for work.
+    pub(crate) fn process_ricoh_rmeta(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.len() < 20 {
+            self.minor(b"Truncated Ricoh RMETA data", depth);
+            return false;
+        }
+        if !d.starts_with(b"\0\0") && !self.set_order(part(d, 0, 2)) {
+            self.minor(b"Bad Ricoh RMETA data", depth);
+            return false;
+        }
+        if self.n16(d, 4) != 0 {
+            return self.ricoh_extra(t, d, depth);
+        }
+        let first = size(self.n16(d, 8));
+        let count = size(self.n16(tail(d, first), 0));
+        if count > 100 {
+            self.warn(b"Bad RMETA entry count", depth);
+            return false;
+        }
+        let mut names = None;
+        let mut values = None;
+        let mut numbers: &[u8] = b"";
+        let mut at = first.saturating_add(10);
+        // size: length .d - .at
+        'sections: while at < d.len() && d.len() - at >= 4 {
+            let (kind, len) = (self.n16(tail(d, at), 0), size(self.n16(tail(d, at), 2)));
+            if len == 0 {
+                break;
+            }
+            at = at.saturating_add(4);
+            let section = if len >= 2 { exact(d, at, len - 2) } else { None };
+            let Some(b) = section else {
+                self.minor(b"Corrupted Ricoh RMETA data", depth);
+                break;
+            };
+            at = at.saturating_add(b.len());
+            match kind {
+                1 => names = Some(b),
+                2 | 18 => values = Some(b),
+                3 => if b.len() < count.saturating_mul(2) {
+                    self.warn(b"Truncated RMETA section 3", depth);
+                } else {
+                    numbers = part(b, 0, count.saturating_mul(2));
+                },
+                16 => {}
+                _ => {
+                    let t = cat(&[b"Unrecognized RMETA section (type ", &int_text(kind), b", len ", &count_text(b.len()), b")"]);
+                    self.warn(&t, depth);
+                }
+            }
+        }
+        if names.is_none() && values.is_none() {
+            return true;
+        }
+        let mut names = names;
+        let mut values = values;
+        for i in 0..count {
+            let id = next_text(&mut names);
+            let v = next_text(&mut values);
+            if !id.is_empty() || !v.is_empty() {
+                let number = self.u16(numbers, i.saturating_mul(2));
+                self.ricoh_field(t, id, v, number, depth);
+            }
+        }
+        true
+    }
+    /// Later segments hold bar codes or sound, which goes on in the next ones.
+    fn ricoh_extra(&mut self, t: u32, d: &[u8], depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        if base::bytes::starts_at(d, 14, b"BARCODE") {
+            let codes = self.bar_codes(base::bytes::text(tail(d, 14)));
+            if !codes.is_empty() {
+                let v = self.s.arr(codes);
+                self.handle(t, b"_barcode", v, depth);
+            }
+            return true;
+        }
+        if base::bytes::starts_at(d, 12, b"ASCII") {
+            return true;
+        }
+        let Some(sound) = exact(d, 14, size(self.n16(d, 12))) else {
+            self.minor(b"Truncated Ricoh RMETA audio data", depth);
+            return false;
+        };
+        if sound.starts_with(b"RIFF") {
+            let v = self.s.text(sound);
+            let v = self.s.cell(v);
+            self.handle(t, b"_audio", v, depth);
+            return true;
+        }
+        let first = match self.find_tag(b"SoundFile") {
+            Some(n) => match self.tag(n) {
+                Some(tag) => tag.value,
+                None => V::Undef,
+            },
+            None => V::Undef,
+        };
+        let V::Ref(c) = first else {
+            self.minor(b"Unknown Ricoh RMETA type", depth);
+            return false;
+        };
+        let old = self.s.text_of(self.s.load(c));
+        if self.spend(old.len().saturating_add(sound.len()), depth) {
+            let all = self.s.text(&cat(&[&old, sound]));
+            self.s.set_cell(c, all);
+        }
+        true
+    }
+    /// The codes in a text like `BARCODE1234,02,5,12345,3,abc`: each has its size before it.
+    fn bar_codes(&mut self, d: &[u8]) -> Vec<V> {
+        let mut out = Vec::new();
+        let mut rest = base::bytes::copy(after_code_header(d));
+        for _i in 0..MOST_CODES {
+            let Some((from, to)) = number_before_comma(&rest) else { break };
+            let len = base::numbers::read_unsigned(part(&rest, from, to.saturating_sub(from))).unwrap_or(0xffff_ffff);
+            let len = if len < 0xffff_ffff { len as usize } else { 0xffff_ffff };
+            // Perl takes only the number out, and leaves what is before it.
+            let text = cat(&[part(&rest, 0, from), tail(&rest, to.saturating_add(1))]);
+            if text.len() < len {
+                break;
+            }
+            out.push(self.s.text(part(&text, 0, len)));
+            if text.len() <= len {
+                break;
+            }
+            rest = base::bytes::copy(tail(&text, len.saturating_add(1)));
+        }
+        out
+    }
+    /// A field with a number, which the text says the meaning of.
+    fn ricoh_field(&mut self, t: u32, id: &[u8], text: &[u8], number: Option<u16>, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let i = match self.tag_info(t, id, None, b"", 0, depth) {
+            Lookup::Definition(i) => i,
+            _ => {
+                let mut name = Vec::new();
+                let mut starts = true;
+                for &b in id {
+                    name.push(if starts { b.to_ascii_uppercase() } else { b });
+                    starts = !is_word(b);
+                }
+                self.new_tag(t, id, &if id.is_empty() { base::bytes::copy(b"RMETA_Unknown") } else { tag_name(&name) }, &[])
+            }
+        };
+        let shown = self.s.text(text);
+        let v = match number {
+            Some(n) => V::Int(n as i64),
+            None => shown,
+        };
+        // Fields with the same name share what their numbers mean. The last one decides.
+        let (known, i) = match self.s.field_conv(i, field::PrintConv) {
+            Some(Conv::Dict(known)) => (self.s.shared(known), i),
+            _ => {
+                let known = self.s.hash();
+                let print = Conv::Dict(self.s.share(known));
+                let new = self.s.with_field(i, field::PrintConv, Field::C(print));
+                self.s.add_info(t, new);
+                (known, new)
+            }
+        };
+        if let V::Hash(h) = known {
+            let key = self.s.text_of(v);
+            self.s.put(h, &key, if text.is_empty() { v } else { shown });
+        }
+        self.found_tag(i, v, depth);
+    }
+}
+/// What follows `BARCODE1234,02,`.
+fn after_code_header(d: &[u8]) -> &[u8] {
+    let (name, rest) = cut(d, b',');
+    let mut good = name.len() > 7;
+    for &b in name {
+        if !is_word(b) {
+            good = false;
+        }
+    }
+    let rest = rest.unwrap_or(b"");
+    let digits = base::bytes::is_digit(base::bytes::at(rest, 0)) && base::bytes::is_digit(base::bytes::at(rest, 1));
+    if good && digits && base::bytes::at(rest, 2) == b',' { tail(rest, 3) } else { d }
+}
+/// The first digits that a comma follows: where they start and end.
+fn number_before_comma(d: &[u8]) -> Option<(usize, usize)> {
+    let mut from = 0;
+    for i in 0..d.len() {
+        if d[i] == b',' && i > from {
+            return Some((from, i));
+        }
+        if !base::bytes::is_digit(d[i]) {
+            from = i.saturating_add(1);
+        }
+    }
+    None
+}
+fn first_line(d: &[u8]) -> &[u8] {
+    let mut i = 0;
+    // size: length .d - .i
+    'bytes: while i < d.len() && d[i] != b'\n' && d[i] != b'\r' {
+        i += 1;
+    }
+    part(d, 0, i)
+}
+/// The next of the texts that a zero ends each of. Empty after the last one.
+fn next_text<'a>(rest: &mut Option<&'a [u8]>) -> &'a [u8] {
+    let Some(d) = *rest else { return &[] };
+    let (text, more) = cut(d, 0);
+    *rest = more;
+    text
+}
+/// If an item starts here, the sizes of its name and of its value.
+fn ricoh_item(d: &[u8]) -> Option<(usize, usize)> {
+    if !is_upper(base::bytes::at(d, 0)) || !is_lower(base::bytes::at(d, 1)) {
+        return None;
+    }
+    let name = if is_lower(base::bytes::at(d, 2)) { 3 } else { 2 };
+    let v = tail(d, name);
+    let mut n = 0;
+    // size: length .v - .n
+    'digits: while n < v.len() && base::bytes::is_hex(v[n]) && !is_lower(v[n]) {
+        n += 1;
+    }
+    if n > 0 && base::bytes::at(v, n) == b';' { Some((name, n)) } else { None }
+}

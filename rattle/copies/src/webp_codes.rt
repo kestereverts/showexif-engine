@@ -1,0 +1,716 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Follows the codes of a WebP picture without losses, to know where its last pixel is. Only the sizes of things matter
+//! for that, and which code is used where. The pixels themselves aren't made.
+
+use crate::webp_pixels::{self, Change};
+use base::bytes::{at, copy, part};
+
+// ---------------------------------------------------------------- bits
+
+/// The bits of all bytes, the lowest first. After the end come zeros, and `late` counts them.
+#[derive(Clone, Copy)]
+struct Bits<'a> {
+    rest: &'a [u8],
+    hold: u64,
+    /// How many bits `hold` has.
+    n: u32,
+    late: u32,
+}
+impl<'a> Bits<'a> {
+    /// Makes that there are at least 32 bits.
+    fn fill(&mut self) {
+        if self.n >= 32 {
+            return;
+        }
+        if let [a, b, c, d, more @ ..] = self.rest {
+            self.hold |= (u32::from_le_bytes([*a, *b, *c, *d]) as u64) << self.n;
+            self.n += 32;
+            self.rest = more;
+            return;
+        }
+        for _i in 0..4u32 {
+            self.one();
+        }
+    }
+    fn one(&mut self) {
+        if self.n >= 56 {
+            return;
+        }
+        if let [a, more @ ..] = self.rest {
+            self.hold |= (*a as u64) << self.n;
+            self.rest = more;
+        } else if self.late < 1000 {
+            self.late += 1;
+        }
+        self.n += 8;
+    }
+    fn skip(&mut self, count: u32) {
+        if count <= self.n && count < 64 {
+            self.hold >>= count;
+            self.n -= count;
+        }
+    }
+    fn take(&mut self, count: u32) -> u32
+        requires { count ≤ 24 }
+        ensures { result < 2 ^ count }
+    {
+        self.fill();
+        let v = (self.hold % 0x100_0000) as u32 & ((1 << count) - 1);
+        self.skip(count);
+        v
+    }
+    fn yes(&mut self) -> bool {
+        self.take(1) == 1
+    }
+    /// How many bits of so many bytes were used, if they were enough.
+    fn used(&self, size: usize) -> Option<usize> {
+        let bytes = size.checked_add(self.late as usize)?.checked_sub(self.rest.len())?;
+        let bits = bytes.checked_mul(8)?.checked_sub(self.n as usize)?;
+        if bits <= size.checked_mul(8)? { Some(bits) } else { None }
+    }
+}
+
+// ---------------------------------------------------------------- codes
+
+/// A code: what the next eight bits mean. Each entry has a value, and in the bits from 16 on how long its code is. With
+/// `DEEP` the value is where a second table starts, for so many bits more.
+#[derive(Drop)]
+struct Code {
+    mask: u64,
+    table: Vec<u32>,
+}
+const DEEP: u32 = 0x100_0000;
+
+fn get(list: &[u32], i: usize) -> u32 {
+    if i < list.len() { list[i] } else { 0 }
+}
+fn set(list: &mut Vec<u32>, i: usize, n: u32) {
+    if i < list.len() {
+        list[i] = n;
+    }
+}
+impl Code {
+    /// The next value. There have to be 15 bits or more.
+    fn next(&self, b: &mut Bits<'_>) -> u32 {
+        let mut e = get(&self.table, (b.hold & self.mask & 255) as usize);
+        if e >= DEEP {
+            let more = (b.hold / 256 % 128) as usize & ((1 << ((e >> 16) % 8)) - 1);
+            e = get(&self.table, (e % 0x1_0000) as usize + more);
+        }
+        b.skip((e >> 16) % 16);
+        e % 0x1_0000
+    }
+    /// Whether it has a single value, which takes no bits.
+    fn is_single(&self) -> bool {
+        self.mask == 0
+    }
+    fn single(&self) -> Option<u32> {
+        if self.mask == 0 { Some(get(&self.table, 0) % 0x1_0000) } else { None }
+    }
+}
+/// The lowest `count` bits in the other order.
+fn reversed(n: u32, count: u32) -> u32 {
+    let mut n = n;
+    let mut out: u32 = 0;
+    for _i in 0..count {
+        out = (out % 0x1_0000) * 2 + n % 2;
+        n /= 2;
+    }
+    out % 0x1_0000
+}
+/// Makes a code from how long the code of each value is. None if some bits would have two meanings or none.
+fn code_of(lengths: &[u8]) -> Option<Code> {
+    let mut counts = vec![0u32; 16];
+    let mut last: u32 = 0;
+    let mut n: u32 = 0;
+    for &l in lengths {
+        if l > 15 {
+            return None;
+        }
+        if l > 0 {
+            let i = l as usize;
+            let before = get(&counts, i);
+            set(&mut counts, i, before.checked_add(1)?);
+            last = n % 0x1_0000;
+        }
+        n = n.checked_add(1)?;
+    }
+    // Where the codes of each length start, and whether all bits have a meaning.
+    let mut starts = vec![0u32; 16];
+    let mut start: u32 = 0;
+    let mut some: u32 = 0;
+    let mut longest: u32 = 0;
+    for l in 1..16u32 {
+        start = start.checked_mul(2)?;
+        set(&mut starts, l as usize, start);
+        let count = get(&counts, l as usize);
+        start = start.checked_add(count)?;
+        some = some.checked_add(count)?;
+        if count > 0 {
+            longest = l;
+        }
+        if start > 1 << l {
+            return None;
+        }
+    }
+    if some == 1 {
+        return Some(Code { mask: 0, table: vec![last] });
+    }
+    if longest == 0 || start != 0x8000 {
+        return None;
+    }
+    let root = if longest < 8 { longest } else { 8 };
+    let mut table = vec![0u32; 1 << root];
+    let mut n: u32 = 0;
+    for &l in lengths {
+        let l = (l % 16) as u32;
+        if l > 0 {
+            let code = get(&starts, l as usize);
+            set(&mut starts, l as usize, code.checked_add(1)?);
+            enter(&mut table, root, longest, reversed(code, l), l, n % 0x1_0000)?;
+        }
+        n = n.checked_add(1)?;
+    }
+    Some(Code { mask: (1 << root) - 1, table })
+}
+/// Puts one value into a table, everywhere where the bits start with its code.
+fn enter(table: &mut Vec<u32>, root: u32, longest: u32, code: u32, l: u32, n: u32) -> Option<()>
+    requires { (1 ≤ root) × (root ≤ 8) × (1 ≤ l) × (l ≤ 15) × (n < 65536) }
+{
+    let e = l * 0x1_0000 + n;
+    if l <= root {
+        fill(table, code as usize, 1 << l, 1 << root, e)
+    } else {
+        let deep = longest.checked_sub(root)? % 8;
+        let first = (code % 256) as usize;
+        let mut start = get(table, first);
+        if start < DEEP {
+            let from = table.len();
+            if from > 0xffff {
+                return None;
+            }
+            table.resize(from + (1 << deep), 0);
+            start = DEEP + deep * 0x1_0000 + from as u32;
+            set(table, first, start);
+        }
+        let from = (start % 0x1_0000) as usize;
+        fill(table, from + (code / 256) as usize, 1 << (l - root), from + (1 << deep), e)
+    }
+}
+fn fill(table: &mut Vec<u32>, from: usize, step: usize, end: usize, e: u32) -> Option<()>
+    requires { 1 ≤ step }
+{
+    let mut i = from;
+    // size: .end - .i
+    'places: while i < end {
+        set(table, i, e);
+        i = i.checked_add(step)?;
+    }
+    Some(())
+}
+
+/// The order in which the lengths of the code for lengths are stored.
+const ORDER: [u8; 19] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/// Reads how long the codes are, which is packed with a code of its own.
+fn lengths(b: &mut Bits<'_>, size: usize) -> Option<Vec<u8>> {
+    let mut own = vec![0u8; 19];
+    let count = b.take(4) + 4;
+    for i in 0..count {
+        let place = at(&ORDER, i as usize) as usize;
+        let l = b.take(3) as u8;
+        if place < own.len() {
+            own[place] = l;
+        }
+    }
+    let code = code_of(&own)?;
+    let mut left: usize = size;
+    if b.yes() {
+        let bits = 2 + 2 * (b.take(3) % 8);
+        left = b.take(bits) as usize + 2;
+        if left > size {
+            return None;
+        }
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut last: u8 = 8;
+    // size: .size - length .out
+    'lengths: while out.len() < size {
+        if left == 0 {
+            break;
+        }
+        left -= 1;
+        b.fill();
+        let n = code.next(b);
+        let (l, times) = match n {
+            16 => (last, b.take(2) + 3),
+            17 => (0, b.take(3) + 3),
+            18 => (0, b.take(7) + 11),
+            _ => ((n % 16) as u8, 1),
+        };
+        if n < 16 && l > 0 {
+            last = l;
+        }
+        let end = out.len().checked_add(times as usize)?;
+        if end > size || times == 0 {
+            return None;
+        }
+        out.resize(end, l);
+    }
+    if out.len() < size {
+        out.resize(size, 0);
+    }
+    Some(out)
+}
+/// Reads a code with so many values.
+fn code(b: &mut Bits<'_>, size: usize) -> Option<Code> {
+    if !b.yes() {
+        return code_of(&lengths(b, size)?);
+    }
+    // One or two values, which are there themselves. Those that are too large count as missing.
+    let two = b.yes();
+    let first = if b.yes() { b.take(8) } else { b.take(1) } % 256;
+    let second = if two { b.take(8) % 256 } else { first };
+    let (low, high) = if first < second { (first, second) } else { (second, first) };
+    if low as usize >= size {
+        return None;
+    }
+    if low == high || high as usize >= size {
+        return Some(Code { mask: 0, table: vec![low] });
+    }
+    Some(Code { mask: 1, table: vec![0x1_0000 + low, 0x1_0000 + high] })
+}
+/// The codes of one kind of place in a picture.
+#[derive(Drop)]
+struct Group {
+    green: Code,
+    red: Code,
+    blue: Code,
+    alpha: Code,
+    far: Code,
+    /// Whether only green takes bits, and whether nothing does.
+    plain: bool,
+    free: bool,
+}
+fn group(b: &mut Bits<'_>, cache: usize) -> Option<Group>
+    requires { cache ≤ 2048 }
+{
+    let green = code(b, 280 + cache)?;
+    let red = code(b, 256)?;
+    let blue = code(b, 256)?;
+    let alpha = code(b, 256)?;
+    let far = code(b, 40)?;
+    let plain = red.is_single() && blue.is_single() && alpha.is_single();
+    let first = get(&green.table, 0);
+    let free = plain && green.is_single() && (first < 256 || first >= 280);
+    Some(Group { green, red, blue, alpha, far, plain, free })
+}
+/// How long a repeat is or how far back, of which a code has the start.
+fn amount(b: &mut Bits<'_>, n: u32) -> usize {
+    if n < 4 {
+        return n as usize + 1;
+    }
+    let bits = (n - 2) / 2 % 32;
+    if bits > 18 {
+        return 0;
+    }
+    (((2 + n % 2) << bits) % 0x10_0000 + b.take(bits) % 0x10_0000 + 1) as usize
+}
+/// The nearest places in both directions have the first codes, by how likely they are.
+const NEAR: [u8; 120] = [
+    0x18, 0x07, 0x17, 0x19, 0x28, 0x06, 0x27, 0x29, 0x16, 0x1a, 0x26, 0x2a, 0x38, 0x05, 0x37, 0x39, 0x15, 0x1b, 0x36, 0x3a,
+    0x25, 0x2b, 0x48, 0x04, 0x47, 0x49, 0x14, 0x1c, 0x35, 0x3b, 0x46, 0x4a, 0x24, 0x2c, 0x58, 0x45, 0x4b, 0x34, 0x3c, 0x03,
+    0x57, 0x59, 0x13, 0x1d, 0x56, 0x5a, 0x23, 0x2d, 0x44, 0x4c, 0x55, 0x5b, 0x33, 0x3d, 0x68, 0x02, 0x67, 0x69, 0x12, 0x1e,
+    0x66, 0x6a, 0x22, 0x2e, 0x54, 0x5c, 0x43, 0x4d, 0x65, 0x6b, 0x32, 0x3e, 0x78, 0x01, 0x77, 0x79, 0x53, 0x5d, 0x11, 0x1f,
+    0x64, 0x6c, 0x42, 0x4e, 0x76, 0x7a, 0x21, 0x2f, 0x75, 0x7b, 0x31, 0x3f, 0x63, 0x6d, 0x52, 0x5e, 0x00, 0x74, 0x7c, 0x41,
+    0x4f, 0x10, 0x20, 0x62, 0x6e, 0x30, 0x73, 0x7d, 0x51, 0x5f, 0x40, 0x72, 0x7e, 0x61, 0x6f, 0x50, 0x71, 0x7f, 0x60, 0x70,
+];
+fn distance(n: usize, width: usize) -> Option<usize> {
+    if n > 120 {
+        return Some(n - 120);
+    }
+    let place = at(&NEAR, n.checked_sub(1)?) as usize;
+    let up = (place / 16).checked_mul(width)?.checked_add(8)?;
+    Some(match up.checked_sub(place % 16) {
+        Some(n) if n > 0 => n,
+        _ => 1,
+    })
+}
+
+// ---------------------------------------------------------------- small pictures that say how to unpack
+
+/// How many turns of loops a file may ask for that take none of its bits.
+#[derive(Drop)]
+pub(crate) struct Turns {
+    pub left: usize,
+}
+impl Turns {
+    pub fn take(&mut self, count: usize) -> Option<()> {
+        self.left = self.left.checked_sub(count)?;
+        Some(())
+    }
+}
+
+/// How many colours that were used lately can be repeated by their number.
+fn cache(b: &mut Bits<'_>) -> Option<u32>
+    ensures { (n : ℕ) → result ≡ Some n → n ≤ 11 }
+{
+    if !b.yes() {
+        return Some(0);
+    }
+    let bits = b.take(4);
+    if bits >= 1 && bits <= 11 { Some(bits) } else { None }
+}
+fn colours(bits: u32) -> usize
+    requires { bits ≤ 11 }
+    ensures { result ≤ 2048 }
+{
+    if bits == 0 { 0 } else { 1 << bits }
+}
+fn place(colour: u32, bits: u32) -> usize
+    requires { bits ≤ 11 }
+{
+    if bits == 0 { 0 } else { (colour.wrapping_mul(0x1e35_a7bd) >> (32 - bits)) as usize }
+}
+/// The colours of a small picture, which has the same codes everywhere.
+fn small(b: &mut Bits<'_>, width: usize, height: usize, turns: &mut Turns) -> Option<Vec<u32>> {
+    let bits = cache(b)?;
+    let groups = vec![group(b, colours(bits))?];
+    let tiles = Tiles { bits: 20, across: 1, which: vec![0], groups };
+    pixels(b, &tiles, bits, width, height, turns)
+}
+/// The numbers of all pixels.
+fn pixels(b: &mut Bits<'_>, tiles: &Tiles, bits: u32, width: usize, height: usize, turns: &mut Turns) -> Option<Vec<u32>>
+    requires { bits ≤ 11 }
+{
+    let count = width.checked_mul(height)?;
+    let tile = 1usize << tiles.bits;
+    let mut lately = vec![0u32; 1 << bits];
+    // Exactly as much as it takes, since this can be large.
+    let mut out: Vec<u32> = Vec::with_capacity(min(count, 1 << 26));
+    let (mut x, mut y) = (0usize, 0usize);
+    let mut it = tiles.group(0, 0)?;
+    // size: .count - length .out
+    'pixels: while out.len() < count {
+        if x % tile == 0 {
+            it = tiles.group(x, y)?;
+        }
+        if it.free {
+            turns.take(1)?;
+        }
+        b.fill();
+        let n = it.green.next(b);
+        let mut len: usize = 1;
+        if n >= 256 && n < 280 {
+            len = amount(b, n - 256);
+            b.fill();
+            let far = it.far.next(b);
+            let back = distance(amount(b, far), width)?;
+            if len == 0 || len > count - out.len() || back > out.len() || back == 0 {
+                return None;
+            }
+            repeat(&mut out, back, len, &mut lately, bits);
+        } else {
+            let colour = if n < 256 {
+                let red = it.red.next(b);
+                b.fill();
+                let blue = it.blue.next(b);
+                (it.alpha.next(b) % 256) << 24 | (red % 256) << 16 | n << 8 | blue % 256
+            } else {
+                get(&lately, (n - 280) as usize)
+            };
+            out.push(colour);
+            set(&mut lately, place(colour, bits), colour);
+        }
+        if b.late > 8 {
+            return None;
+        }
+        x = x.checked_add(len)?;
+        if x >= width {
+            y = y.checked_add(x.checked_div(width)?)?;
+            x = x.checked_rem(width)?;
+        }
+        if len > 1 && x % tile != 0 {
+            it = tiles.group(x, y)?;
+        }
+    }
+    Some(out)
+}
+fn repeat(out: &mut Vec<u32>, back: usize, count: usize, lately: &mut Vec<u32>, bits: u32)
+    requires { bits ≤ 11 }
+    ensures { length out.new ≡ length out.old + count }
+{
+    // inv: length .out.old + (._i-end - ._i) ≡ length .args.out.old + .count
+    for _i in 0..count {
+        let from = out.len();
+        let colour = if back <= from { get(out, from - back) } else { 0 };
+        out.push(colour);
+        set(lately, place(colour, bits), colour);
+    }
+}
+
+// ---------------------------------------------------------------- the picture
+
+/// How often something with one value for so many pixels is there.
+fn rough(n: usize, bits: u32) -> usize
+    requires { bits ≤ 9 }
+{
+    n / (1 << bits) + if n % (1 << bits) > 0 { 1 } else { 0 }
+}
+/// Reads what was done to the picture before it was packed, and how wide it is after that.
+fn changes(b: &mut Bits<'_>, width: usize, height: usize, turns: &mut Turns) -> Option<(usize, Vec<Change>)> {
+    let mut width = width;
+    let mut seen = [false; 4];
+    let mut list: Vec<Change> = Vec::new();
+    for _i in 0..5u32 {
+        if !b.yes() {
+            return Some((width, list));
+        }
+        let kind = b.take(2) as usize % 4;
+        // Each of them can be there once.
+        if seen[kind] {
+            return None;
+        }
+        seen[kind] = true;
+        let mut it = Change { kind, bits: 0, width, small: Vec::new() };
+        if kind < 2 {
+            let bits = b.take(3) % 8 + 2;
+            it.bits = bits;
+            it.small = small(b, rough(width, bits), rough(height, bits), turns)?;
+        } else if kind == 3 {
+            let count = b.take(8) as usize + 1;
+            let bits = if count > 16 { 0 } else if count > 4 { 1 } else if count > 2 { 2 } else { 3 };
+            it.bits = bits;
+            it.small = small(b, count, 1, turns)?;
+            width = rough(width, bits);
+        }
+        if !webp_pixels::is_plain(&it) {
+            return None;
+        }
+        list.push(it);
+    }
+    None
+}
+/// Which codes are used where: tiles of so many pixels in both directions, each with the number of its group.
+#[derive(Drop)]
+struct Tiles {
+    bits: u32,
+    across: usize,
+    which: Vec<u32>,
+    groups: Vec<Group>,
+    ghost few: { bits ≤ 20 },
+}
+impl Tiles {
+    fn group(&self, x: usize, y: usize) -> Option<&Group> {
+        let i = (y / (1 << self.bits)).checked_mul(self.across)?.checked_add(x / (1 << self.bits))?;
+        self.groups.get(get(&self.which, i) as usize)
+    }
+}
+/// How many entries the tables of all codes can have together.
+const MOST: usize = 16 << 20;
+
+fn tiles(b: &mut Bits<'_>, width: usize, height: usize, turns: &mut Turns) -> Option<(Tiles, u32)> {
+    let cache = cache(b)?;
+    let mut bits: u32 = 20;
+    let mut across: usize = 1;
+    let mut which: Vec<u32> = vec![0];
+    if b.yes() {
+        bits = b.take(3) % 8 + 2;
+        across = rough(width, bits);
+        which = small(b, across, rough(height, bits), turns)?;
+        // The number of the group is in red and green.
+        if !webp_pixels::is_empty(&which, 0xff00_00ff) {
+            return None;
+        }
+    }
+    let used = numbered(&mut which);
+    let mut groups: Vec<Group> = Vec::new();
+    let mut entries: usize = 0;
+    for &has_use in &used {
+        // Making tables takes long for the few bits that it can take to ask for them.
+        turns.take(256)?;
+        let it = group(b, colours(cache))?;
+        if b.late > 8 {
+            return None;
+        }
+        let size = it.green.table.len().checked_add(it.red.table.len())?.checked_add(it.blue.table.len())?;
+        entries = entries.checked_add(size)?.checked_add(it.alpha.table.len())?.checked_add(it.far.table.len())?;
+        if entries > MOST {
+            return None;
+        }
+        // Programs skip the codes of a group that no tile has. Encoders leave those empty.
+        if !has_use && !is_nothing(&it) {
+            return None;
+        }
+        groups.push(it);
+    }
+    Some((Tiles { bits, across, which, groups }, cache))
+}
+/// Takes the numbers of groups out of the colours of a small picture. Whether each group up to the last one has a use.
+fn numbered(which: &mut Vec<u32>) -> Vec<bool> {
+    let mut used: Vec<bool> = Vec::new();
+    for n in which.iter_mut() {
+        *n = *n / 256 % 0x1_0000;
+        let i = *n as usize;
+        if i >= used.len() {
+            used.resize(i + 1, false);
+        }
+        if i < used.len() {
+            used[i] = true;
+        }
+    }
+    used
+}
+/// Whether all codes have nothing but the value 0.
+fn is_nothing(it: &Group) -> bool {
+    it.green.single() == Some(0) && it.red.single() == Some(0) && it.blue.single() == Some(0) && it.alpha.single() == Some(0)
+        && it.far.single() == Some(0)
+}
+/// Whether the codes give the same everywhere for alpha, which is 0 or 255, and with `all` 0 for red and blue.
+fn is_flat(list: &[Group], all: bool) -> bool {
+    for it in list {
+        if is_nothing(it) {
+            continue;
+        }
+        let n = it.alpha.single();
+        if n != Some(0) && n != Some(255) {
+            return false;
+        }
+        if all && (it.red.single() != Some(0) || it.blue.single() != Some(0)) {
+            return false;
+        }
+    }
+    true
+}
+/// Follows the codes of all pixels.
+fn follow(b: &mut Bits<'_>, tiles: &Tiles, cache: u32, width: usize, height: usize, turns: &mut Turns) -> Option<()>
+    requires { cache ≤ 11 }
+{
+    let pixels = width.checked_mul(height)?;
+    let known = 280 + colours(cache) as u32;
+    let tile = 1usize << tiles.bits;
+    let mut done: usize = 0;
+    let (mut x, mut y) = (0usize, 0usize);
+    let mut free: usize = 0;
+    let mut it = tiles.group(0, 0)?;
+    // size: .pixels - .done
+    'pixels: while done < pixels {
+        if x % tile == 0 {
+            it = tiles.group(x, y)?;
+        }
+        let left = pixels - done;
+        let mut count: usize = 1;
+        if it.free {
+            // All of the tile that is on this line.
+            let end = min(tile - x % tile, width.checked_sub(x)?);
+            count = min(if end > 0 { end } else { 1 }, left);
+            free = free.checked_add(1)?;
+        } else {
+            b.fill();
+            let n = it.green.next(b);
+            if n < 256 {
+                if !it.plain {
+                    it.red.next(b);
+                    b.fill();
+                    it.blue.next(b);
+                    it.alpha.next(b);
+                }
+            } else if n < 280 {
+                count = amount(b, n - 256);
+                b.fill();
+                let far = it.far.next(b);
+                let back = distance(amount(b, far), width)?;
+                if count == 0 || count > left || back > done {
+                    return None;
+                }
+            } else if n >= known {
+                return None;
+            }
+            if b.late > 8 {
+                return None;
+            }
+        }
+        done += count;
+        x = x.checked_add(count)?;
+        if x >= width {
+            y = y.checked_add(x.checked_div(width)?)?;
+            x = x.checked_rem(width)?;
+        }
+        if count > 1 && x % tile != 0 {
+            it = tiles.group(x, y)?;
+        }
+    }
+    turns.take(free)
+}
+fn min(a: usize, b: usize) -> usize
+    ensures { result ≡ min a b }
+{
+    if a < b { a } else { b }
+}
+/// The first so many bits, and zeros in the rest of the last byte.
+fn cut(d: &[u8], bits: usize) -> Vec<u8> {
+    let mut out = copy(part(d, 0, bits / 8));
+    if bits % 8 > 0 {
+        out.push(at(d, bits / 8) & ((1 << (bits % 8)) - 1));
+    }
+    out
+}
+/// What a picture is for.
+#[derive(Clone, Copy)]
+pub(crate) enum Use {
+    Plain,
+    /// It has an alpha of its own.
+    Clear,
+    /// It is the alpha of another picture.
+    Alpha,
+}
+/// The codes of a picture up to its last pixel. None if there are too few, if they can't be codes, or if they have
+/// something that no program looks at.
+pub(crate) fn ended(d: &[u8], width: u32, height: u32, what: Use, turns: &mut Turns) -> Option<Vec<u8>> {
+    let mut b = Bits { rest: d, hold: 0, n: 0, late: 0 };
+    let done = all(&mut b, width as usize, height as usize, what, turns);
+    let bits = b.used(d.len())?;
+    done?;
+    Some(cut(d, bits))
+}
+fn all(b: &mut Bits<'_>, width: usize, height: usize, what: Use, turns: &mut Turns) -> Option<()> {
+    let (width, changes) = changes(b, width, height, turns)?;
+    let (tiles, cache) = tiles(b, width, height, turns)?;
+    if cache > 11 {
+        return None;
+    }
+    let mut listed = false;
+    for it in &changes {
+        if it.kind == 3 {
+            listed = true;
+            // Without an alpha of its own, all colours have the same.
+            if let Use::Plain = what {
+                if !webp_pixels::are_only(&it.small, 0xff00_0000) {
+                    return None;
+                }
+            }
+        }
+    }
+    let alpha = match what {
+        Use::Plain => {
+            if !is_flat(&tiles.groups, false) {
+                return None;
+            }
+            false
+        }
+        Use::Clear => false,
+        Use::Alpha => true,
+    };
+    if !listed && (!alpha || is_flat(&tiles.groups, true)) {
+        return follow(b, &tiles, cache, width, height, turns);
+    }
+    // All pixels have to be made, to know which colours are used.
+    let count = width.checked_mul(height)?;
+    if count > 1 << 26 {
+        return None;
+    }
+    turns.take(count / 4)?;
+    let v = pixels(b, &tiles, cache, width, height, turns)?;
+    if webp_pixels::is_all_seen(v, changes, alpha)? { Some(()) } else { None }
+}

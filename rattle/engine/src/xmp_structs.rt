@@ -1,0 +1,497 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Structures and lists in XMP. Their fields are found one by one, so that rules for each apply. Then the values go back
+//! into the structure that they came from, which is what is shown.
+
+use crate::tags::capitalised;
+use crate::xmp::PathStep;
+use crate::xmp_tags::Draft;
+use crate::xmp_text::tag_name;
+use crate::{Et, Found, ORDER};
+use base::bytes::{after, cat, copy, cut, order, rcut};
+use base::numbers::count_text;
+use std::cmp::Ordering;
+use store::names::field;
+use store::{EMPTY, Field, Text, V};
+
+/// A tag whose value is a structure or a list.
+#[derive(Clone, Copy)]
+struct Top {
+    info: u32,
+    value: V,
+    /// The tag that holds it, if one of its values was found under the same definition.
+    tag: Option<u32>,
+    /// Where to put it among the other tags: in the place of its first value.
+    order: Option<i64>,
+}
+/// Where a value goes.
+#[derive(Clone, Copy)]
+enum Slot {
+    Whole(usize),
+    Member(u32, Text),
+    Item(u32, usize),
+}
+
+impl<'f> Et<'f> {
+    fn slot_value(&self, tops: &[Top], slot: Slot) -> V {
+        match slot {
+            Slot::Whole(i) => match tops.get(i) {
+                Some(top) => top.value,
+                None => V::Undef,
+            },
+            Slot::Member(h, key) => self.s.look(h, self.s.bytes(key)).unwrap_or(V::Undef),
+            Slot::Item(list, i) => self.s.item(list, i),
+        }
+    }
+    fn fill_slot(&mut self, tops: &mut Vec<Top>, slot: Slot, v: V) {
+        match slot {
+            Slot::Whole(i) => if let Some(top) = tops.get_mut(i) {
+                top.value = v;
+            },
+            Slot::Member(h, key) => self.s.insert(h, key, v),
+            Slot::Item(list, i) => {
+                self.s.set_item(list, i, v);
+            }
+        }
+    }
+    /// The list in a slot. Makes one if it isn't there. None if the slot holds something else.
+    fn list_in(&mut self, tops: &mut Vec<Top>, slot: Slot) -> Option<u32> {
+        match self.slot_value(tops, slot) {
+            V::Arr(list) => Some(list),
+            V::Undef => {
+                let list = self.s.add_list(Vec::new());
+                self.fill_slot(tops, slot, V::Arr(list));
+                Some(list)
+            }
+            _ => None,
+        }
+    }
+    /// Puts values back into the structures and lists that they came from.
+    pub(crate) fn restore_structs(&mut self, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let parts = std::mem::take(&mut self.xmp.parts);
+        let steps = std::mem::take(&mut self.xmp.steps);
+        let mut tops: Vec<Top> = Vec::new();
+        // By the number of a definition: its number in `tops`, plus one.
+        let mut places: Vec<u32> = Vec::new();
+        // Those that need a tag of their own, in order.
+        let mut own: Vec<usize> = Vec::new();
+        for &(n, from, count) in &parts {
+            let Some(found) = self.tag(n) else { continue };
+            let Some(path) = steps.get(from..from.saturating_add(count)) else { continue };
+            let Some(root) = self.root_of(found.info, path, depth) else { continue };
+            let i = place_in(&mut tops, &mut places, root);
+            let Some(&top) = tops.get(i) else { continue };
+            let had = top.value.is_def();
+            let error = self.place(&mut tops, i, path, found);
+            if error > 0 {
+                self.misplaced(found.info, error, depth);
+                if !had {
+                    self.fill_slot(&mut tops, Slot::Whole(i), V::Undef);
+                }
+            } else if root == found.info {
+                self.join_tags(&mut tops, i, n, found, had);
+            } else {
+                if top.order.is_none() {
+                    own.push(i);
+                    if let Some(top) = tops.get_mut(i) {
+                        top.order = Some(found.order);
+                    }
+                }
+                self.remove_tag(n);
+            }
+        }
+        'filled: for &top in &tops {
+            self.fill_gaps(top.value, depth);
+        }
+        'own: for &i in &own {
+            let Some(&top) = tops.get(i) else { continue };
+            let (true, Some(order)) = (top.value.is_def(), top.order) else { continue };
+            let tag = match top.tag {
+                Some(n) => Some(n),
+                None => self.found_tag(top.info, V::Str(EMPTY), depth),
+            };
+            if let Some(n) = tag {
+                if let Some(found) = self.tag(n) {
+                    self.set_tag(n, Found { value: top.value, order, both: None, ..found });
+                }
+            }
+        }
+    }
+    /// The definition of the tag that a path starts from.
+    fn root_of(&mut self, i: u32, path: &[PathStep], depth: usize) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let mut inner = false;
+        let mut names: u32 = 0;
+        let mut id = EMPTY;
+        for &step in path {
+            if let PathStep::Name(name) = step {
+                if names == 0 {
+                    id = name;
+                } else {
+                    inner = true;
+                }
+                names = 1;
+            }
+        }
+        if !inner {
+            return Some(i);
+        }
+        let t = self.s.info(i).table;
+        let id = self.s.copy(id);
+        if let Some(root) = self.first_info(t, &id) {
+            if self.s.has(root, field::Struct) {
+                return Some(root);
+            }
+            let message = cat(&[self.s.bytes(self.s.info(root).name), b" is not a structure!"]);
+            self.warn(&message, depth);
+            return None;
+        }
+        let g0 = self.s.meta(t).g0;
+        let mut g1 = if g0.len == 0 { copy(b"XMP") } else { self.s.copy(g0) };
+        let mut name = copy(&id);
+        if let Some((space, last)) = named(&id) {
+            let mut space = space;
+            // size: length .space
+            'marks: while let Some(rest) = after(space, b"XMP-") {
+                if rest.len() >= space.len() {
+                    break;
+                }
+                space = rest;
+            }
+            g1 = cat(&[&g1, b"-", &self.short_space(space)]);
+            name = copy(last);
+        }
+        let (id, name) = (self.s.keep(&id), self.s.keep(&tag_name(&name)));
+        let mut d = Draft { info: self.s.draft(t, id, name), fields: Vec::new() };
+        d.info.g1 = self.s.keep(&g1);
+        d.set(field::Struct, Field::I(-1));
+        Some(self.add_draft(t, &d, depth))
+    }
+    fn misplaced(&mut self, i: u32, error: usize, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let info = self.s.info(i);
+        let space = match self.s.field_text(i, field::Namespace) {
+            Some(space) => space,
+            None => self.s.meta(info.table).namespace,
+        };
+        let (space, id) = (self.s.copy(space), self.s.copy(info.id));
+        self.minor(&cat(&[b"Error ", &count_text(error), b" placing ", &space, b":", &id, b" in structure or list"]), depth - 1);
+    }
+    /// Puts a value where its path leads. Returns 0, or the number of ExifTool's error if something else is there.
+    fn place(&mut self, tops: &mut Vec<Top>, top: usize, path: &[PathStep], found: Found) -> usize {
+        let mut slot = Slot::Whole(top);
+        let mut hash = 0;
+        let mut i = 0;
+        // size: length .path - .i
+        'names: while i < path.len() {
+            let mut end = i + 1;
+            // inv: (.i < .end) × (.end ≤ length .path.now)
+            // size: length .path - .end
+            'items: while end < path.len() && is_item(path[end]) {
+                end += 1;
+            }
+            let last = end >= path.len();
+            if i > 0 {
+                let PathStep::Name(name) = path[i] else { return 0 };
+                let is_list = end > i + 1;
+                let name = self.member_name(name, if last && is_list { self.s.field_text(found.info, field::LangCode) } else { None });
+                slot = Slot::Member(hash, name);
+            }
+            let next = end;
+            // The translations of a text are a list in the file, but each is a tag by itself.
+            let count = end - i - 1;
+            let count = if last && count > 0 && self.s.has(found.info, field::LangAlt) { count - 1 } else { count };
+            let mut v = self.slot_value(tops, slot);
+            if count > 0 {
+                let Some(list) = self.list_in(tops, slot) else { return 2 };
+                let mut list = list;
+                let mut at = number_of(path, i + 1);
+                'inner: for k in 1..count {
+                    let inner = Slot::Item(list, at);
+                    list = match self.list_in(tops, inner) {
+                        Some(list) => list,
+                        None => {
+                            let new = self.s.add_list(Vec::new());
+                            self.fill_slot(tops, inner, V::Arr(new));
+                            new
+                        }
+                    };
+                    at = number_of(path, i.saturating_add(1).saturating_add(k));
+                }
+                slot = Slot::Item(list, at);
+                v = self.slot_value(tops, slot);
+                if !is_hash(v) {
+                    v = V::Undef;
+                }
+            }
+            match v {
+                V::Hash(h) => hash = h,
+                V::Undef => {
+                    if last {
+                        self.fill_slot(tops, slot, found.value);
+                        return 0;
+                    }
+                    let new = self.s.hash();
+                    self.fill_slot(tops, slot, new);
+                    let V::Hash(h) = new else { return 0 };
+                    hash = h;
+                }
+                _ => return 3,
+            }
+            i = next;
+        }
+        0
+    }
+    /// The name of a field in a structure, from its place in a path.
+    fn member_name(&mut self, step: Text, language: Option<Text>) -> Text {
+        let t = self.s.copy(step);
+        let mut name = match named(&t) {
+            Some((space, last)) => cat(&[b"XMP-", &self.short_space(space), b":", &capitalised(last)]),
+            None => capitalised(&t),
+        };
+        if let Some(l) = language {
+            name.push(b'-');
+            name.extend_from_slice(self.s.bytes(l));
+        }
+        self.s.keep(&name)
+    }
+    /// Lets one tag have the list that several were found for: the one whose key comes first.
+    fn join_tags(&mut self, tops: &mut Vec<Top>, i: usize, n: u32, found: Found, had: bool) {
+        let Some(&top) = tops.get(i) else { return };
+        let mut found = found;
+        if let (Some(old), true) = (top.tag, had) {
+            if let Some(first) = self.tag(old) {
+                let before = first.order < found.order;
+                if let Ordering::Less = order(self.s.bytes(first.key), self.s.bytes(found.key)) {
+                    if !before {
+                        self.set_tag(old, Found { order: found.order, ..first });
+                    }
+                    self.remove_tag(n);
+                    return;
+                }
+                if before {
+                    found.order = first.order;
+                }
+                self.remove_tag(old);
+            }
+        }
+        self.set_tag(n, Found { value: top.value, both: None, ..found });
+        if let Some(top) = tops.get_mut(i) {
+            top.tag = Some(n);
+        }
+    }
+    /// Items of a list that are missing become empty texts.
+    fn fill_gaps(&mut self, v: V, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        match v {
+            V::Arr(list) => {
+                'gaps: for i in 0..self.s.list(list).len() {
+                    let x = self.s.item(list, i);
+                    if x.is_def() {
+                        self.fill_gaps(x, depth);
+                    } else {
+                        self.s.set_item(list, i, V::Str(EMPTY));
+                    }
+                }
+            }
+            V::Hash(h) => {
+                'members: for &(_, x) in &self.s.copy_members(h) {
+                    self.fill_gaps(x, depth);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- Fields as tags
+
+    /// Adds a tag for every field of a structure, so that "ArtworkOrObject" gets "ArtworkTitle" and so on. Returns how
+    /// many are new.
+    pub(crate) fn flatten(&mut self, t: u32, id: &[u8], depth: usize) -> usize {
+        if depth == 0 {
+            return 0;
+        }
+        let depth = depth - 1;
+        let Some(i) = self.first_info(t, id) else { return 0 };
+        // Leaves a mark that it was done, under an ID that no property can have.
+        let done = cat(&[b"\0flat ", id]);
+        if self.first_info(t, &done).is_some() {
+            return 0;
+        }
+        let done = self.s.keep(&done);
+        let done = Draft { info: self.s.draft(t, done, EMPTY), fields: Vec::new() };
+        self.add_draft(t, &done, depth);
+        let Some(structure) = self.struct_of(i) else { return 0 };
+        let flat = self.s.copy(self.flat_name(i));
+        let mut count: usize = 0;
+        for &name in &self.s.struct_fields(structure) {
+            if !self.work(100, depth) {
+                break;
+            }
+            let own_id = self.s.copy(name);
+            let Some(f) = self.s.struct_field(structure, &own_id) else { continue };
+            let is_struct = self.s.has(f, field::Struct);
+            if self.s.has(f, field::LangCode) || (is_struct && self.s.has(i, field::NoSubStruct)) {
+                continue;
+            }
+            let own_name = capitalised(&own_id);
+            let flat_id = cat(&[id, &own_name]);
+            let mut d = self.draft_of(f);
+            match self.first_info(t, &flat_id) {
+                Some(old) => {
+                    if !self.s.has(old, field::Flat) && self.s.has(old, field::NotFlat) {
+                        continue;
+                    }
+                    let own = d;
+                    d = self.draft_of(old);
+                    'fields: for &(k, x) in &own.fields {
+                        if k != field::Name && !d.has(k) {
+                            d.fields.push((k, x));
+                        }
+                    }
+                    d.remove(field::List);
+                    d.remove(field::Flat);
+                }
+                None => {
+                    let own = match self.s.field_text(f, field::FlatName) {
+                        Some(n) => self.s.copy(n),
+                        None => own_name,
+                    };
+                    d.info.name = self.s.keep(&cat(&[&flat, &own]));
+                    if d.has(field::FlatName) {
+                        d.set(field::FlatName, Field::S(d.info.name));
+                    }
+                    d.remove(field::Description);
+                    count = count.saturating_add(1);
+                }
+            }
+            if self.s.has(f, field::List) || self.s.has(i, field::List) {
+                d.set(field::List, self.s.field(f, field::List).unwrap_or(Field::Value(V::Int(1))));
+            }
+            d.info.id = self.s.keep(&flat_id);
+            self.move_to(&mut d, t);
+            self.add_draft(t, &d, depth);
+            if d.has(field::Struct) && flat_id.len() < 250 {
+                count = count.saturating_add(self.flatten(t, &flat_id, depth));
+            }
+        }
+        count
+    }
+    // ---- Converting
+
+    /// Converts every value inside a structure.
+    pub(crate) fn convert_struct(&mut self, i: u32, v: V, print: bool, depth: usize) -> V {
+        if depth == 0 {
+            return v;
+        }
+        let id = self.s.copy(self.s.info(i).id);
+        self.convert_field(i, v, print, &id, depth - 1)
+    }
+    /// `id` is what the flat tag for this field has as its ID.
+    fn convert_field(&mut self, i: u32, v: V, print: bool, id: &[u8], depth: usize) -> V {
+        if depth == 0 {
+            return v;
+        }
+        let depth = depth - 1;
+        match v {
+            V::Hash(h) => {
+                let t = self.s.info(i).table;
+                let all = self.s.copy_members(h);
+                let out = self.s.hash();
+                let V::Hash(new) = out else { return out };
+                'members: for &(k, x) in &all {
+                    let key = self.s.copy(k);
+                    if key.as_slice() == ORDER {
+                        self.s.insert(new, k, x);
+                        continue;
+                    }
+                    let mut sub = cat(&[id, &capitalised(&key)]);
+                    let mut flat = self.first_info(t, &sub);
+                    if flat.is_none() {
+                        if let Some(rest) = after(&key, b"XMP-") {
+                            if let (space, Some(name)) = cut(rest, b':') {
+                                sub = cat(&[space, b":", id, &capitalised(name)]);
+                                flat = self.first_info(t, &sub);
+                            }
+                        }
+                    }
+                    let x = self.convert_field(flat.unwrap_or(i), x, print, &sub, depth);
+                    if x.is_def() {
+                        self.s.insert(new, k, x);
+                    }
+                }
+                out
+            }
+            V::Arr(list) => {
+                let mut out = Vec::new();
+                'items: for &x in &self.s.copy_list(list) {
+                    let x = self.convert_field(i, x, print, id, depth);
+                    if x.is_def() {
+                        out.push(x);
+                    }
+                }
+                self.s.arr(out)
+            }
+            _ => {
+                let name = self.s.info(i).name;
+                let plain = self.convert(i, name, v, false, depth);
+                if print && plain.is_def() { self.convert(i, name, plain, true, depth) } else { plain }
+            }
+        }
+    }
+}
+/// Where a definition has its value in `tops`. Adds it if it isn't there.
+fn place_in(tops: &mut Vec<Top>, places: &mut Vec<u32>, info: u32) -> usize {
+    let at = info as usize;
+    if places.len() <= at {
+        places.resize(at.saturating_add(1), 0);
+    }
+    if let Some(&n) = places.get(at) {
+        if n > 0 {
+            return (n - 1) as usize;
+        }
+    }
+    let i = tops.len();
+    tops.push(Top { info, value: V::Undef, tag: None, order: None });
+    if let Some(x) = places.get_mut(at) {
+        if i < 0xffff_ffff {
+            *x = i as u32 + 1;
+        }
+    }
+    i
+}
+/// The namespace and the name of a property, if it has both.
+fn named(id: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (space, name) = rcut(id, b':')?;
+    if space.is_empty() || name.is_empty() { None } else { Some((space, name)) }
+}
+fn is_item(step: PathStep) -> bool {
+    match step {
+        PathStep::Item(_) => true,
+        _ => false,
+    }
+}
+fn number_of(path: &[PathStep], i: usize) -> usize {
+    match path.get(i) {
+        Some(&PathStep::Item(n)) => n,
+        _ => 0,
+    }
+}
+fn is_hash(v: V) -> bool {
+    match v {
+        V::Hash(_) => true,
+        _ => false,
+    }
+}

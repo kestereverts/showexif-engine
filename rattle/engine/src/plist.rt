@@ -1,0 +1,465 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Apple property lists, as XML and in binary form.
+
+use crate::services::{base64, guid_text};
+use crate::xmp::Parser;
+use crate::xmp_tags::Draft;
+use crate::xmp_text::{tag_name, unescape, xmp_date};
+use crate::{Dir, Et, Lookup};
+use base::bytes::{after, at, byte, cat, copy, exact, hex_value, is_digit, is_letter, tail, without_end};
+use base::floats::{from_bits, from_single_bits};
+use base::numbers::count_text;
+use store::names::{field, function, native, table};
+use store::{Conv, EMPTY, Field, Function, V};
+
+/// How deeply objects may be nested.
+const LEVELS: usize = 50;
+/// How many objects to read. A damaged list can refer to itself.
+const OBJECTS: usize = 100_000;
+/// How much text the objects of a list may have, for each byte that it takes in the file, and a million more. Real ones
+/// share few texts.
+const TEXT: usize = 64;
+
+const DEEP: &[u8] = b"Possible deep recursion while parsing PLIST";
+
+/// Stands for a number that is too large for any list.
+const NO_OBJECT: usize = 0x7fff_ffff;
+
+/// A binary list.
+#[derive(Drop)]
+struct Reader<'a> {
+    d: &'a [u8],
+    /// Where each object is, as numbers of `offset_size` bytes.
+    offsets: &'a [u8],
+    offset_size: usize,
+    /// How many bytes the number of an object takes.
+    ref_size: usize,
+    left: usize,
+    /// How many bytes of text may still be copied.
+    room: usize,
+    /// Whether the last value had a date in it.
+    dated: bool,
+}
+impl<'a> Reader<'a> {
+    /// The number of an object, from a list of them that starts at `from`.
+    fn reference(&self, from: usize, i: usize) -> usize {
+        match exact(self.d, from.saturating_add(i.saturating_mul(self.ref_size)), self.ref_size) {
+            Some(b) => number(b).unwrap_or(NO_OBJECT),
+            None => NO_OBJECT,
+        }
+    }
+    /// Whether all objects in a list of numbers exist.
+    fn has_all(&self, from: usize, count: usize) -> bool {
+        for i in 0..count {
+            if self.reference(from, i).saturating_mul(self.offset_size) >= self.offsets.len() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_plist(&mut self, dir: &Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let d = dir.bytes();
+        if d.starts_with(b"<") && self.process_xml(dir, t, true, depth) {
+            return true;
+        }
+        // In a directory of EXIF, ExifTool looks at the start of the file here, which is no list.
+        if dir.raf.is_some() {
+            return false;
+        }
+        if d.starts_with(b"{\"") {
+            return self.process_json(d, table::JSON_Main, depth);
+        }
+        if !d.starts_with(b"bplist0") {
+            return false;
+        }
+        // This only counts for a document in the file.
+        self.set_file_type(Some(b"PLIST"), Some(b"application/x-plist"), depth);
+        let group = self.set_group1;
+        self.set_group1 = Some(self.s.keep(b"PLIST"));
+        if !self.binary_plist(d, Some(t), depth).is_def() {
+            self.fail(b"Error reading binary PLIST file", depth);
+        }
+        self.set_group1 = group;
+        true
+    }
+
+    // ---- As XML
+
+    /// Handles an element without others in it: a key, or the value of the last key.
+    pub(crate) fn found_in_list(&mut self, p: &mut Parser, t: u32, raw: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let level = p.props.len();
+        let Some(&prop) = p.props.last() else { return };
+        let kind = self.s.copy(prop.full);
+        let text = unescape(raw);
+        if kind.as_slice() == b"key" {
+            let key = self.s.keep(&text);
+            // The outer keys are in plist/dict/key. Each further level has one more.
+            if level <= 3 {
+                p.keys.clear();
+            } else {
+                p.keys.resize(level - 3, EMPTY);
+            }
+            p.keys.push(key);
+            return;
+        }
+        if p.keys.is_empty() {
+            return;
+        }
+        let value = match kind.as_slice() {
+            b"data" => {
+                let data = match unhex(&text) {
+                    Some(data) => data,
+                    None => base64(&text),
+                };
+                let v = self.s.text(&data);
+                self.s.cell(v)
+            }
+            b"date" => self.s.text(&xmp_date(&text, false)),
+            b"true" => self.s.text(b"True"),
+            b"false" => self.s.text(b"False"),
+            _ => self.s.text(&text),
+        };
+        let mut tag = Vec::new();
+        let mut first = true;
+        for &key in &p.keys {
+            if !first {
+                tag.push(b'/');
+            }
+            first = false;
+            tag.extend_from_slice(self.s.bytes(key));
+        }
+        if self.work_on_name(tag.len(), depth) {
+            let known = self.first_info(t, &tag);
+            self.found_plist(t, known, &tag, value, kind.as_slice() == b"date", depth);
+        }
+    }
+    /// Stores the value for a path of keys. `known` is its definition, if there is one.
+    fn found_plist(&mut self, t: u32, known: Option<u32>, tag: &[u8], value: V, dated: bool, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let i = match known {
+            Some(i) => i,
+            None => {
+                let (id, name) = (self.s.keep(tag), self.s.keep(&tag_name(&words(tag))));
+                let mut d = Draft { info: self.s.draft(t, id, name), fields: Vec::new() };
+                d.set(field::List, Field::Value(V::Int(1)));
+                if dated {
+                    // It changes no date. But nothing is left of an empty list after it.
+                    let same = self.s.function(Function::Native(native::ConvertDateTime));
+                    d.set(field::PrintConv, Field::C(Conv::Func(same)));
+                }
+                self.add_draft(t, &d, depth)
+            }
+        };
+        // Values make a list only if they follow each other.
+        if let Some(last) = self.xmp.last {
+            if last != i {
+                self.drop_list_tag(last);
+            }
+        }
+        self.xmp.last = Some(i);
+        if self.s.has(i, field::SubDirectory) {
+            let bytes = self.s.text_of(self.s.deref(value));
+            let mut dir = Dir::new(&bytes);
+            dir.relative = true;
+            self.handle_info(i, dir, t, depth);
+        } else {
+            self.found_tag(i, value, depth);
+        }
+    }
+
+    // ---- In binary form
+
+    /// Reads a binary list. With a table, its values become tags. Without one, they are returned.
+    pub(crate) fn binary_plist(&mut self, d: &[u8], t: Option<u32>, depth: usize) -> V {
+        if depth == 0 || d.len() < 40 {
+            return V::Undef;
+        }
+        let depth = depth - 1;
+        let end = tail(d, d.len() - 32);
+        let (offset_size, ref_size) = (at(end, 6) as usize, at(end, 7) as usize);
+        if !is_size(offset_size) || !is_size(ref_size) {
+            return V::Undef;
+        }
+        let (Some(count), Some(top), Some(start)) = (number_at(end, 8), number_at(end, 16), number_at(end, 24)) else { return V::Undef };
+        if top >= count || count > d.len() {
+            return V::Undef;
+        }
+        let Some(offsets) = exact(d, start, count.saturating_mul(offset_size)) else { return V::Undef };
+        let mut r = Reader { d, offsets, offset_size, ref_size, left: OBJECTS, room: d.len().saturating_mul(TEXT).saturating_add(1_000_000), dated: false };
+        self.object(&mut r, top, t, None, 0, depth).unwrap_or(V::Undef)
+    }
+    /// Reads an object by its number. `parent` is the path of keys to it.
+    fn object(&mut self, r: &mut Reader<'_>, i: usize, t: Option<u32>, parent: Option<&[u8]>, level: usize, depth: usize) -> Option<V> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let offset = exact(r.offsets, i.saturating_mul(r.offset_size), r.offset_size)?;
+        let mut from = number(offset)?;
+        let mark = byte(r.d, from)?;
+        from = from.saturating_add(1);
+        if r.left == 0 {
+            return None;
+        }
+        r.left -= 1;
+        if level > LEVELS {
+            self.warn(DEEP, depth);
+            return None;
+        }
+        let kind = mark >> 4;
+        let mut size = (mark & 15) as usize;
+        match kind {
+            0 => return self.constant(size),
+            1 | 2 | 3 => {
+                r.dated = r.dated || kind == 3;
+                return self.number_object(r.d, from, kind, size, depth);
+            }
+            8 => {
+                let b = exact(r.d, from, size.saturating_add(1))?;
+                return Some(self.unique_id(b));
+            }
+            _ => {}
+        }
+        if size == 15 {
+            // Its size is an object too, which follows.
+            let kind = byte(r.d, from)?;
+            if kind < 0x10 || kind > 0x13 {
+                return None;
+            }
+            let bytes = 1usize << (kind & 3);
+            size = number(exact(r.d, from.saturating_add(1), bytes)?)?;
+            from = from.saturating_add(1).saturating_add(bytes);
+        }
+        match kind {
+            4 | 5 => {
+                let b = exact(r.d, from, size)?;
+                if !self.has_room(r, b.len(), depth) {
+                    return None;
+                }
+                let v = self.s.text(b);
+                Some(if kind == 4 { self.s.cell(v) } else { v })
+            }
+            6 => {
+                let b = exact(r.d, from, size.checked_mul(2)?)?;
+                if !self.has_room(r, b.len(), depth) {
+                    return None;
+                }
+                let text = self.decode(b, b"UTF16", b"MM", b"UTF8", depth);
+                Some(self.s.text(&text))
+            }
+            10 | 12 => {
+                exact(r.d, from, size.checked_mul(r.ref_size)?)?;
+                if !r.has_all(from, size) {
+                    return Some(V::Int(0));
+                }
+                let mut items = Vec::new();
+                'items: for k in 0..size {
+                    if r.left == 0 {
+                        break;
+                    }
+                    let item = r.reference(from, k);
+                    if let Some(v) = self.object(r, item, t, parent, level + 1, depth) {
+                        if !is_dict(v) {
+                            items.push(v);
+                        }
+                    }
+                }
+                Some(self.s.arr(items))
+            }
+            13 => self.dict(r, from, size, t, parent, level, depth),
+            _ => None,
+        }
+    }
+    fn dict(&mut self, r: &mut Reader<'_>, from: usize, size: usize, t: Option<u32>, parent: Option<&[u8]>, level: usize, depth: usize) -> Option<V> {
+        if depth == 0 || level > LEVELS {
+            return None;
+        }
+        let depth = depth - 1;
+        exact(r.d, from, size.checked_mul(2)?.checked_mul(r.ref_size)?)?;
+        if !r.has_all(from, size.checked_mul(2)?) {
+            return Some(V::Int(0));
+        }
+        if let Some(p) = parent {
+            if p.len() > 1000 {
+                self.warn(DEEP, depth);
+                return None;
+            }
+        }
+        let out = self.s.hash();
+        let V::Hash(h) = out else { return None };
+        'members: for k in 0..size {
+            // One that can't be read is passed over.
+            let Some(key) = self.object(r, r.reference(from, k), None, None, level + 1, depth) else { continue };
+            let key = self.s.text_of(key);
+            if key.is_empty() {
+                continue;
+            }
+            let tag = match parent {
+                Some(p) => cat(&[p, b"/", &key]),
+                None => copy(&key),
+            };
+            let value = r.reference(from, size.saturating_add(k));
+            r.dated = false;
+            let Some(v) = self.object(r, value, t, Some(&tag), level + 1, depth) else { continue };
+            match t {
+                None => self.s.put(h, &field_name(&key, k), v),
+                Some(t) => if !is_dict(v) && self.has_room(r, tag.len(), depth) {
+                    let known = match self.tag_info(t, &tag, None, b"", 0, depth) {
+                        Lookup::Definition(i) => Some(i),
+                        _ => None,
+                    };
+                    self.found_plist(t, known, &tag, v, r.dated, depth);
+                },
+            }
+        }
+        Some(out)
+    }
+    /// Counts text that is copied from a list. False once it has too much, which it can have by referring to the same
+    /// text over and over.
+    fn has_room(&mut self, r: &mut Reader<'_>, size: usize, depth: usize) -> bool {
+        if depth == 0 || size > r.room {
+            return false;
+        }
+        r.room -= size;
+        self.spend(size, depth - 1)
+    }
+    fn constant(&mut self, which: usize) -> Option<V> {
+        let name: &[u8] = match which {
+            0 => b"<null>",
+            8 => b"True",
+            9 => b"False",
+            15 => b"<fill>",
+            _ => return None,
+        };
+        Some(self.s.text(name))
+    }
+    /// A whole number, a float or a date.
+    fn number_object(&mut self, d: &[u8], from: usize, kind: u8, size: usize, depth: usize) -> Option<V> {
+        if depth == 0 || size > 3 {
+            return None;
+        }
+        let depth = depth - 1;
+        if kind == 1 {
+            // ExifTool takes all as positive.
+            let bytes = if size == 0 { 1 } else if size == 1 { 2 } else if size == 2 { 4 } else { 8 };
+            return Some(self.whole_number(unsigned(exact(d, from, bytes)?)));
+        }
+        let n = match size {
+            2 => from_single_bits(base::bytes::u32_at(d, from, true)?),
+            3 => from_bits(base::bytes::u64_at(d, from, true)?),
+            _ => return None,
+        };
+        if kind == 2 {
+            return Some(V::Num(n));
+        }
+        // Dates count from 2001: 11,323 days after 1970.
+        let mut args = Vec::new();
+        args.push(V::Num(n + 978307200.0));
+        args.push(V::Int(1));
+        Some(self.call(function::ConvertUnixTime, args, depth))
+    }
+    fn unique_id(&mut self, b: &[u8]) -> V {
+        if b.len() <= 4 || b.len() == 8 {
+            return self.whole_number(unsigned(b));
+        }
+        if b.len() == 16 {
+            return self.s.text(&guid_text(b));
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"0x");
+        for &x in b {
+            base::numbers::push_based(&mut out, x as u64, 16, 2, false);
+        }
+        self.s.text(&out)
+    }
+}
+fn is_size(n: usize) -> bool {
+    n == 1 || n == 2 || n == 3 || n == 4 || n == 8
+}
+fn is_dict(v: V) -> bool {
+    match v {
+        V::Hash(_) => true,
+        _ => false,
+    }
+}
+/// The number that these bytes are. If there are more than 8, the last ones count.
+fn unsigned(b: &[u8]) -> u64 {
+    let mut n: u64 = 0;
+    for &x in b {
+        n = ((n & 0xff_ffff_ffff_ffff) << 8) | x as u64;
+    }
+    n
+}
+/// The same as a size or a position. None if nothing in a file can be that large.
+fn number(b: &[u8]) -> Option<usize> {
+    let n = unsigned(b);
+    if n <= 0x7fff_ffff { Some(n as usize) } else { None }
+}
+fn number_at(d: &[u8], from: usize) -> Option<usize> {
+    number(exact(d, from, 8)?)
+}
+/// Data as hexadecimal digits. None if it isn't that.
+fn unhex(t: &[u8]) -> Option<Vec<u8>> {
+    if t.is_empty() || t.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut high = None;
+    for &b in t {
+        if !is_digit(b) && !(b >= b'a' && b <= b'f') {
+            return None;
+        }
+        let digit = hex_value(b)? & 15;
+        match high {
+            None => high = Some(digit),
+            Some(h) => {
+                out.push((h << 4) | digit);
+                high = None;
+            }
+        }
+    }
+    Some(out)
+}
+/// The path of keys as words: with a capital after anything that is no letter.
+fn words(tag: &[u8]) -> Vec<u8> {
+    let mut t = tag;
+    // size: length .t
+    'outer: while let Some(rest) = after(t, b"MetaDataList//") {
+        if rest.len() >= t.len() {
+            break;
+        }
+        t = rest;
+    }
+    t = without_end(t, b"//name");
+    let mut out = Vec::with_capacity(t.len());
+    let mut up = false;
+    for &b in t {
+        out.push(if up { b.to_ascii_uppercase() } else { b });
+        up = !is_letter(b);
+    }
+    out
+}
+/// The name of a structure's field for a key: the key itself if it can be one.
+fn field_name(key: &[u8], i: usize) -> Vec<u8> {
+    for &b in key {
+        if !is_letter(b) && !is_digit(b) && b != b'-' && b != b'_' {
+            return cat(&[b"Tag", &count_text(i)]);
+        }
+    }
+    if is_letter(at(key, 0)) || at(key, 0) == b'_' { copy(key) } else { cat(&[b"_", key]) }
+}

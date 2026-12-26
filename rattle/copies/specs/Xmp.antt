@@ -1,0 +1,29 @@
+-- The statement of how a picture was made. The words come from the list in the code.
+from RattleGenerated.Prelude use List, None, Option, Some, [], cond, eqb, ℕ, ◌++◌, ◌∷◌
+from Rattle.base.specs use text_of
+from Rattle.copies.types use
+    about-About as About, about-SOURCES as SOURCES, about-Source as Source, xmp-END as END, xmp-START as START
+from text.TextBytes use bytes
+
+abbrev pub address : (style : ℕ) → List ℕ
+address style =
+    cond (eqb style 1) (bytes "http://cv.iptc.org/newscodes/digitalsourcetype/") []
+      ++ cond (eqb style 2) (bytes "https://cv.iptc.org/newscodes/digitalsourcetype/") []
+
+abbrev pub field : (name : List ℕ) → Option Source → List ℕ
+field name None = []
+field name (Some it) =
+    bytes "  <Iptc4xmpExt:" ++ (name ++ (bytes ">" ++ (address it.style ++ (text_of SOURCES it.word
+      ++ (bytes "</Iptc4xmpExt:" ++ (name ++ [ 62, 10 ]))))))
+
+abbrev pub fields : (picture file : Option Source) → List ℕ
+fields picture file = field (bytes "DigitalSourceType") picture ++ field (bytes "DigitalSourceFileType") file
+
+-- Empty if there is nothing to say.
+abbrev pub around : (picture file : Option Source) → List ℕ
+around None None = []
+around (Some it) file = START ++ (fields (Some it) file ++ END)
+around None (Some it) = START ++ (fields None (Some it) ++ END)
+
+abbrev pub statement : About → List ℕ
+statement it = around it.picture it.file

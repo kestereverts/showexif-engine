@@ -1,0 +1,889 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Perl's own functions, substitution and calls.
+
+use crate::named::is_gap;
+use crate::vm::{last, length, position, text_length};
+use crate::{Et, Flow, Frame};
+use base::bytes::{at, cat, find_from, is_digit, is_letter, part, rfind, tail, trim};
+use base::floats::{F, Number, is_finite, to_int};
+use store::code::Node;
+use store::names::{builtin as b, op};
+use store::{Notes, Text, V};
+
+fn die<T>(message: &'static [u8]) -> Result<T, Flow> {
+    Err(Flow::Die(message))
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn substitute(&mut self, n: Node, f: Frame, depth: usize) -> Result<V, Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let target = self.s.operand(n, 0);
+        let v = self.ev(target, f, depth)?;
+        let t = self.s.str(v);
+        let p = self.ev(self.s.operand(n, 1), f, depth)?;
+        let p = self.s.text_of(p);
+        let re = self.regex(&p, n.x);
+        let by = self.s.operand(n, 2);
+        let len = text_length(t);
+        let mut out = Vec::new();
+        let mut done = 0;
+        let mut from = 0;
+        let mut count: i64 = 0;
+        // size: (.len + 1) - .from
+        'all: while from <= len {
+            if !self.find(re, t, from) {
+                break;
+            }
+            let Some((a, z)) = self.matched.group(0) else { break };
+            count = count.wrapping_add(1);
+            self.capture(t);
+            out.extend_from_slice(self.s.bytes(self.s.slice(t, done, a.saturating_sub(done))));
+            let v = self.ev(by, f, depth)?;
+            self.s.push_text(&mut out, v);
+            done = z;
+            let next = if a == z { z.saturating_add(1) } else { z };
+            from = if next > from { next } else { from.saturating_add(1) };
+            if n.x & regex::GLOBAL == 0 {
+                break;
+            }
+        }
+        if count == 0 {
+            return Ok(if n.x & regex::RETURN != 0 { V::Str(t) } else { V::bool(false) });
+        }
+        out.extend_from_slice(self.s.bytes(self.s.slice(t, done, len)));
+        let new = self.s.text(&out);
+        if n.x & regex::RETURN != 0 {
+            return Ok(new);
+        }
+        self.store(target, f, new, depth)?;
+        Ok(V::Int(count))
+    }
+    pub(crate) fn transliterate(&mut self, n: Node, f: Frame, depth: usize) -> Result<V, Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let target = self.s.operand(n, 0);
+        let v = self.ev(target, f, depth)?;
+        let t = self.s.str(v);
+        let from = self.s.text_of(self.s.operand(n, 1).value);
+        let to = self.s.text_of(self.s.operand(n, 2).value);
+        let (new, count) = translate(self.s.bytes(t), &from, &to, n.x);
+        let is_same = self.s.is(t, &new);
+        let new = self.s.text(&new);
+        if n.x & 8 != 0 {
+            return Ok(new);
+        }
+        if !is_same {
+            self.store(target, f, new, depth)?;
+        }
+        Ok(V::Int(count))
+    }
+
+    // ---- Calls
+
+    pub(crate) fn invoke(&mut self, n: Node, f: Frame, list: bool, out: &mut Vec<V>, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let before = self.loans.len();
+        let r = self.invoke_inner(n, f, list, out, depth);
+        // References to items of arrays that were passed: what the function did to them goes back.
+        // size: length .self.loans
+        'loans: while self.loans.len() > before {
+            let Some((a, i, c)) = self.loans.pop() else { break };
+            if i < self.s.list(a).len() {
+                let v = self.s.load(c);
+                self.s.set_item(a, i, v);
+            }
+        }
+        r
+    }
+    fn invoke_inner(&mut self, n: Node, f: Frame, list: bool, out: &mut Vec<V>, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let mut args = Vec::new();
+        if n.op == op::callref {
+            let V::Code(code) = self.ev(self.s.operand(n, 0), f, depth)? else { return die(b"Not a CODE reference") };
+            'called: for i in 1..n.count {
+                self.evl(self.s.operand(n, i), f, &mut args, depth)?;
+            }
+            return self.call_code(code, args, list, out, depth);
+        }
+        for i in 0..n.count {
+            self.evl(self.s.operand(n, i), f, &mut args, depth)?;
+        }
+        if n.op == op::native {
+            return self.run_native(n.x, args, list, out, depth);
+        }
+        let code = self.s.code(n.x);
+        let args = self.s.add_list(args);
+        self.call_list(store::Function::Compiled(n.x), args, list, out, depth)?;
+        if code.by_reference {
+            let items = self.s.copy_list(args);
+            let mut next = 0;
+            'back: for i in 0..n.count {
+                let one = self.s.operand(n, i);
+                match one.op {
+                    op::lexs | op::topic | op::index | op::elem | op::lexa | op::derefa | op::list => {
+                        self.assign_list(one, f, &items, &mut next, depth)?
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Calls a function that is written here. It may fail as Perl's own do.
+    pub(crate) fn run_native(&mut self, id: u32, args: Vec<V>, list: bool, out: &mut Vec<V>, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        self.failed = None;
+        self.native(id, args, list, out, depth - 1);
+        match self.failed {
+            Some(e) => {
+                self.failed = None;
+                die(e)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// The part of a text of this length that `substr` means: its start and its end.
+    pub(crate) fn substr_range(&mut self, len: usize, n: Node, f: Frame, depth: usize) -> Result<(usize, usize), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let from = self.ev(self.s.operand(n, 1), f, depth)?;
+        self.as_number(from, b"substr");
+        let from = self.s.int(from);
+        let len = length(len);
+        let from = if from < 0 {
+            least(len.saturating_add(from), 0)
+        } else if from < len {
+            from
+        } else {
+            len
+        };
+        let mut to = len;
+        if n.count > 2 {
+            let v = self.ev(self.s.operand(n, 2), f, depth)?;
+            if v.is_def() {
+                self.as_number(v, b"substr");
+                let v = self.s.int(v);
+                if v < 0 {
+                    to = least(len.saturating_add(v), from);
+                } else if from.saturating_add(v) < len {
+                    to = from.saturating_add(v);
+                }
+            }
+        }
+        Ok((base::bytes::size(from), base::bytes::size(to)))
+    }
+    /// An argument, or `$_` without one.
+    fn argument(&mut self, n: Node, i: u32, f: Frame, depth: usize) -> Result<V, Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        if i < n.count { self.ev(self.s.operand(n, i), f, depth - 1) } else { Ok(self.topic) }
+    }
+    /// All arguments from `from` on, as one list.
+    fn arguments(&mut self, n: Node, from: u32, f: Frame, depth: usize) -> Result<Vec<V>, Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let mut out = Vec::new();
+        for i in from..n.count {
+            self.evl(self.s.operand(n, i), f, &mut out, depth - 1)?;
+        }
+        Ok(out)
+    }
+
+    /// The functions that return a list.
+    pub(crate) fn builtin_list(&mut self, n: Node, f: Frame, out: &mut Vec<V>, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let first = self.s.operand(n, 0);
+        match n.x {
+            b::split => return self.split(n, f, out, depth),
+            b::unpack => {
+                let t = self.ev(first, f, depth)?;
+                let t = self.s.text_of(t);
+                let d = self.argument(n, 1, f, depth)?;
+                let d = self.s.text_of(d);
+                return match self.s.unpack(&t, &d, out) {
+                    Ok(()) => Ok(()),
+                    Err(e) => die(e),
+                };
+            }
+            b::reverse => {
+                let items = self.arguments(n, 0, f, depth)?;
+                let mut i = items.len();
+                // inv: .i ≤ length .items
+                // size: .i
+                'items: while i > 0 {
+                    i -= 1;
+                    out.push(items[i]);
+                }
+                return Ok(());
+            }
+            b::keys | b::values => {
+                if first.op == op::lexa || first.op == op::derefa {
+                    let a = self.array(first, f, depth)?;
+                    'places: for i in 0..self.s.list(a).len() {
+                        out.push(V::size(i));
+                    }
+                    return Ok(());
+                }
+                match self.hash(first, f, depth)? {
+                    V::Hash(h) => {
+                        'each_member: for &(k, v) in self.s.members(h) {
+                            out.push(if n.x == b::keys { V::Str(k) } else { v });
+                        }
+                    }
+                    V::Host(k) => {
+                        'names: for &k in &self.host_keys(k) {
+                            out.push(V::Str(k));
+                        }
+                    }
+                    _ => {}
+                }
+                return Ok(());
+            }
+            b::splice => return self.splice(n, f, out, depth),
+            b::gmtime | b::localtime => {
+                let mut t: F = 0.0;
+                if n.count > 0 {
+                    let v = self.ev(first, f, depth)?;
+                    self.as_number(v, b"gmtime");
+                    t = self.s.num(v);
+                }
+                // Perl gives nothing for a year that doesn't fit in 32 bits.
+                if t < -67_768_100_567_755_200.0 || t > 67_767_976_233_316_800.0 {
+                    return Ok(());
+                }
+                'fields: for &x in &base::calendar::gmtime(to_int(t.floor())) {
+                    out.push(V::Int(x));
+                }
+                return Ok(());
+            }
+            b::undef => {
+                if n.count == 0 {
+                    out.push(V::Undef);
+                    return Ok(());
+                }
+            }
+            b::delete => {
+                if first.op == op::hslice {
+                    let h = self.hash(self.s.operand(first, 0), f, depth)?;
+                    let mut keys = Vec::new();
+                    self.evl(self.s.operand(first, 1), f, &mut keys, depth)?;
+                    if let V::Hash(h) = h {
+                        'keys: for &k in &keys {
+                            let k = self.s.text_of(k);
+                            out.push(self.s.remove(h, &k));
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+        let v = self.builtin(n, f, depth)?;
+        out.push(v);
+        Ok(())
+    }
+    fn split(&mut self, n: Node, f: Frame, out: &mut Vec<V>, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let by = self.s.operand(n, 0);
+        let words = by.op == op::str && self.s.equals(by.value, b" ");
+        let p = self.ev(by, f, depth)?;
+        let p = self.s.text_of(p);
+        let v = self.argument(n, 1, f, depth)?;
+        let t = self.s.str(v);
+        let mut limit = 0;
+        if n.count > 2 {
+            let v = self.ev(self.s.operand(n, 2), f, depth)?;
+            limit = self.s.int(v);
+        }
+        if words {
+            self.split_words(t, limit, out);
+            return Ok(());
+        }
+        let re = self.regex(&p, 0);
+        let len = text_length(t);
+        let start = out.len();
+        let mut done = 0;
+        let mut from = 0;
+        // size: (.len + 1) - .from
+        'parts: while from <= len {
+            if limit > 0 && length(out.len().saturating_sub(start)) >= limit.saturating_sub(1) {
+                break;
+            }
+            if !self.find(re, t, from) {
+                break;
+            }
+            let Some((a, z)) = self.matched.group(0) else { break };
+            if a == z {
+                if a >= len {
+                    break;
+                }
+                if a == done {
+                    // An empty match splits between characters, not before the first.
+                    from = if a >= from { a.saturating_add(1) } else { from.saturating_add(1) };
+                    if from < len && self.find(re, t, from) {
+                        if let Some((next, _)) = self.matched.group(0) {
+                            if next == from {
+                                out.push(V::Str(self.s.slice(t, done, from.saturating_sub(done))));
+                                done = from;
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+            if z > 0 {
+                out.push(V::Str(self.s.slice(t, done, a.saturating_sub(done))));
+                'each_group: for i in 1..self.matched.groups() {
+                    out.push(match self.matched.group(i) {
+                        Some((a, z)) => V::Str(self.s.slice(t, a, z.saturating_sub(a))),
+                        None => V::Undef,
+                    });
+                }
+            }
+            done = z;
+            let next = if a == z { z.saturating_add(1) } else { z };
+            from = if next > from { next } else { from.saturating_add(1) };
+        }
+        if len > 0 {
+            out.push(V::Str(self.s.slice(t, done, len)));
+        }
+        if limit == 0 {
+            // size: length .out
+            'empty: while out.len() > start {
+                if !self.s.text_of(last(out)).is_empty() {
+                    break;
+                }
+                let _v = out.pop();
+            }
+        }
+        Ok(())
+    }
+    /// `split ' '`: without spaces at the start, and by any number of them.
+    fn split_words(&self, t: Text, limit: i64, out: &mut Vec<V>) {
+        let d = self.s.bytes(t);
+        let mut i = 0;
+        // size: length .d - .i
+        'start: while i < d.len() && is_gap(d[i]) {
+            i += 1;
+        }
+        let mut count: i64 = 1;
+        // size: length .d - .i
+        'words: while i < d.len() {
+            let from = i;
+            i = if limit > 0 && count >= limit { d.len() } else { word_end(d, i) };
+            out.push(V::Str(self.s.slice(t, from, i.saturating_sub(from))));
+            i = space_end(d, i);
+            count = count.wrapping_add(1);
+            if i <= from {
+                break;
+            }
+        }
+    }
+    fn splice(&mut self, n: Node, f: Frame, out: &mut Vec<V>, depth: usize) -> Result<(), Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let a = self.array(self.s.operand(n, 0), f, depth)?;
+        let mut from = V::Int(0);
+        if n.count > 1 {
+            from = self.ev(self.s.operand(n, 1), f, depth)?;
+        }
+        let from = self.s.int(from);
+        let mut count = V::Int(0x7fff_ffff);
+        if n.count > 2 {
+            count = self.ev(self.s.operand(n, 2), f, depth)?;
+        }
+        let count = self.s.int(count);
+        let new = self.arguments(n, 3, f, depth)?;
+        let items = self.s.copy_list(a);
+        let len = length(items.len());
+        let from = if from < 0 { least(len.saturating_add(from), 0) } else { most(from, len) };
+        let to = if count < 0 { least(len.saturating_add(count), from) } else { most(from.saturating_add(count), len) };
+        let (from, to) = (base::bytes::size(from), base::bytes::size(to));
+        let mut kept = Vec::new();
+        let mut i = 0;
+        for &v in &items {
+            if i == from {
+                kept.extend_from_slice(&new);
+            }
+            if i >= from && i < to { out.push(v) } else { kept.push(v) }
+            i = i.saturating_add(1);
+        }
+        if from >= items.len() {
+            kept.extend_from_slice(&new);
+        }
+        self.s.set_list(a, kept);
+        Ok(())
+    }
+
+    /// The functions that return one value.
+    pub(crate) fn builtin(&mut self, n: Node, f: Frame, depth: usize) -> Result<V, Flow> {
+        if depth == 0 {
+            return die(b"Too deep");
+        }
+        let depth = depth - 1;
+        let first = self.s.operand(n, 0);
+        match n.x {
+            b::sprintf => {
+                let args = self.arguments(n, 0, f, depth)?;
+                match args.as_slice() {
+                    [] => Ok(V::Str(store::EMPTY)),
+                    [format, rest @ ..] => {
+                        let format = self.s.text_of(*format);
+                        let mut notes = Notes::new();
+                        let t = self.s.sprintf(&format, rest, &mut notes);
+                        self.take_notes(&notes, b"sprintf");
+                        Ok(self.s.text(&t))
+                    }
+                }
+            }
+            b::split | b::keys | b::values => {
+                let mut out = Vec::new();
+                self.builtin_list(n, f, &mut out, depth)?;
+                Ok(V::size(out.len()))
+            }
+            b::splice => {
+                let mut out = Vec::new();
+                self.builtin_list(n, f, &mut out, depth)?;
+                Ok(last(&out))
+            }
+            b::unpack => {
+                let mut out = Vec::new();
+                self.builtin_list(n, f, &mut out, depth)?;
+                match out.first() {
+                    Some(&v) => Ok(v),
+                    None => Ok(V::Undef),
+                }
+            }
+            b::gmtime | b::localtime => Ok(V::Str(store::EMPTY)),
+            b::reverse => {
+                let items = self.arguments(n, 0, f, depth)?;
+                let mut t = Vec::new();
+                for &v in &items {
+                    self.s.push_text(&mut t, v);
+                }
+                t.reverse();
+                Ok(self.s.text(&t))
+            }
+            b::shift | b::pop => {
+                let a = self.array(self.single(first), f, depth)?;
+                if self.s.list(a).is_empty() {
+                    return Ok(V::Undef);
+                }
+                if n.x == b::pop {
+                    let v = last(self.s.list(a));
+                    let len = self.s.list(a).len().saturating_sub(1);
+                    self.s.resize_list(a, len);
+                    return Ok(v);
+                }
+                let v = self.s.item(a, 0);
+                if let Some(l) = self.s.lists.get_mut(a as usize) {
+                    if !l.is_empty() {
+                        let _v = l.remove(0);
+                    }
+                }
+                Ok(v)
+            }
+            b::push | b::unshift => {
+                let items = self.arguments(n, 1, f, depth)?;
+                let a = self.array(self.single(first), f, depth)?;
+                if n.x == b::push {
+                    'pushed: for &v in &items {
+                        self.s.push(a, v);
+                    }
+                } else {
+                    let mut all = items;
+                    all.extend_from_slice(self.s.list(a));
+                    self.s.set_list(a, all);
+                }
+                Ok(V::size(self.s.list(a).len()))
+            }
+            b::defined => {
+                if n.count == 0 {
+                    return Ok(V::bool(self.topic.is_def()));
+                }
+                let one = self.single(first);
+                match one.op {
+                    op::lexa | op::derefa | op::globa => {
+                        let a = self.array(one, f, depth)?;
+                        Ok(V::bool(!self.s.list(a).is_empty()))
+                    }
+                    op::funcref | op::nativeref => Ok(V::bool(true)),
+                    _ => {
+                        let v = self.ev(one, f, depth)?;
+                        Ok(V::bool(v.is_def()))
+                    }
+                }
+            }
+            b::exists => {
+                let one = self.single(first);
+                if one.op != op::elem {
+                    let v = self.ev(first, f, depth)?;
+                    return Ok(V::bool(v.is_def()));
+                }
+                let h = self.hash(self.s.operand(one, 0), f, depth)?;
+                let k = self.ev(self.s.operand(one, 1), f, depth)?;
+                let k = self.s.str(k);
+                match h {
+                    V::Hash(h) => Ok(V::bool(self.s.look(h, self.s.bytes(k)).is_some())),
+                    _ => {
+                        let v = self.host_get(h, k);
+                        Ok(V::bool(v.is_def()))
+                    }
+                }
+            }
+            b::delete => {
+                let one = self.single(first);
+                if one.op != op::elem {
+                    return Ok(V::Undef);
+                }
+                let h = self.hash(self.s.operand(one, 0), f, depth)?;
+                let k = self.ev(self.s.operand(one, 1), f, depth)?;
+                let k = self.s.str(k);
+                match h {
+                    V::Hash(h) => {
+                        let k = self.s.copy(k);
+                        Ok(self.s.remove(h, &k))
+                    }
+                    _ => {
+                        let old = self.host_get(h, k);
+                        self.host_set(h, k, V::Undef);
+                        Ok(old)
+                    }
+                }
+            }
+            b::undef => {
+                if n.count > 0 {
+                    let one = self.single(first);
+                    match one.op {
+                        op::lexa | op::derefa => {
+                            let a = self.array(one, f, depth)?;
+                            self.s.set_list(a, Vec::new());
+                        }
+                        op::lexh | op::derefh => {
+                            if let V::Hash(h) = self.hash(one, f, depth)? {
+                                self.s.clear_hash(h);
+                            }
+                        }
+                        _ => self.store(one, f, V::Undef, depth)?,
+                    }
+                }
+                Ok(V::Undef)
+            }
+            b::scalar => self.ev(self.single(first), f, depth),
+            b::join => {
+                let items = self.arguments(n, 1, f, depth)?;
+                let by = self.ev(first, f, depth)?;
+                let by = self.s.text_of(by);
+                let t = self.join(&items, &by);
+                Ok(self.s.text(&t))
+            }
+            b::substr => {
+                let v = self.ev(first, f, depth)?;
+                let t = self.s.str(v);
+                let len = length(t.len as usize);
+                let from = self.ev(self.s.operand(n, 1), f, depth)?;
+                let from = self.s.int(from);
+                if from > len || (from < 0 && from.saturating_add(len) < 0 && n.count < 3) {
+                    self.doubt(b"substr outside of string");
+                    return Ok(V::Undef);
+                }
+                let (a, z) = self.substr_range(t.len as usize, n, f, depth)?;
+                if n.count > 3 {
+                    let by = self.ev(self.s.operand(n, 3), f, depth)?;
+                    let by = self.s.text_of(by);
+                    let new = self.replace(t, a, z, &by);
+                    self.store(first, f, new, depth)?;
+                }
+                Ok(V::Str(self.s.slice(t, a, z.saturating_sub(a))))
+            }
+            b::pack => {
+                let args = self.arguments(n, 0, f, depth)?;
+                match args.as_slice() {
+                    [] => Ok(V::Str(store::EMPTY)),
+                    [template, rest @ ..] => {
+                        let template = self.s.text_of(*template);
+                        let mut notes = Notes::new();
+                        let d = self.s.pack(&template, rest, &mut notes);
+                        self.take_notes(&notes, b"pack");
+                        Ok(self.s.text(&d))
+                    }
+                }
+            }
+            b::atan2 => {
+                let y = self.ev(first, f, depth)?;
+                let x = self.ev(self.s.operand(n, 1), f, depth)?;
+                self.as_number(x, b"atan2");
+                self.as_number(y, b"atan2");
+                Ok(V::Num(base::floats::atan2(self.s.num(y), self.s.num(x))))
+            }
+            b::pos => match self.matched_in(first, f, depth)? {
+                Some(c) => Ok(match self.position_of(c) {
+                    Some(i) => V::size(i),
+                    None => V::Undef,
+                }),
+                None => Ok(V::Undef),
+            },
+            b::index | b::rindex => {
+                let t = self.ev(first, f, depth)?;
+                let t = self.s.text_of(t);
+                let p = self.ev(self.s.operand(n, 1), f, depth)?;
+                let p = self.s.text_of(p);
+                let mut from = None;
+                if n.count > 2 {
+                    let v = self.ev(self.s.operand(n, 2), f, depth)?;
+                    from = Some(self.s.count(v));
+                }
+                let found = if n.x == b::index {
+                    let from = from.unwrap_or(0);
+                    find_from(&t, if from < t.len() { from } else { t.len() }, &p)
+                } else {
+                    rfind(part(&t, 0, from.unwrap_or(t.len()).saturating_add(p.len())), &p)
+                };
+                Ok(match found {
+                    Some(i) => V::size(i),
+                    None => V::Int(-1),
+                })
+            }
+            b::warn => {
+                let v = self.ev(first, f, depth)?;
+                self.warning = Some(self.s.str(v));
+                Ok(V::Int(1))
+            }
+            b::time => Ok(V::Int(0)),
+            b::print => Ok(V::Int(1)),
+            _ => {
+                let v = self.argument(n, 0, f, depth)?;
+                self.of_one(n.x, v)
+            }
+        }
+    }
+    /// The functions of one value.
+    fn of_one(&mut self, id: u32, v: V) -> Result<V, Flow> {
+        let by: &[u8] = match id {
+            b::int => b"int",
+            b::abs => b"abs",
+            b::exp => b"exp",
+            b::log => b"log",
+            b::sqrt => b"sqrt",
+            b::sin => b"sin",
+            b::cos => b"cos",
+            b::chr => b"chr",
+            _ => b"",
+        };
+        if !by.is_empty() {
+            self.as_number(v, by);
+        }
+        match id {
+            b::length => {
+                if !v.is_def() {
+                    return Ok(V::Undef);
+                }
+                let t = self.s.str(v);
+                Ok(V::size(t.len as usize))
+            }
+            b::int => match self.s.number(v) {
+                Number::Int(n) => Ok(V::Int(n)),
+                Number::Float(n) => Ok(if n.abs() < 9.2e18 { V::Int(to_int(n)) } else { V::Num(n) }),
+            },
+            b::abs => match self.s.number(v) {
+                Number::Int(n) => Ok(V::Int(n.saturating_abs())),
+                Number::Float(n) => Ok(V::Num(n.abs())),
+            },
+            b::exp => Ok(V::Num(base::floats::exp(self.s.num(v)))),
+            b::log => {
+                let n = self.s.num(v);
+                if n <= 0.0 {
+                    self.death = self.s.text(&cat(&[b"Can't take log of ", &short_number(n)]));
+                    return die(b"");
+                }
+                Ok(V::Num(base::floats::ln(n)))
+            }
+            b::sqrt => {
+                let n = self.s.num(v);
+                if n < 0.0 {
+                    self.death = self.s.text(&cat(&[b"Can't take sqrt of ", &short_number(n)]));
+                    return die(b"");
+                }
+                Ok(V::Num(n.sqrt()))
+            }
+            b::sin => Ok(V::Num(base::floats::sin(self.s.num(v)))),
+            b::cos => Ok(V::Num(base::floats::cos(self.s.num(v)))),
+            b::ref_ => {
+                let name: &[u8] = match v {
+                    V::Ref(_) => b"SCALAR",
+                    V::Arr(_) => b"ARRAY",
+                    V::Hash(_) | V::Info(_) | V::Table(_) => b"HASH",
+                    V::Host(_) => b"Image::ExifTool",
+                    V::Code(_) => b"CODE",
+                    _ => b"",
+                };
+                Ok(self.s.text(name))
+            }
+            b::ord => {
+                let t = self.s.text_of(v);
+                Ok(V::Int(at(&t, 0) as i64))
+            }
+            b::chr => {
+                let mut t = Vec::new();
+                store::convert::push_character(&mut t, self.s.int(v));
+                Ok(self.s.text(&t))
+            }
+            b::lc => {
+                let t = base::bytes::lower(&self.s.text_of(v));
+                Ok(self.s.text(&t))
+            }
+            b::uc => {
+                let t = base::bytes::upper(&self.s.text_of(v));
+                Ok(self.s.text(&t))
+            }
+            b::ucfirst | b::lcfirst => {
+                let mut t = self.s.text_of(v);
+                if let Some(x) = t.first_mut() {
+                    *x = if id == b::ucfirst { x.to_ascii_uppercase() } else { x.to_ascii_lowercase() };
+                }
+                Ok(self.s.text(&t))
+            }
+            b::quotemeta => {
+                let mut t = Vec::new();
+                for &x in &self.s.text_of(v) {
+                    if !is_letter(x) && !is_digit(x) && x != b'_' && x < 128 {
+                        t.push(b'\\');
+                    }
+                    t.push(x);
+                }
+                Ok(self.s.text(&t))
+            }
+            b::hex | b::oct => {
+                let t = base::bytes::lower(&self.s.text_of(v));
+                let t = if id == b::oct { base::bytes::trim_start(&t) } else { &t };
+                // The zero before the letter for a base may be left out.
+                let marked = if t.starts_with(b"0") { tail(t, 1) } else { t };
+                let n = if marked.starts_with(b"x") {
+                    self.based_number(tail(marked, 1), 16)
+                } else if id == b::hex {
+                    self.based_number(t, 16)
+                } else if marked.starts_with(b"b") {
+                    self.based_number(tail(marked, 1), 2)
+                } else {
+                    self.based_number(t, 8)
+                };
+                Ok(V::unsigned(n))
+            }
+            _ => die(b"unknown function"),
+        }
+    }
+    /// The texts of values with `by` between them.
+    pub(crate) fn join(&self, items: &[V], by: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut is_first = true;
+        for &v in items {
+            if !is_first {
+                out.extend_from_slice(by);
+            }
+            is_first = false;
+            self.s.push_text(&mut out, v);
+        }
+        out
+    }
+}
+
+/// A number as Perl writes it in its own messages: with six digits.
+fn short_number(n: F) -> Vec<u8> {
+    let mut t = Vec::new();
+    if n < 0.0 {
+        t.push(b'-');
+    }
+    base::floats::push_general(&mut t, n, 6, false, false);
+    t
+}
+/// `n`, but no less than `low`.
+fn least(n: i64, low: i64) -> i64 {
+    if n < low { low } else { n }
+}
+fn most(n: i64, high: i64) -> i64 {
+    if n > high { high } else { n }
+}
+fn word_end(d: &[u8], from: usize) -> usize {
+    let mut i = from;
+    // size: length .d - .i
+    'word: while i < d.len() && !is_gap(d[i]) {
+        i += 1;
+    }
+    i
+}
+fn space_end(d: &[u8], from: usize) -> usize {
+    let mut i = from;
+    // size: length .d - .i
+    'spaces: while i < d.len() && is_gap(d[i]) {
+        i += 1;
+    }
+    i
+}
+/// `tr///`: the new text, and how many bytes were in the list. Flags: 1 for all but those listed, 2 to delete those
+/// without another, 4 to keep only one of the same in a row.
+pub(crate) fn translate(t: &[u8], from: &[u8], to: &[u8], flags: u32) -> (Vec<u8>, i64) {
+    let mut all = Vec::new();
+    for b in 0..256u32 {
+        let b = (b & 255) as u8;
+        if base::bytes::find_byte(from, b).is_none() {
+            all.push(b);
+        }
+    }
+    let from = if flags & 1 != 0 { all.as_slice() } else { from };
+    let to = if to.is_empty() && flags & 2 == 0 { from } else { to };
+    let mut out = Vec::with_capacity(t.len());
+    let mut count: i64 = 0;
+    let mut last = None;
+    'bytes: for &b in t {
+        let Some(i) = base::bytes::find_byte(from, b) else {
+            out.push(b);
+            last = None;
+            continue;
+        };
+        count = count.wrapping_add(1);
+        let new = match to.get(i) {
+            Some(&x) => Some(x),
+            None => if flags & 2 != 0 { None } else {
+                match to.last() {
+                    Some(&x) => Some(x),
+                    None => None,
+                }
+            },
+        };
+        if let Some(x) = new {
+            if flags & 4 == 0 || last != Some(x) {
+                out.push(x);
+            }
+            last = Some(x);
+        }
+    }
+    (out, count)
+}

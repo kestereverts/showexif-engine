@@ -1,0 +1,363 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Matches a pattern against bytes.
+
+use crate::{NONE, Op, Regex, Set};
+use base::bytes::{at as byte_at, is_word, part};
+
+/// The most steps for one search. A photo's texts need a few thousand.
+const STEPS: u32 = 20_000_000;
+
+/// What to go back to when a match fails.
+#[derive(Clone, Copy)]
+enum Back {
+    Try { pc: usize, at: usize },
+    Again { pc: usize, at: usize, slot: usize, n: usize },
+    Shrink { pc: usize, low: usize, high: usize },
+    Grow { pc: usize, at: usize, limit: usize },
+    Save(usize, usize),
+    Slot(usize, usize),
+}
+
+/// The groups of the last match, and room to work in, which is used again for the next.
+#[derive(Drop)]
+pub struct State {
+    saves: Vec<usize>,
+    slots: Vec<usize>,
+    stack: Vec<Back>,
+    from: usize,
+    steps: u32,
+}
+impl State {
+    pub fn new() -> State {
+        State { saves: Vec::new(), slots: Vec::new(), stack: Vec::new(), from: 0, steps: 0 }
+    }
+    /// Where a group starts and ends. 0 is the whole match.
+    pub fn group(&self, i: usize) -> Option<(usize, usize)> {
+        let i = i.saturating_mul(2);
+        let from = get(&self.saves, i);
+        let to = get(&self.saves, i.saturating_add(1));
+        if from == NONE || to == NONE || from > to { None } else { Some((from, to)) }
+    }
+    pub fn groups(&self) -> usize {
+        self.saves.len() / 2
+    }
+    /// The bytes of a group, or nothing if it took no part in the match.
+    pub fn text<'a>(&self, d: &'a [u8], i: usize) -> &'a [u8] {
+        match self.group(i) {
+            Some((from, to)) => part(d, from, to.saturating_sub(from)),
+            None => &[],
+        }
+    }
+    fn save(&mut self, i: usize, v: usize)
+        ensures steps { self.new.steps ≡ self.old.steps }
+        ensures stack { self.new.stack ≡ self.old.stack }
+    {
+        if let Some(x) = self.saves.get_mut(i) {
+            *x = v;
+        }
+    }
+    fn set(&mut self, i: usize, v: usize)
+        ensures steps { self.new.steps ≡ self.old.steps }
+        ensures stack { self.new.stack ≡ self.old.stack }
+    {
+        if let Some(x) = self.slots.get_mut(i) {
+            *x = v;
+        }
+    }
+    /// All groups unset, and as many as the pattern has.
+    fn clear(&mut self, groups: usize, slots: usize) {
+        let groups = if groups < 1000 { groups } else { 1000 };
+        let slots = if slots < 1000 { slots } else { 1000 };
+        self.saves.clear();
+        for _i in 0..groups {
+            self.saves.push(NONE);
+            self.saves.push(NONE);
+        }
+        self.slots.clear();
+        for _i in 0..slots {
+            self.slots.push(0);
+        }
+        self.stack.clear();
+    }
+}
+fn get(list: &[usize], i: usize) -> usize {
+    if i < list.len() { list[i] } else { NONE }
+}
+fn word_at(t: &[u8], i: usize) -> bool {
+    i < t.len() && is_word(byte_at(t, i))
+}
+
+impl Regex {
+    /// Finds the first match at or after `from`, and leaves its groups in `state`.
+    pub fn find(&self, t: &[u8], from: usize, state: &mut State) -> bool {
+        state.clear(self.groups, self.slots);
+        state.from = from;
+        state.steps = STEPS;
+        let mut at = from;
+        // size: (length .t + 1) - .at
+        'places: while at <= t.len() {
+            if self.anchored && at > 0 {
+                return false;
+            }
+            if let Some(first) = self.first {
+                at = skip(t, at, first);
+                if at >= t.len() {
+                    return false;
+                }
+            }
+            if let Some(end) = self.run(t, 0, at, state, 8) {
+                state.save(0, at);
+                state.save(1, end);
+                return true;
+            }
+            if state.steps == 0 {
+                return false;
+            }
+            if self.groups > 1 {
+                state.clear(self.groups, self.slots);
+            }
+            at += 1;
+        }
+        false
+    }
+    pub fn is_match(&self, t: &[u8]) -> bool {
+        let mut state = State::new();
+        self.find(t, 0, &mut state)
+    }
+
+    // depth: depth
+    fn run(&self, t: &[u8], start: usize, from: usize, st: &mut State, depth: usize) -> Option<usize>
+        ensures { st.new.steps ≤ st.old.steps }
+    {
+        if depth == 0 {
+            return None;
+        }
+        let floor = st.stack.len();
+        let mut pc = start;
+        let mut at = from;
+        // inv: .st.old.steps ≤ .args.st.old.steps
+        // size: .st.steps
+        'steps: while st.steps > 0 {
+            st.steps -= 1;
+            let Some(&op) = self.ops.get(pc) else { return None };
+            let next = pc.saturating_add(1);
+            let mut ok = true;
+            match op {
+                Op::Byte(b) => {
+                    ok = at < t.len() && byte_at(t, at) == b;
+                    at = at.saturating_add(1);
+                    pc = next;
+                }
+                Op::In(set) => {
+                    ok = at < t.len() && set.has(byte_at(t, at));
+                    at = at.saturating_add(1);
+                    pc = next;
+                }
+                Op::Many { set, min, max, greedy } => {
+                    let need = at.saturating_add(min);
+                    let most = at.saturating_add(max);
+                    let limit = if most < t.len() { most } else { t.len() };
+                    let goal = if greedy || need > limit { limit } else { need };
+                    let n = run_of(t, at, goal, set);
+                    if n < need {
+                        ok = false;
+                    } else {
+                        pc = next;
+                        if greedy {
+                            if n > need {
+                                st.stack.push(Back::Shrink { pc, low: need, high: n });
+                            }
+                        } else if n < limit {
+                            st.stack.push(Back::Grow { pc, at: n, limit });
+                        }
+                        at = n;
+                    }
+                }
+                Op::Split(a, b) => {
+                    st.stack.push(Back::Try { pc: b, at });
+                    pc = a;
+                }
+                Op::Jump(a) => pc = a,
+                Op::Save(n) => {
+                    st.stack.push(Back::Save(n, get(&st.saves, n)));
+                    st.save(n, at);
+                    pc = next;
+                }
+                Op::Start => {
+                    ok = at == 0;
+                    pc = next;
+                }
+                Op::LineStart => {
+                    ok = at == 0 || byte_at(t, at.saturating_sub(1)) == b'\n';
+                    pc = next;
+                }
+                Op::End => {
+                    ok = at >= t.len() || (at.saturating_add(1) == t.len() && byte_at(t, at) == b'\n');
+                    pc = next;
+                }
+                Op::LineEnd => {
+                    ok = at >= t.len() || byte_at(t, at) == b'\n';
+                    pc = next;
+                }
+                Op::AbsoluteEnd => {
+                    ok = at >= t.len();
+                    pc = next;
+                }
+                Op::Word(want) => {
+                    ok = (word_at(t, at) != (at > 0 && word_at(t, at.saturating_sub(1)))) == want;
+                    pc = next;
+                }
+                Op::Last => {
+                    ok = at == st.from;
+                    pc = next;
+                }
+                Op::Back(n, icase) => match st.group(n) {
+                    None => ok = false,
+                    Some((a, b)) => {
+                        let len = b.saturating_sub(a);
+                        let (was, is) = (part(t, a, len), part(t, at, len));
+                        ok = if icase { was.eq_ignore_ascii_case(is) } else { was == is };
+                        at = at.saturating_add(len);
+                        pc = next;
+                    }
+                },
+                Op::Look { ahead, negate, end } => {
+                    let found = if ahead { self.run(t, next, at, st, depth - 1).is_some() } else { self.behind(t, next, at, st, depth - 1) };
+                    ok = found != negate;
+                    pc = end;
+                }
+                Op::Mark(slot) => {
+                    st.stack.push(Back::Slot(slot, get(&st.slots, slot)));
+                    st.set(slot, at);
+                    pc = next;
+                }
+                Op::Moved(slot) => pc = if get(&st.slots, slot) == at { next.saturating_add(1) } else { next },
+                Op::Zero(slot) => {
+                    st.stack.push(Back::Slot(slot, get(&st.slots, slot)));
+                    st.set(slot, 0);
+                    pc = next;
+                }
+                Op::Count { slot, min, max, greedy, end } => {
+                    let n = get(&st.slots, slot);
+                    if n >= max {
+                        pc = end;
+                    } else if n >= min && !greedy {
+                        st.stack.push(Back::Again { pc: next, at, slot, n });
+                        pc = end;
+                    } else {
+                        if n >= min {
+                            st.stack.push(Back::Try { pc: end, at });
+                        }
+                        st.stack.push(Back::Slot(slot, n));
+                        st.set(slot, n.saturating_add(1));
+                        pc = next;
+                    }
+                }
+                Op::Match => {
+                    st.stack.truncate(floor);
+                    return Some(at);
+                }
+            }
+            if !ok {
+                match self.back(t, st, floor) {
+                    Some((p, a)) => {
+                        pc = p;
+                        at = a;
+                    }
+                    None => return None,
+                }
+            }
+        }
+        None
+    }
+    /// Goes back to the last choice, and returns where to go on.
+    fn back(&self, t: &[u8], st: &mut State, floor: usize) -> Option<(usize, usize)>
+        ensures { st.new.steps ≡ st.old.steps }
+    {
+        // inv: .st.old.steps ≡ .args.st.old.steps
+        // size: length .st.stack
+        'choices: while st.stack.len() > floor {
+            let last = st.stack.pop()?;
+            match last {
+                Back::Try { pc, at } => return Some((pc, at)),
+                Back::Again { pc, at, slot, n } => {
+                    st.stack.push(Back::Slot(slot, n));
+                    st.set(slot, n.saturating_add(1));
+                    return Some((pc, at));
+                }
+                Back::Shrink { pc, low, high } => {
+                    let at = high.saturating_sub(1);
+                    if at > low {
+                        st.stack.push(Back::Shrink { pc, low, high: at });
+                    }
+                    return Some((pc, at));
+                }
+                Back::Grow { pc, at, limit } => {
+                    if let Some(&Op::Many { set, .. }) = self.ops.get(pc.saturating_sub(1)) {
+                        if at < t.len() && set.has(byte_at(t, at)) {
+                            let at = at.saturating_add(1);
+                            if at < limit {
+                                st.stack.push(Back::Grow { pc, at, limit });
+                            }
+                            return Some((pc, at));
+                        }
+                    }
+                }
+                Back::Save(n, v) => st.save(n, v),
+                Back::Slot(n, v) => st.set(n, v),
+            }
+        }
+        None
+    }
+    /// Whether it matches some text that ends at `at`.
+    // depth: depth
+    fn behind(&self, t: &[u8], start: usize, at: usize, st: &mut State, depth: usize) -> bool
+        ensures { st.new.steps ≤ st.old.steps }
+    {
+        if depth == 0 {
+            return false;
+        }
+        let mut from = at;
+        // inv: .st.old.steps ≤ .args.st.old.steps
+        // size: .from
+        'places: loop {
+            if let Some(end) = self.run(t, start, from, st, depth - 1) {
+                if end == at {
+                    return true;
+                }
+            }
+            if from == 0 {
+                return false;
+            }
+            from -= 1;
+        }
+    }
+}
+/// The first place at or after `at` with a byte of the set, or the end.
+fn skip(t: &[u8], at: usize, set: Set) -> usize
+    ensures { at ≤ length t.now → at ≤ result }
+{
+    let mut i = at;
+    // inv: .at ≤ .i
+    // size: length .t - .i
+    'bytes: while i < t.len() {
+        if set.has(t[i]) {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+/// Where the bytes of a set end, from `at` and at most up to `goal`.
+fn run_of(t: &[u8], at: usize, goal: usize, set: Set) -> usize {
+    let mut i = at;
+    // size: length .t - .i
+    'bytes: while i < t.len() && i < goal {
+        if !set.has(t[i]) {
+            break;
+        }
+        i += 1;
+    }
+    i
+}

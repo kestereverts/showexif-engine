@@ -1,0 +1,21 @@
+showexif-engine, a port of parts of ExifTool 13.70
+
+    ExifTool:               Copyright 2003-2026, Phil Harvey
+    Its module InfiRay.pm:  Copyright 2003-2026, Marcos Del Sol Vives
+    The port:               Copyright 2026, the authors of showexif
+
+This is free software; you can redistribute it and/or modify it under the same
+terms as Perl itself, which are also those of ExifTool. That is, under either:
+
+a) the GNU General Public License as published by the Free Software Foundation;
+   either version 1, or (at your option) any later version. See
+   LICENSES/GPL-1.0.txt, or
+
+b) the "Artistic License". See LICENSES/Artistic-1.0-Perl.txt.
+
+THIS PACKAGE IS PROVIDED "AS IS" AND WITHOUT ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, WITHOUT LIMITATION, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS FOR A PARTICULAR PURPOSE.
+
+NOTICE.md says what was changed and when, and names the few files that come
+from others and have their own terms.

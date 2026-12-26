@@ -1,0 +1,459 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! CBOR, in which Content Credentials are written, and how values from it and from JSON are stored as tags.
+
+use crate::tags::{capitalised, describe};
+use crate::{Et, Lookup};
+use base::bytes::{after, byte, cat, copy, exact, is_digit, is_letter, order, part, tail};
+use base::floats::{F, from_bits, from_single_bits, power, unsigned};
+use base::numbers::{count_text, push_unsigned};
+use std::cmp::Ordering;
+use store::names::{field, function};
+use store::{Field, Text, V};
+
+/// How deeply lists and structures may be nested.
+const MOST_LEVELS: usize = 100;
+
+/// How many values of JSON and CBOR are read from a file. An empty structure takes a byte or two there, and some hundreds in
+/// memory. Real credentials have some thousands of values.
+const MOST_VALUES: u32 = 1_000_000;
+
+/// A value, and where the data goes on after it. No value stands for the end of a list of unknown length.
+type Item = Result<(Option<V>, usize), Vec<u8>>;
+
+fn fail(message: &[u8]) -> Item {
+    Err(copy(message))
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_cbor(&mut self, d: &[u8], t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        self.big = true;
+        let mut at = 0;
+        // size: length .d - .at
+        'values: while at < d.len() {
+            let (v, next) = match self.cbor(d, at, 0, depth) {
+                Ok(x) => x,
+                Err(e) => {
+                    self.warn(&e, depth);
+                    break;
+                }
+            };
+            match v {
+                Some(V::Arr(a)) => {
+                    let mut i = 0;
+                    'items: for &v in &self.s.copy_list(a) {
+                        self.found_json(t, &cat(&[b"Item", &count_text(i)]), v, false, depth);
+                        i = i.saturating_add(1);
+                    }
+                }
+                Some(V::Hash(h)) => self.found_fields(t, V::Hash(h), depth),
+                // Zeros fill up the rest.
+                Some(v) => if self.s.equals(v, b"0") {
+                    break;
+                },
+                None => {}
+            }
+            if next <= at {
+                break;
+            }
+            at = next;
+        }
+        true
+    }
+    fn cbor(&mut self, d: &[u8], from: usize, level: usize, depth: usize) -> Item {
+        let first = match byte(d, from) {
+            Some(b) if depth > 0 && level < MOST_LEVELS => b,
+            _ => return fail(b"Truncated CBOR data"),
+        };
+        if !self.count_value() {
+            return fail(b"Too many CBOR values");
+        }
+        let depth = depth - 1;
+        let level = level.saturating_add(1);
+        let (kind, small) = (first >> 5, first & 31);
+        let size = match small {
+            24 => 1,
+            25 => 2,
+            26 => 4,
+            27 => 8,
+            28 | 29 | 30 => {
+                let mut e = copy(b"Invalid CBOR integer type ");
+                push_unsigned(&mut e, small as u64);
+                return Err(e);
+            }
+            _ => 0,
+        };
+        let at = from.saturating_add(1);
+        let Some(b) = exact(d, at, size) else { return fail(b"Truncated CBOR integer value") };
+        let at = at.saturating_add(size);
+        let mut n: u64 = if size == 0 { small as u64 } else { 0 };
+        for &x in b {
+            n = n.wrapping_shl(8) | x as u64;
+        }
+        let endless = small == 31;
+        let v = match kind {
+            0 => self.whole_number(n),
+            1 => V::Int(n.cast_signed().wrapping_neg()),
+            2 | 3 => {
+                if endless {
+                    return self.cbor_pieces(d, at, level, depth);
+                }
+                let b = if n <= d.len() as u64 { exact(d, at, n as usize) } else { None };
+                let Some(b) = b else { return fail(b"Truncated CBOR string value") };
+                let v = if kind == 2 {
+                    let v = self.s.text(b);
+                    self.s.cell(v)
+                } else {
+                    self.s.text(b)
+                };
+                return Ok((Some(v), at.saturating_add(b.len())));
+            }
+            4 | 5 => {
+                let count = if kind == 5 { n.saturating_mul(2) } else { n };
+                return self.cbor_list(d, at, if endless { None } else { Some(count) }, kind == 5, level, depth);
+            }
+            6 => {
+                let (v, at) = self.cbor(d, at, level, depth)?;
+                return Ok((Some(self.cbor_special(n, v.unwrap_or(V::Undef), depth)), at));
+            }
+            _ => match small {
+                31 => return Ok((None, at)),
+                24 => {
+                    let mut e = copy(b"Invalid CBOR type 7 variant ");
+                    push_unsigned(&mut e, n);
+                    return Err(e);
+                }
+                20 => self.s.text(b"False"),
+                21 => self.s.text(b"True"),
+                22 => self.s.text(b"null"),
+                23 => self.s.text(b"undef"),
+                25 => V::Num(half_float(n)),
+                26 => V::Num(from_single_bits((n & 0xffff_ffff) as u32)),
+                27 => V::Num(from_bits(n)),
+                _ => self.s.text(b"Unknown ()"),
+            },
+        };
+        Ok((Some(v), at))
+    }
+    /// A text in pieces, up to the mark for the end.
+    fn cbor_pieces(&mut self, d: &[u8], from: usize, level: usize, depth: usize) -> Item {
+        if depth == 0 {
+            return fail(b"Truncated CBOR data");
+        }
+        let depth = depth - 1;
+        let mut all = Vec::new();
+        let mut at = from;
+        // size: length .d - .at
+        'pieces: while at < d.len() {
+            let (v, next) = self.cbor(d, at, level, depth)?;
+            let Some(v) = v else {
+                // Each level of texts in texts copies all of it.
+                if !self.spend(all.len(), depth) {
+                    break;
+                }
+                return Ok((Some(self.s.text(&all)), next));
+            };
+            self.s.push_text(&mut all, self.s.deref(v));
+            if next <= at {
+                break;
+            }
+            at = next;
+        }
+        fail(b"Truncated CBOR data")
+    }
+    /// A list of this many values, or up to the mark for the end. A structure is a list of its keys and values.
+    fn cbor_list(&mut self, d: &[u8], from: usize, count: Option<u64>, is_map: bool, level: usize, depth: usize) -> Item {
+        if depth == 0 {
+            return fail(b"Truncated CBOR data");
+        }
+        let depth = depth - 1;
+        let mut list = Vec::new();
+        let mut at = from;
+        // size: length .d - .at
+        'values: while at < d.len() && count != Some(list.len() as u64) {
+            let (v, next) = self.cbor(d, at, level, depth)?;
+            match v {
+                Some(v) => list.push(v),
+                None => {
+                    if count.is_some() {
+                        return fail(b"Unexpected list terminator");
+                    }
+                    return Ok((Some(self.cbor_whole(list, is_map)), next));
+                }
+            }
+            if next <= at {
+                break;
+            }
+            at = next;
+        }
+        if count == Some(list.len() as u64) {
+            return Ok((Some(self.cbor_whole(list, is_map)), at));
+        }
+        fail(b"Truncated CBOR data")
+    }
+    fn cbor_whole(&mut self, list: Vec<V>, is_map: bool) -> V {
+        if !is_map {
+            return self.s.arr(list);
+        }
+        let mut pairs = Vec::new();
+        let mut i = 0;
+        // size: length .list - .i
+        'pairs: while i < list.len() && list.len() - i >= 2 {
+            pairs.push((self.s.str(list[i]), list[i + 1]));
+            i += 2;
+        }
+        self.structure(&pairs)
+    }
+    /// A value with a number that says what it means.
+    fn cbor_special(&mut self, n: u64, v: V, depth: usize) -> V {
+        if depth == 0 {
+            return v;
+        }
+        let depth = depth - 1;
+        match (n, v) {
+            (0, V::Str(t)) => {
+                let t = self.cbor_date(t);
+                self.s.text(&t)
+            }
+            (1, V::Int(_) | V::Num(_)) => {
+                let seconds = self.s.num(v);
+                let mut args = Vec::new();
+                args.push(v);
+                args.push(V::Int(1));
+                if !base::floats::is_finite(seconds) || seconds != seconds.trunc() {
+                    args.push(V::Int(6));
+                }
+                self.call(function::ConvertUnixTime, args, depth)
+            }
+            (2 | 3, V::Ref(_)) => {
+                let mut big: F = 0.0;
+                // Those that fit in 8 bytes keep all of their digits.
+                let mut small = Some(0u64);
+                for &b in &self.s.text_of(self.s.deref(v)) {
+                    big = big * 256.0 + unsigned(b as u64);
+                    small = match small {
+                        Some(x) => if x >> 56 == 0 { Some(x << 8 | b as u64) } else { None },
+                        None => None,
+                    };
+                }
+                match small {
+                    Some(x) if n == 2 => self.whole_number(x),
+                    Some(x) if x < 0x8000_0000_0000_0000 => V::Int((x as i64).wrapping_neg()),
+                    _ => V::Num(if n == 2 { big } else { -big }),
+                }
+            }
+            (4 | 5, V::Arr(a)) => {
+                if self.s.list(a).len() != 2 {
+                    return v;
+                }
+                let base: F = if n == 4 { 10.0 } else { 2.0 };
+                V::Num(self.s.num(self.s.item(a, 1)) * power(base, self.s.num(self.s.item(a, 0))))
+            }
+            _ => v,
+        }
+    }
+    /// Writes a date with colons, as EXIF does.
+    fn cbor_date(&mut self, t: Text) -> Vec<u8> {
+        let re = self.regex(b"^(\\d{4})-(\\d{2})-(\\d{2})[T ](\\d{2}:\\d{2})(:\\d{2})?\\s*(\\S*)$", 0);
+        let d = self.s.copy(t);
+        if self.find(re, t, 0) {
+            let g = &self.matched;
+            return cat(&[g.text(&d, 1), b":", g.text(&d, 2), b":", g.text(&d, 3), b" ", g.text(&d, 4), g.text(&d, 5), g.text(&d, 6)]);
+        }
+        let mut out = Vec::new();
+        let is_date = base::bytes::all_digits(part(&d, 0, 4)) && d.len() >= 4;
+        for &b in &d {
+            out.push(if is_date && b == b'-' { b':' } else { b });
+        }
+        out
+    }
+
+    // ---- Structures
+
+    /// Counts a value of JSON or CBOR. False once the file has far too many.
+    pub(crate) fn count_value(&mut self) -> bool {
+        if self.heif.values >= MOST_VALUES {
+            return false;
+        }
+        self.heif.values += 1;
+        true
+    }
+
+    /// A hash of these members, which also keeps their order. Of those with the same name the last one counts.
+    pub(crate) fn structure(&mut self, pairs: &[(Text, V)]) -> V {
+        let mut keys = Vec::with_capacity(pairs.len());
+        for &(k, _) in pairs {
+            keys.push(V::Str(k));
+        }
+        let keys = self.s.arr(keys);
+        let members = self.sorted(pairs, 64);
+        let hash = self.s.hash();
+        if let V::Hash(h) = hash {
+            self.s.items = self.s.items.saturating_add(members.len());
+            if let Some(x) = self.s.hashes.get_mut(h as usize) {
+                *x = members;
+            }
+            self.s.put(h, crate::ORDER, keys);
+        }
+        hash
+    }
+    /// Sorts by name. Adding members one by one would take too long for a file with very many of them.
+    fn sorted(&self, pairs: &[(Text, V)], depth: usize) -> Vec<(Text, V)> {
+        let mut out = Vec::with_capacity(pairs.len());
+        if pairs.len() < 2 || depth == 0 {
+            out.extend_from_slice(pairs);
+            return out;
+        }
+        let depth = depth - 1;
+        let (first, second) = pairs.split_at(pairs.len() / 2);
+        let (a, b) = (self.sorted(first, depth), self.sorted(second, depth));
+        let (mut i, mut k) = (0, 0);
+        // inv: .i ≤ length .a
+        // size: length .b - .k
+        'second: while k < b.len() {
+            // inv: .i ≤ length .a
+            // size: length .a - .i
+            'first: while i < a.len() {
+                match order(self.s.bytes(a[i].0), self.s.bytes(b[k].0)) {
+                    Ordering::Less => out.push(a[i]),
+                    Ordering::Equal => {}
+                    Ordering::Greater => break,
+                }
+                i += 1;
+            }
+            out.push(b[k]);
+            k += 1;
+        }
+        // size: length .a - .i
+        'rest: while i < a.len() {
+            out.push(a[i]);
+            i += 1;
+        }
+        out
+    }
+
+    // ---- Storing them as tags
+
+    /// Stores each member of a structure as a tag.
+    pub(crate) fn found_fields(&mut self, t: u32, v: V, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        for &(k, v) in &self.fields(v) {
+            let name = self.s.copy(k);
+            self.found_json(t, &name, v, false, depth);
+        }
+    }
+    /// Stores a value from JSON or CBOR. Structures stay whole; lists become list tags.
+    pub(crate) fn found_json(&mut self, t: u32, tag: &[u8], v: V, in_list: bool, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut is_structure = false;
+        match v {
+            V::Undef => return,
+            V::Arr(a) => {
+                for &x in &self.s.copy_list(a) {
+                    self.found_json(t, tag, x, true, depth);
+                }
+                return;
+            }
+            V::Hash(_) => is_structure = true,
+            _ => {}
+        }
+        // These words have a meaning in ExifTool's tables.
+        let marked;
+        let tag = if is_special(tag) {
+            marked = cat(&[tag, b"!"]);
+            marked.as_slice()
+        } else {
+            tag
+        };
+        let mut info = None;
+        let (first, count) = self.s.infos(t, tag);
+        let is_old = match self.heif.json {
+            Some((of, from)) => of == t && first < from && count > 0 && self.s.has(first, field::IsDefault),
+            None => false,
+        };
+        if count == 0 || is_old {
+            info = self.latest_definition(t, tag);
+            if info.is_none() {
+                info = Some(self.define_json(t, tag, in_list, is_structure));
+            }
+        }
+        if self.s.infos(t, tag).1 > 0 {
+            info = match self.tag_info(t, tag, None, b"", 0, depth) {
+                Lookup::Definition(i) => Some(i),
+                _ => None,
+            };
+        }
+        let Some(i) = info else { return };
+        if self.s.has(i, field::SubDirectory) && !is_structure {
+            self.handle(t, tag, v, depth);
+        } else {
+            self.found_tag(i, v, depth);
+        }
+    }
+    fn define_json(&mut self, t: u32, tag: &[u8], in_list: bool, is_structure: bool) -> u32 {
+        let mut name = Vec::new();
+        let start = part(tag, 0, 4);
+        let rest = if start.eq_ignore_ascii_case(b"c2pa") {
+            name.extend_from_slice(b"C2PA");
+            tail(tag, 4)
+        } else {
+            tag
+        };
+        for &b in rest {
+            if b == b':' {
+                name.push(b'_');
+            } else if is_letter(b) || is_digit(b) || b == b'-' || b == b'_' {
+                name.push(b);
+            }
+        }
+        name = capitalised(&name);
+        let first = base::bytes::at(&name, 0);
+        if name.len() < 2 || is_digit(first) || first == b'-' {
+            name = cat(&[b"Tag", &name]);
+        }
+        let mut shown = describe(&name);
+        if let Some(rest) = after(&shown, b"C2 PA") {
+            shown = cat(&[b"C2PA", rest]);
+        }
+        let (name, shown) = (self.s.keep(&crate::xmp_text::tag_name(&name)), self.s.keep(&shown));
+        let mut fields = Vec::new();
+        fields.push((field::Description, Field::S(shown)));
+        fields.push((field::IsDefault, Field::Flag));
+        if in_list {
+            fields.push((field::List, Field::Flag));
+        }
+        if is_structure {
+            fields.push((field::Struct, Field::I(-1)));
+        }
+        self.add_definition(t, tag, name, &fields)
+    }
+}
+fn is_special(tag: &[u8]) -> bool {
+    match tag {
+        b"TABLE_NAME" | b"SHORT_NAME" | b"PROCESS_PROC" | b"WRITE_PROC" | b"CHECK_PROC" | b"GROUPS" | b"FORMAT" | b"FIRST_ENTRY" => true,
+        b"TAG_PREFIX" | b"PRINT_CONV" | b"WRITABLE" | b"TABLE_DESC" | b"NOTES" | b"IS_OFFSET" | b"IS_SUBDIR" | b"EXTRACT_UNKNOWN" => true,
+        b"NAMESPACE" | b"PREFERRED" | b"SRC_TABLE" | b"PRIORITY" | b"AVOID" | b"WRITE_GROUP" | b"LANG_INFO" | b"VARS" => true,
+        b"DATAMEMBER" | b"SET_GROUP1" | b"PERMANENT" | b"INIT_TABLE" => true,
+        _ => false,
+    }
+}
+/// A float of 16 bits: a sign, 5 bits of exponent and 10 of the fraction.
+fn half_float(n: u64) -> F {
+    let (e, m) = (n >> 10 & 31, n & 0x3ff);
+    let v = if e == 0 {
+        unsigned(m) / 16_777_216.0
+    } else {
+        unsigned((m + 1024).wrapping_shl(e as u32)) / 33_554_432.0
+    };
+    if n & 0x8000 != 0 { -v } else { v }
+}

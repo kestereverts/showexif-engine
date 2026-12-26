@@ -1,0 +1,629 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Follows the numbers of a WebP picture with losses, to know where each of its parts ends (RFC 6386). They are packed in
+//! a way in which how likely each choice is decides how much room it takes, so all of them have to be read.
+
+use crate::webp_codes::Turns;
+use crate::webp_tables::{GUESSES, STAYS, USUAL};
+use base::bytes::{at, copy, exact, part, tail};
+
+/// What there is of a picture.
+#[derive(Drop)]
+pub(crate) struct Lossy {
+    /// The sizes, and how each block is stored.
+    pub first: Vec<u8>,
+    /// The numbers of the blocks: the lines of blocks take turns.
+    pub parts: Vec<Vec<u8>>,
+}
+
+// ---------------------------------------------------------------- reading choices
+
+#[derive(Clone, Copy)]
+struct Reader<'a> {
+    rest: &'a [u8],
+    size: usize,
+    value: u64,
+    /// How many bits `value` has.
+    n: u32,
+    /// From 128 to 255.
+    range: u32,
+    /// How many bytes past the end were asked for. They count as zeros.
+    late: u32,
+    /// By how many bits the last choice moved on.
+    moved: u32,
+}
+/// How many bits have to follow after a choice, by what is left of `range`.
+const SHIFTS: [u8; 128] = [
+    7, 7, 6, 6, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+];
+impl<'a> Reader<'a> {
+    fn new(d: &'a [u8]) -> Reader<'a> {
+        Reader { rest: d, size: d.len(), value: 0, n: 0, range: 255, late: 0, moved: 0 }
+    }
+    /// Makes that there are 8 bits or more.
+    fn load(&mut self) {
+        if self.n >= 8 {
+            return;
+        }
+        if let [a, b, c, d, more @ ..] = self.rest {
+            self.value = (self.value % 0x1_0000) * 0x1_0000_0000 + u32::from_be_bytes([*a, *b, *c, *d]) as u64;
+            self.n += 32;
+            self.rest = more;
+        } else if let [a, more @ ..] = self.rest {
+            self.value = (self.value % 0x1_0000) * 256 + *a as u64;
+            self.n += 8;
+            self.rest = more;
+        } else {
+            self.value = (self.value % 0x1_0000) * 256;
+            self.n += 8;
+            if self.late < 1000 {
+                self.late += 1;
+            }
+        }
+    }
+    /// The next choice, which is no in so many of 256 cases.
+    fn get(&mut self, no: u8) -> bool {
+        self.load();
+        let below = self.n.saturating_sub(8) % 64;
+        let split = 1 + (self.range % 256).wrapping_sub(1).wrapping_mul(no as u32) % 0x1_0000 / 256;
+        let limit = (split as u64) << below;
+        let yes = self.value >= limit;
+        let range = if yes {
+            self.value = self.value.wrapping_sub(limit);
+            self.range.wrapping_sub(split) % 256
+        } else {
+            split % 256
+        };
+        if range < 128 {
+            let shift = at(&SHIFTS, range as usize) as u32 % 8;
+            self.range = range << shift;
+            self.moved = shift;
+            self.n = if self.n >= shift { self.n - shift } else { 0 };
+        } else {
+            self.range = range;
+            self.moved = 0;
+        }
+        yes
+    }
+    fn yes(&mut self) -> bool {
+        self.get(128)
+    }
+    /// The bytes up to the last choice. A range of numbers gives the same choices, and this is the lowest of them, so that it
+    /// says nothing else. Then come zeros, since some programs read two bytes ahead. A part without choices is one zero: the
+    /// last part can't be empty. All of `d` if it ends too early: programs that show a picture while it loads show that.
+    fn ended(&self, d: &[u8]) -> Option<Vec<u8>> {
+        if self.n == 0 && self.late == 0 && self.rest.len() == self.size {
+            return Some(vec![0]);
+        }
+        let bytes = self.size.checked_add(self.late as usize)?.checked_sub(self.rest.len())?;
+        let bits = bytes.checked_mul(8)?.checked_sub(self.n as usize)?;
+        // The last choice was made by the eight bits from here on.
+        let start = bits.checked_sub(self.moved as usize)?;
+        let whole = start / 8 + 1;
+        let more = start % 8;
+        if if more > 0 { whole + 1 } else { whole } > d.len() {
+            return Some(copy(d));
+        }
+        let mut out = copy(part(d, 0, whole));
+        if more > 0 {
+            out.push(at(d, whole) / (1 << (8 - more)) * (1 << (8 - more)));
+        }
+        // What the last choice left over.
+        let over = (self.value >> (self.n.checked_add(self.moved)?.checked_sub(8)? % 64) as u32) % 256;
+        let over = over as u32 * (256 >> more as u32);
+        less(&mut out, whole, over % 256);
+        less(&mut out, whole - 1, over / 256);
+        out.resize(bits / 8 + 2, 0);
+        Some(out)
+    }
+}
+/// Takes a number from the byte at a place, and from those before it if that is too small.
+fn less(out: &mut Vec<u8>, at: usize, n: u32) {
+    let mut n = n % 256;
+    let mut i = at;
+    // inv: .n ≤ 255
+    // size: .i
+    'bytes: while n > 0 && i < out.len() {
+        let b = out[i] as u32;
+        out[i] = ((b + 256 - n) % 256) as u8;
+        n = if b < n { 1 } else { 0 };
+        if i == 0 {
+            return;
+        }
+        i -= 1;
+    }
+}
+
+// ---------------------------------------------------------------- writing choices
+
+/// The other direction of `Reader`.
+#[derive(Drop)]
+struct Writer {
+    out: Vec<u8>,
+    low: u32,
+    range: u32,
+    /// How many bits until the next byte is done.
+    left: u32,
+}
+impl Writer {
+    fn put(&mut self, no: u8, yes: bool) {
+        let split = 1 + (self.range % 256).wrapping_sub(1).wrapping_mul(no as u32) % 0x1_0000 / 256;
+        let range = if yes {
+            self.low = self.low.wrapping_add(split);
+            self.range.wrapping_sub(split) % 256
+        } else {
+            split % 256
+        };
+        let shift = if range < 128 { at(&SHIFTS, range as usize) as u32 % 8 } else { 0 };
+        self.range = range << shift;
+        for _i in 0..shift {
+            if self.low >= 0x8000_0000 {
+                self.carry();
+            }
+            self.low = self.low % 0x8000_0000 * 2;
+            self.left = if self.left > 0 { self.left - 1 } else { 0 };
+            if self.left == 0 {
+                self.out.push((self.low >> 24) as u8);
+                self.low %= 0x100_0000;
+                self.left = 8;
+            }
+        }
+    }
+    /// Adds one to all bytes before.
+    fn carry(&mut self) {
+        let mut i = self.out.len();
+        // size: .i
+        'bytes: while i > 0 {
+            i -= 1;
+            if i >= self.out.len() {
+                return;
+            }
+            if self.out[i] < 255 {
+                self.out[i] += 1;
+                return;
+            }
+            self.out[i] = 0;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the first part
+
+/// Reads the first part and keeps all choices, so that it can be written again without the settings that nothing uses.
+#[derive(Drop)]
+struct First<'a> {
+    b: Reader<'a>,
+    /// Each choice: how likely no was, and 256 more for yes.
+    all: Vec<u16>,
+    /// Numbers that are only there if a choice says so: which choice that is, how many follow, and what it is for.
+    some: Vec<(usize, usize, usize)>,
+    /// Whether anything was for something that is used.
+    used: Vec<bool>,
+}
+// What a number is for, after the 1056 for how likely choices are: how precise a segment is, how smooth, how likely it is,
+// and things that a picture that stands alone always and never has.
+const PRECISE: usize = 1056;
+const SMOOTH: usize = 1060;
+const SEGMENT: usize = 1064;
+const ALWAYS: usize = 1067;
+const NEVER: usize = 1068;
+
+impl<'a> First<'a> {
+    fn get(&mut self, no: u8) -> bool {
+        let yes = self.b.get(no);
+        self.all.push(no as u16 + if yes { 256 } else { 0 });
+        yes
+    }
+    fn yes(&mut self) -> bool {
+        self.get(128)
+    }
+    /// A number of so many bits.
+    fn number(&mut self, count: u32) -> u32 {
+        let mut v: u32 = 0;
+        for _i in 0..count {
+            v = v % 0x1_0000 * 2 + if self.yes() { 1 } else { 0 };
+        }
+        v
+    }
+    /// A number that is only there if a choice before it says so.
+    fn some(&mut self, no: u8, count: u32, what: usize) -> Option<u8> {
+        let from = self.all.len();
+        if !self.get(no) {
+            return None;
+        }
+        self.some.push((from, count as usize, what));
+        Some((self.number(count) % 256) as u8)
+    }
+    fn uses(&mut self, what: usize) {
+        if what < self.used.len() {
+            self.used[what] = true;
+        }
+    }
+    /// All choices again, but for the numbers without a use.
+    fn again(&self) -> Vec<u8> {
+        let mut to = Writer { out: Vec::new(), low: 0, range: 255, left: 24 };
+        let mut some: &[(usize, usize, usize)] = &self.some;
+        let mut skipped: usize = 0;
+        for i in 0..self.all.len() {
+            let it = self.all[i];
+            let mut yes = it >= 256;
+            if skipped > 0 {
+                skipped -= 1;
+                continue;
+            }
+            if let [(from, count, what), more @ ..] = some {
+                if *from == i {
+                    if *what >= self.used.len() || !self.used[*what] {
+                        yes = false;
+                        skipped = *count;
+                    }
+                    some = more;
+                }
+            }
+            to.put((it % 256) as u8, yes);
+        }
+        // Zeros at the end say nothing.
+        for _i in 0..32u32 {
+            to.put(128, false);
+        }
+        to.out
+    }
+}
+#[derive(Drop)]
+struct Setup {
+    /// How likely each segment is, if blocks say in which they are.
+    segments: Option<(u8, u8, u8)>,
+    /// How likely it is that a block has numbers, if blocks can have none.
+    skips: Option<u8>,
+    /// How many parts there are.
+    count: usize,
+    likely: Vec<u8>,
+}
+fn segments(b: &mut First<'_>) -> Option<(u8, u8, u8)> {
+    if !b.yes() {
+        return None;
+    }
+    let map = b.yes();
+    if b.yes() {
+        b.yes();
+        for i in 0..4usize {
+            b.some(128, 8, PRECISE + i);
+        }
+        for k in 0..4usize {
+            b.some(128, 7, SMOOTH + k);
+        }
+    }
+    if !map {
+        // All blocks are in the first one.
+        in_segment(b, 0);
+        return None;
+    }
+    let mut likely = [255u8; 3];
+    for n in 0..3usize {
+        likely[n] = b.some(128, 8, SEGMENT + n).unwrap_or(255);
+    }
+    Some((likely[0], likely[1], likely[2]))
+}
+fn in_segment(b: &mut First<'_>, n: usize)
+    requires { n ≤ 3 }
+{
+    b.uses(PRECISE + n);
+    b.uses(SMOOTH + n);
+}
+fn setup(b: &mut First<'_>) -> Setup {
+    b.uses(ALWAYS);
+    // Two settings of colours.
+    b.number(2);
+    let segments = segments(b);
+    // How to smooth. The first four are for frames that change others, but for the first, and the others for kinds of blocks,
+    // of which only the first is in a picture that stands alone.
+    b.number(10);
+    if b.yes() && b.yes() {
+        for i in 0..8usize {
+            b.some(128, 7, if i % 4 == 0 { ALWAYS } else { NEVER });
+        }
+    }
+    let count = 1usize << (b.number(2) % 4);
+    // How precise it is, and whether to keep what follows.
+    b.number(7);
+    for _k in 0..5u32 {
+        b.some(128, 5, ALWAYS);
+    }
+    b.yes();
+    let mut likely: Vec<u8> = Vec::with_capacity(1056);
+    for n in 0..1056usize {
+        likely.push(b.some(at(&STAYS, n), 8, n).unwrap_or(at(&USUAL, n)));
+    }
+    let skips = if b.yes() { Some((b.number(8) % 256) as u8) } else { None };
+    Setup { segments, skips, count, likely }
+}
+/// The way to guess a small block, one of ten.
+fn guess(b: &mut First<'_>, above: u8, before: u8) -> u8
+    ensures { result < 10 }
+{
+    let p = part(&GUESSES, (above % 16) as usize * 90 + (before % 16) as usize * 9, 9);
+    if !b.get(at(p, 0)) {
+        return 0;
+    }
+    if !b.get(at(p, 1)) {
+        return 1;
+    }
+    if !b.get(at(p, 2)) {
+        return 2;
+    }
+    if !b.get(at(p, 3)) {
+        if !b.get(at(p, 4)) {
+            return 3;
+        }
+        return if b.get(at(p, 5)) { 5 } else { 4 };
+    }
+    if !b.get(at(p, 6)) {
+        return 6;
+    }
+    if !b.get(at(p, 7)) {
+        return 7;
+    }
+    if b.get(at(p, 8)) { 9 } else { 8 }
+}
+/// How one block is stored: 1 if it has no numbers, and 2 if it is guessed in small blocks. `above` and `before` have the
+/// guesses around it.
+fn block(b: &mut First<'_>, it: &Setup, above: &mut [u8], before: &mut [u8; 4]) -> u8 {
+    if let Some((x, y, z)) = it.segments {
+        b.uses(SEGMENT);
+        let far = b.get(x);
+        b.uses(SEGMENT + if far { 2 } else { 1 });
+        let second = b.get(if far { z } else { y });
+        in_segment(b, if far { 2 } else { 0 } + if second { 1 } else { 0 });
+    }
+    let skip = match it.skips {
+        Some(p) => b.get(p),
+        None => false,
+    };
+    let mut kind: u8 = if skip { 1 } else { 0 };
+    if b.get(145) {
+        let all = if b.get(156) {
+            if b.get(128) { 1 } else { 3 }
+        } else if b.get(163) {
+            2
+        } else {
+            0
+        };
+        for it in above {
+            *it = all;
+        }
+        *before = [all; 4];
+    } else {
+        kind += 2;
+        for y in 0..4usize {
+            let mut last = before[y];
+            for x in 0..4usize {
+                last = guess(b, at(above, x), last);
+                if x < above.len() {
+                    above[x] = last;
+                }
+            }
+            before[y] = last;
+        }
+    }
+    // The colours.
+    if b.get(142) && b.get(114) {
+        b.get(183);
+    }
+    kind
+}
+
+// ---------------------------------------------------------------- numbers
+
+/// In which group each place in a block is.
+const BANDS: [u8; 17] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0];
+
+/// How likely choices are, and which of these numbers were used.
+#[derive(Drop)]
+struct Likely {
+    no: Vec<u8>,
+    used: Vec<bool>,
+}
+/// Where the numbers are for a kind of block, a place in it, and how large what came before is.
+fn row(kind: u8, i: usize, size: u8) -> usize
+    ensures { result ≤ 1056 }
+{
+    (kind % 4) as usize * 264 + (at(&BANDS, i) % 8) as usize * 33 + (size % 4) as usize * 11
+}
+fn ask(b: &mut Reader<'_>, it: &mut Likely, i: usize) -> bool {
+    if i < it.used.len() {
+        it.used[i] = true;
+    }
+    b.get(at(&it.no, i))
+}
+/// A number of 2 or more, of which only the length matters.
+fn large(b: &mut Reader<'_>, it: &mut Likely, p: usize)
+    requires { p ≤ 1056 }
+{
+    if !ask(b, it, p + 3) {
+        if ask(b, it, p + 4) {
+            ask(b, it, p + 5);
+        }
+        return;
+    }
+    if !ask(b, it, p + 6) {
+        if ask(b, it, p + 7) {
+            b.get(165);
+            b.get(145);
+        } else {
+            b.get(159);
+        }
+        return;
+    }
+    let more: &[u8] = if ask(b, it, p + 8) {
+        if ask(b, it, p + 10) { &[254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129] } else { &[180, 157, 141, 134, 130] }
+    } else if ask(b, it, p + 9) {
+        &[176, 155, 140, 135]
+    } else {
+        &[173, 148, 140]
+    };
+    for &no in more {
+        b.get(no);
+    }
+}
+/// The numbers of a small block, from place `first` on. Whether there are any.
+fn numbers(b: &mut Reader<'_>, it: &mut Likely, kind: u8, size: u8, first: usize) -> bool {
+    let mut i = first;
+    let mut p = row(kind, i, size);
+    // inv: .p ≤ 1056
+    // size: 16 - .i
+    'numbers: while i < 16 {
+        if !ask(b, it, p) {
+            return i > first;
+        }
+        // inv: (.i < 16) × (.i-initial ≤ .i) × (.p ≤ 1056)
+        // size: 16 - .i
+        'zeros: while !ask(b, it, p + 1) {
+            i += 1;
+            if i >= 16 {
+                return true;
+            }
+            p = row(kind, i, 0);
+        }
+        i += 1;
+        if ask(b, it, p + 2) {
+            large(b, it, p);
+            p = row(kind, i, 2);
+        } else {
+            p = row(kind, i, 1);
+        }
+        // Its sign.
+        b.get(128);
+    }
+    true
+}
+/// Square blocks of the same kind. Of the blocks above and before, a bit for each says whether it had numbers.
+fn square(b: &mut Reader<'_>, likely: &mut Likely, kind: u8, first: usize, side: u32, above: u32, before: u32) -> (u32, u32)
+    requires { (side ≤ 4) × (first ≤ 1) }
+{
+    let (mut above, mut before) = (above, before);
+    for y in 0..side {
+        for x in 0..side {
+            let size = (above >> x) % 2 + (before >> y) % 2;
+            let some = if numbers(b, likely, kind, size as u8, first) { 1u32 } else { 0 };
+            above = above & !(1 << x) | some << x;
+            before = before & !(1 << y) | some << y;
+        }
+    }
+    (above, before)
+}
+/// All numbers of a block. In `above` and `before` 4 bits are for the light, 2 and 2 for the colours, and one for the
+/// numbers that are apart.
+fn residue(b: &mut Reader<'_>, likely: &mut Likely, small: bool, above: u32, before: u32) -> (u32, u32) {
+    let (mut apart, mut left) = (above / 256 % 2, before / 256 % 2);
+    let mut kind = 3;
+    let mut first = 0;
+    if !small {
+        let some = if numbers(b, likely, 1, (apart + left) as u8, 0) { 1 } else { 0 };
+        (apart, left) = (some, some);
+        (kind, first) = (0, 1);
+    }
+    let (a, c) = square(b, likely, kind, first, 4, above % 16, before % 16);
+    let (d, e) = square(b, likely, 2, 0, 2, above / 16 % 4, before / 16 % 4);
+    let (f, g) = square(b, likely, 2, 0, 2, above / 64 % 4, before / 64 % 4);
+    (a % 16 + d % 4 * 16 + f % 4 * 64 + apart * 256, c % 16 + e % 4 * 16 + g % 4 * 64 + left * 256)
+}
+
+// ---------------------------------------------------------------- the picture
+
+/// A number of three bytes, the smallest part first.
+fn n24(d: &[u8], from: usize) -> Option<usize> {
+    let [a, b, c] = exact(d, from, 3)? else { return None };
+    Some(*a as usize + *b as usize * 256 + *c as usize * 65536)
+}
+/// The parts after the first one. The last has no size: it goes on up to the end.
+fn split(d: &[u8], count: usize) -> Option<Vec<&[u8]>>
+    requires { count ≤ 8 }
+{
+    let mut out: Vec<&[u8]> = Vec::new();
+    let mut from = 3 * count.checked_sub(1)?;
+    exact(d, 0, from)?;
+    for i in 0..count {
+        let v = if i + 1 < count { part(d, from, n24(d, 3 * i)?) } else { tail(d, from) };
+        from = from.checked_add(v.len())?;
+        out.push(v);
+    }
+    Some(out)
+}
+/// How each block is stored, line by line. None if the first part ends before that.
+fn blocks(b: &mut First<'_>, it: &Setup, across: usize, down: usize) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut above = vec![0u8; across.checked_mul(4)?];
+    for _y in 0..down {
+        let mut before = [0u8; 4];
+        for four in above.chunks_exact_mut(4) {
+            out.push(block(b, it, four, &mut before));
+        }
+        if b.b.late > 1 {
+            return None;
+        }
+    }
+    Some(out)
+}
+/// Takes the parts of a picture without what is behind the end of each. None if they are damaged. `d` is what comes after
+/// the sizes of the picture.
+pub(crate) fn lossy(d: &[u8], first: usize, width: u32, height: u32, turns: &mut Turns) -> Option<Lossy> {
+    let (across, down) = ((width as usize).checked_add(15)? / 16, (height as usize).checked_add(15)? / 16);
+    turns.take(across.checked_mul(down)?.checked_mul(2)?)?;
+    let v = exact(d, 0, first)?;
+    let mut b = First { b: Reader::new(v), all: Vec::new(), some: Vec::new(), used: vec![false; 1069] };
+    let it = setup(&mut b);
+    let blocks = blocks(&mut b, &it, across, down)?;
+    if it.count > 8 {
+        return None;
+    }
+    let list = split(tail(d, first), it.count)?;
+    let mut readers: Vec<Reader<'_>> = Vec::new();
+    for &v in &list {
+        readers.push(Reader::new(v));
+    }
+    let mut above = vec![0u32; across];
+    let mut likely = Likely { no: copy(&it.likely), used: vec![false; 1056] };
+    let mut kinds: &[u8] = &blocks;
+    for y in 0..down {
+        let Some(&r) = readers.get(y % 8 % it.count.checked_add(0)?.max(1)) else { return None };
+        let mut r = r;
+        line(&mut r, &mut likely, part(kinds, 0, across), &mut above);
+        kinds = tail(kinds, across);
+        if let Some(to) = readers.get_mut(y % 8 % it.count.max(1)) {
+            *to = r;
+        }
+    }
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    for i in 0..list.len() {
+        parts.push(readers.get(i)?.ended(list.get(i)?)?);
+    }
+    for n in 0..likely.used.len() {
+        if likely.used[n] {
+            b.uses(n);
+        }
+    }
+    Some(Lossy { first: b.again(), parts })
+}
+/// The numbers of a line of blocks, as long as there are any.
+fn line(b: &mut Reader<'_>, likely: &mut Likely, kinds: &[u8], above: &mut [u32]) {
+    let mut before: u32 = 0;
+    let mut x: usize = 0;
+    for &kind in kinds {
+        if x >= above.len() || b.late > 1 {
+            return;
+        }
+        let small = kind / 2 % 2 == 1;
+        if kind % 2 == 0 {
+            (above[x], before) = residue(b, likely, small, above[x], before);
+        } else if small {
+            // The numbers that are apart stay as they were, since this block has none.
+            (above[x], before) = (above[x] / 256 % 2 * 256, before / 256 % 2 * 256);
+        } else {
+            (above[x], before) = (0, 0);
+        }
+        x += 1;
+    }
+}

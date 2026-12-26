@@ -1,0 +1,215 @@
+-- What a clean copy of a TIFF file is. Read `IsSound`, and then `write`.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.copies.specs.Numbers use AreUpTo, n16, n32
+from Rattle.copies.types use
+    Coded, Pixels, about-About as About, tiff-CHOICES as CHOICES, tiff-COUNT as COUNT, tiff-Entry as Entry, tiff-FIELDS as FIELDS, tiff-Field as Field,
+    tiff-Page as Page, tiff-Piece as Piece, tiff-Tiff as Tiff
+from Rattle.profile.types use Profile
+use Rattle.copies.specs.Exif as exif
+use Rattle.copies.specs.Jpeg as jpeg
+use Rattle.copies.specs.Xmp as xmp
+use Rattle.profile.specs as profiles
+from native.List use get_or, set
+from text.TextBytes use bytes
+
+-- ---------------------------------------------------------------- what a sound picture is
+
+-- What the list of fields says about field `which`: 0 for its tag, 1 for its type, 2 for how many numbers it has at most, 3
+-- for the largest one, or 0 if CHOICES has all that there can be, and 4 for whether it is written for each colour.
+abbrev pub rule : (which n : ℕ) → ℕ
+rule which n = get_or FIELDS (5 * which + n) 0
+
+abbrev pub choices : List ℕ
+choices = CHOICES
+
+abbrev pub is_choice : (tag n : ℕ) (list : List ℕ) → Bool
+is_choice tag n [] = false
+is_choice tag n (t ∷ []) = false
+is_choice tag n (t ∷ (v ∷ rest)) = cond (eqb t tag && eqb v n) true (is_choice tag n rest)
+
+abbrev pub AreNumbers : (which : ℕ) → List ℕ → Type 0
+AreNumbers which [] = ⊤
+AreNumbers which (n ∷ ns) =
+    (((1 ≤ rule which 3) × (n ≤ rule which 3)) ⊎ (is_choice (rule which 0) n choices ≡ true)) × AreNumbers which ns
+
+abbrev pub IsField : Field → Type 0
+IsField it = (it.which < COUNT) × (length it.numbers ≤ rule it.which 2) × (length it.numbers ≤ 768) × AreNumbers it.which it.numbers
+
+-- Sound fields, from number `least` on, each after the one before it. So none is there twice.
+abbrev pub AreFields : (least : ℕ) → List Field → Type 0
+AreFields least [] = ⊤
+AreFields least (it ∷ rest) = (least ≤ it.which) × IsField it × AreFields (it.which + 1) rest
+
+abbrev pub AreBelow : (limit : ℕ) → List ℕ → Type 0
+AreBelow limit [] = ⊤
+AreBelow limit (n ∷ ns) = (n < limit) × AreBelow limit ns
+
+abbrev pub ArePages : List Page → (count : ℕ) → Type 0
+ArePages [] count = ⊤
+ArePages (it ∷ rest) count =
+    ((it.samples ≤ 16) × AreFields 0 it.fields × jpeg.IsProfile it.profile × AreBelow count it.parts) × ArePages rest count
+
+abbrev pub IsPiece : Piece → Type 0
+IsPiece (Pixels v) = ⊤
+IsPiece (Coded it) = jpeg.IsSound it
+
+abbrev pub ArePieces : List Piece → Type 0
+ArePieces [] = ⊤
+ArePieces (it ∷ rest) = IsPiece it × ArePieces rest
+
+-- Which pieces the pages show.
+abbrev pub chosen_by : (parts : List ℕ) (seen : List Bool) → List Bool
+chosen_by [] seen = seen
+chosen_by (n ∷ ns) seen = chosen_by ns (cond (ltb n (length seen)) (set seen n true) seen)
+
+abbrev pub shown : List Page → (seen : List Bool) → List Bool
+shown [] seen = seen
+shown (it ∷ rest) seen = shown rest (chosen_by it.parts seen)
+
+-- Each piece is a part of some page. What the pixels themselves are, nothing here says.
+abbrev pub IsSound : Tiff → Type 0
+IsSound it =
+    ArePieces it.pieces × ArePages it.pages (length it.pieces)
+    × jpeg.AreTrue (shown it.pages (jpeg.none (length it.pieces)))
+
+-- ---------------------------------------------------------------- the bytes of a copy
+
+abbrev pub zeros : ℕ → List ℕ
+zeros zero = []
+zeros (suc n) = 0 ∷ zeros n
+
+-- Everything starts at an even place.
+abbrev pub even : List ℕ → List ℕ
+even v = v ++ cond (eqb (length v % 2) 0) [] [ 0 ]
+
+abbrev pub numbers : (kind : ℕ) → List ℕ → (big : Bool) → List ℕ
+numbers kind [] big = []
+numbers kind (n ∷ ns) big = cond (eqb kind 3) (n16 big n) (n32 big n) ++ numbers kind ns big
+
+abbrev pub times : (samples : ℕ) (v : List ℕ) → List ℕ
+times zero v = []
+times (suc n) v = v ++ times n v
+
+abbrev pub count : (which : ℕ) (numbers : List ℕ) → ℕ
+count which list = cond (eqb (rule which 1) 5) (length list / 2) (length list)
+
+abbrev pub entry_of : Field → (samples : ℕ) (big : Bool) → Entry
+entry_of it samples big = record {
+    tag = rule it.which 0 % 65536;
+    kind = rule it.which 1 % 65536;
+    count = cond (eqb (rule it.which 4) 1) (count it.which it.numbers * samples) (count it.which it.numbers);
+    v = cond (eqb (rule it.which 4) 1) (times samples (numbers (rule it.which 1) it.numbers big))
+      (numbers (rule it.which 1) it.numbers big);
+}
+
+-- The fields whose tags are from `from` up to `to`.
+abbrev pub between : List Field → (samples from to : ℕ) (big : Bool) → List Entry
+between [] samples from to big = []
+between (it ∷ rest) samples from to big =
+    cond (leb from (entry_of it samples big).tag && ltb (entry_of it samples big).tag to) [ entry_of it samples big ] []
+      ++ between rest samples from to big
+
+abbrev pub samples : (n : ℕ) (big : Bool) → List Entry
+samples n big = [ record { tag = 277; kind = 3; count = 1; v = n16 big n; } ]
+
+-- The numbers at these places in a list.
+abbrev pub chosen : (list parts : List ℕ) (big : Bool) → List ℕ
+chosen list [] big = []
+chosen list (n ∷ ns) big = n32 big (get_or list n 0) ++ chosen list ns big
+
+abbrev pub strips : (is_here : Bool) (tag : ℕ) (list parts : List ℕ) (big : Bool) → List Entry
+strips is_here tag list parts big =
+    cond is_here [ record { tag = tag; kind = 4; count = length parts; v = chosen list parts big; } ] []
+
+abbrev pub some : (tag kind : ℕ) (v : List ℕ) → List Entry
+some tag kind [] = []
+some tag kind (b ∷ v) = [ record { tag = tag; kind = kind; count = length (b ∷ v); v = b ∷ v; } ]
+
+abbrev pub profile : Option Profile → List ℕ
+profile None = []
+profile (Some it) = profiles.write it
+
+abbrev pub about : About → (is_first big : Bool) → List Entry
+about it is_first big =
+    cond (is_first && it.coloured) [ record { tag = 34665; kind = 4; count = 1; v = n32 big 8; } ] []
+
+abbrev pub statement : About → (is_first : Bool) → List ℕ
+statement it is_first = cond is_first (xmp.statement it) []
+
+-- All fields of a page. `places` and `sizes` are those of all strips and tiles in the file. What the file says about its
+-- picture is in the first page.
+abbrev pub entries : Page → (places sizes : List ℕ) → About → (is_first big : Bool) → List Entry
+entries it places sizes more is_first big =
+    between it.fields it.samples 0 273 big
+      ++ (strips (not it.tiled) 273 places it.parts big
+      ++ (between it.fields it.samples 273 277 big
+      ++ (samples it.samples big
+      ++ (between it.fields it.samples 277 279 big
+      ++ (strips (not it.tiled) 279 sizes it.parts big
+      ++ (between it.fields it.samples 279 324 big
+      ++ (strips it.tiled 324 places it.parts big
+      ++ (strips it.tiled 325 sizes it.parts big
+      ++ (between it.fields it.samples 325 700 big
+      ++ (some 700 1 (statement more is_first)
+      ++ (about more is_first big
+      ++ some 34675 7 (profile it.profile))))))))))))
+
+-- A value of up to four bytes is in its field. A longer one is before the page, and its field says where: from `at` on.
+abbrev pub value : (v : List ℕ) (at : ℕ) (big : Bool) → List ℕ
+value v at big = cond (ltb 4 (length v)) (n32 big at) (v ++ zeros (4 - length v))
+
+abbrev pub values : List Entry → List ℕ
+values [] = []
+values (it ∷ rest) = cond (ltb 4 (length it.v)) (even it.v) [] ++ values rest
+
+abbrev pub rows : List Entry → (at : ℕ) (big : Bool) → List ℕ
+rows [] at big = []
+rows (it ∷ rest) at big =
+    exif.field big it.tag it.kind it.count
+      ++ (value it.v at big ++ rows rest (at + length (cond (ltb 4 (length it.v)) (even it.v) [])) big)
+
+-- A page: its longer values from `at` on, and its fields. `next` is where the fields of the next page are, or 0.
+abbrev pub page : List Entry → (at next : ℕ) (big : Bool) → List ℕ
+page list at next big = values list ++ (n16 big (length list) ++ (rows list at big ++ n32 big next))
+
+abbrev pub is_empty : List Page → Bool
+is_empty [] = true
+is_empty (_ ∷ _) = false
+
+-- What there is after these pages, from the last one to the first, and where the fields of the first one are. Before them is
+-- `out`, which comes after the 8 bytes of the head.
+abbrev pub pages : List Page → (out : List ℕ) (next : ℕ) (places sizes : List ℕ) → About → (big : Bool) → List ℕ × ℕ
+pages [] out next places sizes more big = (out, next)
+pages (it ∷ rest) out next places sizes more big =
+    let list = entries it places sizes more (is_empty rest) big in
+    pages rest (out ++ page list (length out + 8) next big) (length out + 8 + length (values list)) places sizes more big
+
+abbrev pub piece : Piece → List ℕ
+piece (Pixels v) = v
+piece (Coded it) = jpeg.image it
+
+abbrev pub pieces : List Piece → List ℕ
+pieces [] = []
+pieces (it ∷ rest) = even (piece it) ++ pieces rest
+
+abbrev pub places : List Piece → (at : ℕ) → List ℕ
+places [] at = []
+places (it ∷ rest) at = [ at ] ++ places rest (at + length (even (piece it)))
+
+abbrev pub sizes : List Piece → List ℕ
+sizes [] = []
+sizes (it ∷ rest) = [ length (piece it) ] ++ sizes rest
+
+abbrev pub colours : About → (big : Bool) → List ℕ
+colours more big = cond more.coloured (exif.colour more 8 big) []
+
+abbrev pub all : Tiff → About → List ℕ × ℕ
+all it more =
+    let start = colours more it.big in
+    pages it.pages (start ++ pieces it.pieces) 0 (places it.pieces (length start + 8)) (sizes it.pieces) more it.big
+
+abbrev pub write : Tiff → About → List ℕ
+write it more = cond it.big [ 77, 77, 0, 42 ] [ 73, 73, 42, 0 ] ++ (n32 it.big (all it more).1 ++ (all it more).0)

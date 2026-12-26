@@ -1,0 +1,1033 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Reads TIFF directories (IFDs), which EXIF, most RAW formats and most maker notes consist of.
+
+use crate::numbers::{Format, format, format_size, split_number};
+use crate::tags::is_blob;
+use crate::tiff::data_note;
+use crate::vm::length;
+use crate::{Dir, Et, Frame, Lookup, SELF};
+use base::bytes::{cat, copy, exact, find, is_digit, is_letter, part, place, size};
+use base::numbers::{hex_text, int_text};
+use store::names::{env, field, table};
+use store::{Conv, EMPTY, Field, Text, V};
+
+/// Values that are larger are only noted, unless they were asked for.
+const BINARY_LIMIT: i64 = 10 * 1024 * 1024;
+
+pub(crate) fn format_name(n: i64) -> &'static [u8] {
+    match n {
+        1 => b"int8u",
+        2 => b"string",
+        3 => b"int16u",
+        4 => b"int32u",
+        5 => b"rational64u",
+        6 => b"int8s",
+        7 => b"undef",
+        8 => b"int16s",
+        9 => b"int32s",
+        10 => b"rational64s",
+        11 => b"float",
+        12 => b"double",
+        13 => b"ifd",
+        14 => b"unicode",
+        15 => b"complex",
+        16 => b"int64u",
+        17 => b"int64s",
+        18 => b"ifd64",
+        129 => b"utf8",
+        _ => b"",
+    }
+}
+fn is_integer(f: &[u8]) -> bool {
+    match format(f) {
+        Format::U8 | Format::S8 | Format::U16 | Format::S16 | Format::U32 | Format::S32 | Format::U64 | Format::S64 => true,
+        _ => false,
+    }
+}
+pub(crate) fn is_known_format(n: i64) -> bool {
+    n >= 1 && n <= 13
+}
+
+/// What is the same for all entries of a directory.
+#[derive(Clone, Copy)]
+struct Ifd<'a> {
+    data: &'a [u8],
+    pos: i64,
+    start: i64,
+    base: i64,
+    /// The base before it was corrected.
+    first_base: i64,
+    entries: i64,
+    end: i64,
+    name: Text,
+    /// How warnings name it.
+    label: Text,
+    in_maker: bool,
+    table: u32,
+}
+/// What an entry holds.
+#[derive(Clone, Copy)]
+struct Holder<'a> {
+    value: V,
+    data: &'a [u8],
+    /// Position of `data`, and of the value in it.
+    pos: i64,
+    at: i64,
+    size: i64,
+}
+/// One entry while it is read.
+#[derive(Drop)]
+struct Entry {
+    index: i64,
+    id: i64,
+    format: i64,
+    count: i64,
+    /// The name of the format, which the tag's definition may change.
+    name: Vec<u8>,
+    size: i64,
+    read_size: i64,
+    at: i64,
+    lookup: Lookup,
+    bad: bool,
+}
+/// What to do after an entry.
+#[derive(Clone, Copy)]
+enum Step {
+    Next,
+    /// Stop reading, and say that it failed.
+    Fail,
+    Stop,
+    Go,
+}
+/// What changes from entry to entry.
+#[derive(Clone, Copy)]
+struct Progress {
+    warnings: i64,
+    /// Where the values end, for makers whose pointers are useless.
+    value_end: i64,
+    /// Whether the list of offsets was made, which few directories need.
+    has_offsets: bool,
+}
+
+impl<'f> Et<'f> {
+    fn label(&self, d: &Ifd<'_>) -> Vec<u8> {
+        self.s.copy(d.label)
+    }
+    /// `tag 0x0110`, or the name of the tag if it is known.
+    fn entry_name(&self, e: &Entry) -> Vec<u8> {
+        match e.lookup {
+            Lookup::Definition(i) => self.s.copy(self.s.info(i).name),
+            _ => cat(&[b"tag ", &id_text(e.id)]),
+        }
+    }
+    fn lookup_has(&self, l: Lookup, f: u8) -> bool {
+        match l {
+            Lookup::Definition(i) => self.s.has(i, f),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn process_exif(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let meta = self.s.meta(t);
+        let in_maker = self.s.is(meta.g0, b"MakerNotes");
+        if self.s.is(dir.name, b"MakerNotes") {
+            if self.is(b"FileType", b"CR3") && self.s.is(dir.parent, b"ExifIFD") {
+                self.minor(b"MakerNotes shouldn't exist ExifIFD of CR3 image", depth);
+            }
+            let order = self.text(b"ExifByteOrder");
+            let marked = match dir.info {
+                Some(i) => self.s.has(i, field::MakerNotes),
+                None => false,
+            };
+            if marked && !order.is_empty() && order.as_slice() != self.order() {
+                let order = self.order();
+                self.found_text(b"MakerNoteByteOrder", order, depth);
+            }
+        }
+        if self.s.is(dir.name, b"EXIF") {
+            dir.name = self.s.keep(b"IFD0");
+        }
+        if dir.multi.is_none() && (self.s.is(dir.name, b"IFD0") || self.s.is(dir.name, b"SubIFD")) {
+            dir.multi = Some(true);
+        }
+        let use_label = in_maker && dir.label.len > 0 && !self.s.bytes(dir.label).starts_with(b"MakerNote");
+        let mut d = Ifd {
+            data: dir.data,
+            pos: dir.data_pos,
+            start: dir.start,
+            base: dir.base,
+            first_base: dir.base,
+            entries: 0,
+            end: 0,
+            name: dir.name,
+            label: if use_label { dir.label } else { dir.name },
+            in_maker,
+            table: t,
+        };
+        let label = self.label(&d);
+        let mut len = match dir.len {
+            Some(n) => if n > 0 { n } else { dir.end().wrapping_sub(d.start) },
+            None => dir.end().wrapping_sub(d.start),
+        };
+        let mut ok = false;
+        if d.start >= 0 && d.start <= dir.end() - 2 {
+            d.entries = self.n16(d.data, d.start);
+            d.end = d.start + 2 + 12 * d.entries;
+            ok = d.end <= dir.end();
+        }
+        let mut success = true;
+        if !ok {
+            success = false;
+            // It may lie outside this block, but in the file.
+            if let Some(raf) = dir.raf {
+                let offset = d.start.wrapping_add(d.pos);
+                let at = offset.wrapping_add(d.base);
+                if at >= 0 {
+                    if let Some(head) = exact(raf, place(at), 2) {
+                        let need = 12 * self.n16(head, 0);
+                        let all = part(raf, place(at), size(need + 6));
+                        if length(all.len()) >= need + 2 {
+                            d.data = all;
+                            d.pos = offset;
+                            d.start = 0;
+                            len = length(all.len());
+                            success = true;
+                        }
+                    }
+                }
+            }
+            if success {
+                d.entries = self.n16(d.data, 0);
+            } else {
+                self.warn_if(&cat(&[b"Bad ", &label, b" directory"]), in_maker, depth);
+                if !in_maker || len < 14 || d.start < 0 || d.start.wrapping_add(len) > length(d.data.len()) {
+                    return false;
+                }
+                d.entries = len.wrapping_sub(2) / 12;
+            }
+            d.end = d.start.wrapping_add(2).wrapping_add(d.entries.wrapping_mul(12));
+        }
+        dir.data = d.data;
+        dir.data_pos = d.pos;
+        dir.start = d.start;
+        dir.len = Some(len);
+        let from_end = length(d.data.len()).wrapping_sub(d.end);
+        if from_end < 4 && from_end != 2 && from_end != 0 {
+            let t = cat(&[b"Illegal ", &label, b" directory size (", &int_text(d.entries), b" entries)"]);
+            self.warn(&t, depth);
+            return false;
+        }
+        if dir.maker_addr.is_some() {
+            dir.maker_addr = None;
+            if self.fix_base(dir, d.entries, depth) {
+                d.base = dir.base;
+                d.pos = dir.data_pos;
+            }
+        }
+        if in_maker && d.entries > 0 && self.is(b"Model", b"Canon EOS 40D") {
+            // The last entry of this camera is often not one.
+            let last = d.start.wrapping_add(d.entries.wrapping_sub(1).wrapping_mul(12)).wrapping_add(4);
+            if !is_known_format(self.n16(d.data, last)) {
+                d.entries = d.entries.wrapping_sub(1);
+                d.end = d.end.wrapping_sub(12);
+            }
+        }
+        self.set(b"Compression", V::Str(EMPTY));
+        self.set(b"SubfileType", V::Str(EMPTY));
+        let mut p = Progress { warnings: 0, value_end: 0, has_offsets: false };
+        let mut offsets: Vec<i64> = Vec::new();
+        for index in 0..size(d.entries) {
+            if p.warnings > 10 {
+                self.warn_as(&cat(&[b"Too many warnings -- ", &label, b" parsing aborted"]), b"[Minor] ", depth);
+                return false;
+            }
+            match self.read_entry(dir, &d, length(index), &mut p, &mut offsets, depth) {
+                Step::Fail => return false,
+                Step::Stop => break,
+                _ => {}
+            }
+        }
+        if dir.multi == Some(true) && from_end >= 4 {
+            return self.next_directories(dir, &d, success, depth);
+        }
+        if dir.multi.is_some() {
+            dir.dir_end = d.end;
+            dir.bytes_from_end = from_end;
+        }
+        success
+    }
+    /// A camera profile in a DNG file: a directory after a header like that of TIFF, from which its offsets count.
+    pub(crate) fn process_profile(&mut self, dir: &mut Dir<'_>, t: u32, depth: usize) -> bool {
+        if depth == 0 || dir.base < 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let Some(raf) = dir.raf else { return false };
+        let Some(head) = exact(raf, place(dir.base), 8) else { return false };
+        if !self.set_order(part(head, 0, 2)) || self.n16(head, 2) != 0x4352 {
+            self.warn(&cat(&[b"Invalid ", self.s.bytes(dir.name), b" header"]), depth);
+            return false;
+        }
+        let mut sub = Dir::new(head);
+        sub.start = self.n32(head, 4);
+        sub.len = Some(sub.end().wrapping_sub(sub.start));
+        sub.base = dir.base;
+        sub.raf = dir.raf;
+        sub.name = dir.name;
+        sub.parent = dir.parent;
+        self.process_exif(&mut sub, t, depth)
+    }
+    /// Reads the directories that follow in a chain, such as that of the thumbnail.
+    fn next_directories(&mut self, dir: &Dir<'_>, d: &Ifd<'_>, success: bool, depth: usize) -> bool {
+        if depth == 0 {
+            return success;
+        }
+        let depth = depth - 1;
+        let mut success = success;
+        let mut next = *dir;
+        next.multi = Some(false);
+        next.not_dup = false;
+        next.data_pos = d.pos;
+        next.dir_end = d.end;
+        // No file has more than a few. Each has to be at a new place, or `process` stops.
+        for _i in 0..10_000u32 {
+            let offset = self.n32(next.data, next.dir_end);
+            if offset == 0 {
+                break;
+            }
+            next.start = offset.wrapping_sub(next.data_pos);
+            next.len = None;
+            let name = self.next_name(next.name);
+            next.name = name;
+            if self.s.is(name, b"SubIFD1") && !self.is_valid_ifd(&next, true) {
+                if self.is(b"TIFF_TYPE", b"TIFF") {
+                    self.warn(b"Ignored bad IFD linked from SubIFD", depth);
+                }
+                break;
+            }
+            let current = self.path.pop();
+            let ok = self.process(&mut next, d.table, None, depth);
+            if let Some(c) = current {
+                self.path.push(c);
+            }
+            success = success && ok;
+            if !success || next.bytes_from_end < 4 {
+                break;
+            }
+        }
+        success
+    }
+    /// Adds one to the number at the end of a directory's name: IFD0 → IFD1, SubIFD → SubIFD1.
+    fn next_name(&mut self, name: Text) -> Text {
+        let (stem, n) = split_number(self.s.bytes(name));
+        let new = cat(&[stem, &int_text(n.wrapping_add(1))]);
+        self.s.keep(&new)
+    }
+
+    /// Which format an entry has. None if it has none that makes sense.
+    fn entry_format(&mut self, d: &Ifd<'_>, index: i64, format: i64, p: &mut Progress, depth: usize) -> Result<i64, Step> {
+        if depth == 0 {
+            return Err(Step::Stop);
+        }
+        let depth = depth - 1;
+        if is_known_format(format) || format == 129 || (format == 16 && d.in_maker && self.is(b"Make", b"Apple")) {
+            return Ok(format);
+        }
+        let formats = self.s.meta(d.table).map_format;
+        let mapped = self.s.member(formats, &int_text(format));
+        if mapped.is_def() {
+            return Ok(self.s.int(mapped));
+        }
+        let label = self.label(d);
+        if format != 0 {
+            let t = cat(&[b"Bad format (", &int_text(format), b") for ", &label, b" entry ", &int_text(index)]);
+            self.warn_if(&t, d.in_maker, depth);
+            p.warnings = p.warnings.wrapping_add(1);
+        }
+        if index > 0 || self.text(b"Model").starts_with(b"ILCE") {
+            return Err(Step::Next);
+        }
+        let t = cat(&[b"First entry for ", &label, b" has an invalid format. Ignoring possibly corrupted IFD"]);
+        self.warn_if(&t, d.in_maker, depth);
+        Err(Step::Fail)
+    }
+    fn read_entry(&mut self, dir: &Dir<'_>, d: &Ifd<'_>, index: i64, p: &mut Progress, offsets: &mut Vec<i64>, depth: usize) -> Step {
+        if depth == 0 {
+            return Step::Stop;
+        }
+        let depth = depth - 1;
+        let entry = d.start.wrapping_add(2).wrapping_add(index.wrapping_mul(12));
+        let at = place(entry);
+        let (Some(id), Some(raw), Some(count)) =
+            (self.u16(d.data, at), self.u16(d.data, at.saturating_add(2)), self.u32(d.data, at.saturating_add(4)))
+        else {
+            return Step::Stop;
+        };
+        let format = match self.entry_format(d, index, raw as i64, p, depth) {
+            Ok(f) => f,
+            Err(step) => return step,
+        };
+        let mut e = Entry {
+            index,
+            id: id as i64,
+            format,
+            count: count as i64,
+            name: copy(format_name(format)),
+            size: 0,
+            read_size: 0,
+            at: entry.wrapping_add(8),
+            lookup: Lookup::Nothing,
+            bad: false,
+        };
+        let id = int_text(e.id);
+        let (first, found) = self.s.infos(d.table, &id);
+        let single = if found == 1 { Some(first) } else { None };
+        e.lookup = self.tag_info(d.table, &id, None, b"", 0, depth);
+        let unit = length(format_size(&e.name));
+        if let (Some(i), true) = (single, e.count < 2) {
+            if self.s.has(i, field::FixCount) {
+                if !p.has_offsets {
+                    p.has_offsets = true;
+                    *offsets = self.offset_list(d);
+                }
+                self.fix_count(d, &mut e, unit, offsets);
+            }
+        }
+        e.size = e.count.saturating_mul(unit);
+        e.read_size = e.size;
+        let mut h = Holder { value: V::Undef, data: d.data, pos: d.pos, at: e.at, size: e.size };
+        // Data that isn't in the block itself. It has to outlive what refers to it.
+        let mut own = Vec::new();
+        if e.size > 4 {
+            let suspect = match self.point(dir, d, &mut e, entry, single, p, depth) {
+                Ok(s) => s,
+                Err(step) => return step,
+            };
+            h.at = e.at;
+            if e.at < 0 || e.at.saturating_add(e.size) > length(d.data.len()) {
+                let step = self.fetch(dir, d, &mut e, &mut h, &mut own, p, depth);
+                match step {
+                    Step::Go => {}
+                    _ => return step,
+                }
+            }
+            if suspect == Some(p.warnings) {
+                let t = cat(&[b"Suspicious ", &self.label(d), b" offset for ", &self.entry_name(&e)]);
+                self.warn_if(&t, d.in_maker, depth);
+                p.warnings = p.warnings.wrapping_add(1);
+                return Step::Next;
+            }
+        }
+        if !own.is_empty() {
+            h.data = &own;
+        }
+        self.read_in(dir, d, &mut e, h, depth)
+    }
+    /// The offsets of a directory of which counts can be wrong. ExifTool sorts them as texts, and reads two bytes of each.
+    fn offset_list(&mut self, d: &Ifd<'_>) -> Vec<i64> {
+        let mut out: Vec<(Vec<u8>, i64)> = Vec::new();
+        for i in 0..size(d.entries) {
+            let at = d.start.wrapping_add(2).wrapping_add(length(i).wrapping_mul(12));
+            let format = self.n16(d.data, at.wrapping_add(2));
+            if !is_known_format(format) {
+                continue;
+            }
+            if self.n16(d.data, at.wrapping_add(4)) * length(format_size(format_name(format))) <= 4 {
+                let (first, found) = self.s.infos(d.table, &int_text(self.n16(d.data, at)));
+                if found != 1 || !self.s.has(first, field::FixCount) {
+                    continue;
+                }
+            }
+            let offset = self.n16(d.data, at.wrapping_add(8));
+            if offset >= d.end.wrapping_add(d.pos) {
+                out.push((int_text(offset), offset));
+            }
+        }
+        out.sort_unstable_by(|a, b| base::bytes::order(&a.0, &b.0));
+        let mut offsets = Vec::with_capacity(out.len());
+        for x in &out {
+            offsets.push(x.1);
+        }
+        offsets
+    }
+    /// Some cameras give a wrong count. The next offset shows how long the value is.
+    fn fix_count(&mut self, d: &Ifd<'_>, e: &mut Entry, unit: i64, offsets: &[i64]) {
+        let offset = self.n32(d.data, e.at);
+        let mut listed = false;
+        for &x in offsets {
+            if listed && x != offset {
+                if unit > 0 {
+                    e.count = x.wrapping_sub(offset) / unit;
+                }
+                return;
+            }
+            listed = x == offset;
+        }
+    }
+    /// Follows the offset of a value that doesn't fit in its entry. Returns the number of warnings at which the offset
+    /// looks wrong.
+    fn point(&mut self, dir: &Dir<'_>, d: &Ifd<'_>, e: &mut Entry, entry: i64, single: Option<u32>, p: &mut Progress, depth: usize) -> Result<Option<i64>, Step> {
+        if depth == 0 {
+            return Err(Step::Stop);
+        }
+        let depth = depth - 1;
+        if e.size > 0x7fff_ffff && !self.lookup_has(e.lookup, field::ReadFromRAF) {
+            let mut name = cat(&[b"tag ", &id_text(e.id)]);
+            if let Lookup::Definition(i) = e.lookup {
+                name = cat(&[&name, b" ", self.s.bytes(self.s.info(i).name)]);
+            }
+            let t = cat(&[b"Invalid size (", &int_text(e.size), b") for ", &self.label(d), b" ", &name]);
+            self.warn_if(&t, d.in_maker, depth);
+            p.warnings = p.warnings.wrapping_add(1);
+            return Err(Step::Next);
+        }
+        e.at = self.n32(d.data, e.at);
+        if let Some(code) = dir.fix_offsets {
+            if p.value_end == 0 {
+                p.value_end = d.pos.wrapping_add(d.end).wrapping_add(4);
+            }
+            let f = self.frame();
+            self.set_slot(f, env::s_self, V::Host(SELF));
+            self.set_slot(f, env::s_valuePtr, V::Int(e.at));
+            self.set_slot(f, env::s_valEnd, V::Int(p.value_end));
+            self.set_slot(f, env::s_size, V::Int(e.size));
+            self.set_slot(f, env::s_wFlag, V::Undef);
+            self.set_slot(f, env::s_tagID, V::Int(e.id));
+            let _done = self.snippet(code, f, depth);
+            e.at = self.s.int(self.slot(f, env::s_valuePtr));
+            p.value_end = self.s.int(self.slot(f, env::s_valEnd));
+            self.release(f);
+            if let Some((to, end)) = self.fixed_offset {
+                e.at = to;
+                p.value_end = end;
+            }
+            self.fixed_offset = None;
+        }
+        let mut suspect = None;
+        if e.at < 8 && !dir.zero_offset_ok {
+            suspect = Some(p.warnings);
+        }
+        let by_entry = match single {
+            Some(i) => self.s.has(i, field::EntryBased),
+            None => false,
+        };
+        e.at = if dir.entry_based || by_entry { e.at.wrapping_add(entry) } else { e.at.wrapping_sub(d.pos) };
+        if e.at < d.end && e.at.saturating_add(e.size) > d.start {
+            suspect = Some(p.warnings);
+        }
+        Ok(suspect)
+    }
+    /// Gets a value that lies outside the block of its directory.
+    fn fetch(&mut self, dir: &Dir<'_>, d: &Ifd<'_>, e: &mut Entry, h: &mut Holder<'_>, own: &mut Vec<u8>, p: &mut Progress, depth: usize) -> Step {
+        if depth == 0 {
+            return Step::Stop;
+        }
+        let depth = depth - 1;
+        let label = self.label(d);
+        let Some(raf) = dir.raf else { return self.fetch_without_file(d, e, h, own, p, depth) };
+        let position = d.base.wrapping_add(e.at).wrapping_add(d.pos);
+        let mut warning = None;
+        let from_file = self.lookup_has(e.lookup, field::ReadFromRAF);
+        if e.size > BINARY_LIMIT && self.is_only_noted(e.lookup, from_file) {
+            let what = if from_file { self.entry_name(e) } else { copy(b"Binary") };
+            *own = data_note(&what, size(e.size));
+            if let Lookup::Definition(i) = e.lookup {
+                if !from_file && !self.s.has(i, field::Binary) {
+                    // Something unknown.
+                    e.lookup = Lookup::Definition(self.s.with_field(i, field::Binary, Field::Flag));
+                }
+            }
+        } else if position < 0 {
+            warning = Some(cat(&[b"Invalid offset for ", &label, b" entry ", &int_text(e.index)]));
+        } else {
+            *own = copy(part(raf, place(position), size(e.size)));
+            if length(own.len()) != e.size {
+                let mut t = cat(&[b"Error reading value for ", &label, b" entry ", &int_text(e.index), b", ID ", &id_text(e.id)]);
+                if let Lookup::Definition(i) = e.lookup {
+                    if self.s.unknown(i) == 0 {
+                        t = cat(&[&t, b" ", self.s.bytes(self.s.info(i).name)]);
+                    }
+                }
+                warning = Some(t);
+            }
+        }
+        e.read_size = length(own.len());
+        if let Some(t) = warning {
+            let truncated = self.lookup_has(e.lookup, field::TruncateOK);
+            self.warn_if(&t, d.in_maker || truncated, depth);
+            if !d.in_maker && !truncated {
+                return Step::Fail;
+            }
+            p.warnings = p.warnings.wrapping_add(1);
+            e.bad = !truncated;
+        }
+        self.moved(d, e, h);
+        Step::Go
+    }
+    fn moved(&self, d: &Ifd<'_>, e: &mut Entry, h: &mut Holder<'_>) {
+        h.pos = e.at.wrapping_add(d.pos);
+        h.data = &[];
+        h.at = 0;
+        e.at = 0;
+    }
+    /// Whether a large value is one that nobody asked for.
+    fn is_only_noted(&self, l: Lookup, from_file: bool) -> bool {
+        match l {
+            Lookup::Definition(i) => {
+                (from_file || self.s.has(i, field::Binary) || self.s.unknown(i) > 0)
+                    && !self.s.has(i, field::SubDirectory)
+                    && !self.is_requested(self.s.bytes(self.s.info(i).name))
+            }
+            Lookup::Nothing => true,
+            Lookup::NeedsValue => false,
+        }
+    }
+    fn fetch_without_file(&mut self, d: &Ifd<'_>, e: &mut Entry, h: &mut Holder<'_>, own: &mut Vec<u8>, p: &mut Progress, depth: usize) -> Step {
+        if depth == 0 {
+            return Step::Stop;
+        }
+        let depth = depth - 1;
+        let info = match e.lookup {
+            Lookup::Definition(i) => Some(i),
+            Lookup::NeedsValue => match self.tag_info(d.table, &int_text(e.id), Some(b""), &e.name, size(e.count), depth) {
+                Lookup::Definition(i) => Some(i),
+                _ => None,
+            },
+            Lookup::Nothing => None,
+        };
+        if let Lookup::Definition(i) = e.lookup {
+            let f = self.frame();
+            self.set_slot(f, env::s_dirStart, V::Int(d.start));
+            self.set_slot(f, env::s_dataPos, V::Int(d.pos));
+            if let Some(v) = self.eval_field(i, field::ChangeBase, f, depth) {
+                e.at = e.at.wrapping_add(self.s.int(v));
+            }
+            self.release(f);
+        }
+        let position = d.base.wrapping_add(e.at).wrapping_add(d.pos);
+        let called = match info {
+            Some(i) => self.s.copy(self.s.info(i).name),
+            None => cat(&[b"tag ", &id_text(e.id)]),
+        };
+        if called.as_slice() == b"PreviewImage" {
+            match self.extract_binary(position, e.size, b"PreviewImage", depth) {
+                Some(b) => {
+                    if length(b.len()) < e.size {
+                        e.read_size = length(b.len());
+                    }
+                    *own = b;
+                }
+                None => e.bad = true,
+            }
+        } else {
+            let trailer = match info {
+                Some(i) => self.s.has(i, field::LeicaTrailer),
+                None => false,
+            };
+            if let (Some(i), true) = (info, trailer) {
+                self.set(b"LeicaTrailerAt", V::Int(position));
+                self.set(b"LeicaTrailerSize", V::Int(e.size));
+                self.set(b"LeicaTrailerInfo", V::Info(i));
+            } else {
+                self.warn_if(&cat(&[b"Bad offset for ", &self.label(d), b" ", &called]), d.in_maker, depth);
+                p.warnings = p.warnings.wrapping_add(1);
+            }
+            e.bad = true;
+        }
+        self.moved(d, e, h);
+        Step::Go
+    }
+    /// Reads the value of an entry whose data is there, and stores it or opens it as a directory.
+    fn read_in(&mut self, dir: &Dir<'_>, d: &Ifd<'_>, e: &mut Entry, h: Holder<'_>, depth: usize) -> Step {
+        if depth == 0 {
+            return Step::Stop;
+        }
+        let depth = depth - 1;
+        let mut h = h;
+        let from = size(h.at);
+        let id = int_text(e.id);
+        if e.format == 7 && e.count == 1 {
+            e.name = copy(b"int8u");
+        }
+        if e.id > 0xf000 && !e.bad && d.table == table::Exif_Main {
+            self.photoshop_raw(d, e, &h);
+        }
+        if let (Lookup::NeedsValue, false) = (e.lookup, e.bad) {
+            let v = part(h.data, from, size(if e.read_size < 128 { e.read_size } else { 128 }));
+            e.lookup = self.tag_info(d.table, &id, Some(v), format_name(e.format), size(e.count), depth);
+        }
+        if (e.format == 13 || e.format == 18) && !self.lookup_has(e.lookup, field::SubIFD) {
+            let t = cat(&[self.s.bytes(d.name), b" tag ", &id_text(e.id), b" IFD format not handled"]);
+            self.warn_if(&t, d.in_maker, depth);
+        }
+        let Lookup::Definition(i) = e.lookup else { return Step::Next };
+        let tag = self.s.copy(self.s.info(i).name);
+        let label = self.label(d);
+        let is_dir = self.s.has(i, field::SubDirectory);
+        let mut wanted = None;
+        if let Some(f) = self.s.field_text(i, field::Format) {
+            wanted = Some(self.s.copy(f));
+        } else if is_dir && !self.s.has(i, field::SubIFD) {
+            wanted = Some(copy(b"undef"));
+        }
+        if let Some(f) = wanted {
+            let same = f.as_slice() == format_name(e.format) || (f.as_slice() == b"binary" && e.format == 7);
+            let unit = length(format_size(&f));
+            e.name = f;
+            if !same && unit > 0 {
+                if let Some(n) = self.s.field_int(i, field::FixedSize) {
+                    e.size = n;
+                    e.read_size = n;
+                }
+                e.count = e.size / unit;
+            }
+        }
+        if (self.s.has(i, field::IsOffset) || self.s.has(i, field::SubIFD)) && !is_integer(&e.name) {
+            self.warn(&cat(&[b"Wrong format (", &e.name, b") for ", &label, b" ", &id_text(e.id), b" ", &tag]), depth);
+            return Step::Next;
+        }
+        if e.bad {
+            return Step::Next;
+        }
+        if e.read_size > 65_536 && !self.spend(size(e.read_size), depth) {
+            return Step::Fail;
+        }
+        let blob = is_blob(&e.name);
+        if e.count > 100_000 && !blob && !(tag.as_slice() == b"TransferFunction" && e.count == 196_608) {
+            let prefix: &[u8] = if e.count > 2_000_000 { b"" } else { b"[Minor] " };
+            self.warn_as(&cat(&[b"Ignoring ", self.s.bytes(d.name), b" ", &tag, b" with excessive count"]), prefix, depth);
+            return Step::Next;
+        }
+        let v = if e.count > 500 && !blob && self.s.has(i, field::LongBinary) {
+            self.warn_as(b"Not decoding some large array(s). Ignore minor errors to decode", b"[Minor] ", depth);
+            self.s.text(&cat(&[b"(large array of ", &int_text(e.count), b" ", &e.name, b" values)"]))
+        } else {
+            self.read_as(h.data, from, format(&e.name), Some(size(e.count)), size(e.read_size))
+        };
+        if !v.is_def() {
+            return Step::Next;
+        }
+        if is_dir {
+            if e.size == 0 {
+                if !d.in_maker && !self.s.has(i, field::MakerNotes) {
+                    self.minor(&cat(&[b"Empty ", &tag, b" data"]), depth);
+                }
+                return Step::Next;
+            }
+            if self.s.has(i, field::Pruned) {
+                return Step::Next;
+            }
+            h.value = v;
+            h.size = e.size;
+            self.open_subdirs(dir, d, i, &h, depth);
+            if !self.s.has(i, field::BlockExtract) || !self.s.has(i, field::Writable) || self.s.has(i, field::MakerNotes) {
+                return Step::Next;
+            }
+        }
+        self.store_entry(d, e, i, v, h.data, depth);
+        Step::Next
+    }
+    fn store_entry(&mut self, d: &Ifd<'_>, e: &Entry, i: u32, v: V, data: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut v = v;
+        if let Some(conv) = self.s.field_conv(i, field::IsOffset) {
+            let mut on = true;
+            let mut two = false;
+            if let Conv::Snippet(code) = conv {
+                let f = self.frame();
+                self.set_slot(f, env::s_self, V::Host(SELF));
+                self.set_slot(f, env::s_val, v);
+                let r = self.snippet(code, f, depth).unwrap_or(V::Undef);
+                self.release(f);
+                on = self.s.truthy(r);
+                two = self.s.equals(r, b"2");
+            }
+            if on {
+                let mut add = self.base.wrapping_add(if two { d.first_base } else { d.base });
+                let f = self.frame();
+                if let Some(x) = self.eval_field(i, field::WrongBase, f, depth) {
+                    add = add.wrapping_add(self.s.int(x));
+                }
+                self.release(f);
+                let mut fixed = Vec::new();
+                for &w in &self.words(v) {
+                    fixed.push(V::Int(self.s.int(w).wrapping_add(add)));
+                }
+                let t = self.join(&fixed, b" ");
+                v = self.s.text(&t);
+            }
+        }
+        let Some(tag) = self.found_tag(i, v, depth) else { return };
+        if self.s.meta(d.table).set_group1 {
+            self.set_group(tag, d.name);
+        }
+        let signed = e.name.as_slice() == b"rational64s";
+        if (e.id == 0xa20e || e.id == 0xa20f) && (signed || e.name.as_slice() == b"rational64u") {
+            let at = if e.size > 4 { size(e.at) } else { 0 };
+            if let (Some(a), Some(b)) = (self.u32(data, at), self.u32(data, at.saturating_add(4))) {
+                let (a, b) = if signed { (a.cast_signed() as i64, b.cast_signed() as i64) } else { (a as i64, b as i64) };
+                let t = self.s.keep(&cat(&[&int_text(a), b"/", &int_text(b)]));
+                if let Some(x) = self.tags.get_mut(tag as usize) {
+                    x.rational = Some(t);
+                }
+            }
+        }
+    }
+    /// Photoshop's camera raw plug-in writes "Owner's Name: X" into made-up tags.
+    fn photoshop_raw(&mut self, d: &Ifd<'_>, e: &mut Entry, h: &Holder<'_>) {
+        let id = int_text(e.id);
+        let (first, found) = self.s.infos(d.table, &id);
+        if found > 1 || (found == 1 && (!self.s.has(first, field::Condition) || self.s.has(first, field::PSRaw))) {
+            return;
+        }
+        let v = self.read_value(h.data, size(h.at), &e.name, Some(size(e.count)), size(e.read_size));
+        let t = self.s.str(v);
+        let d_bytes = self.s.copy(t);
+        // Up to the last ": " on the first line that has one.
+        let mut name = None;
+        for i in 0..d_bytes.len() {
+            if base::bytes::at(&d_bytes, i) == b'\n' {
+                if name.is_some() {
+                    break;
+                }
+                continue;
+            }
+            if base::bytes::starts_at(&d_bytes, i, b": ") {
+                name = Some(i);
+            }
+        }
+        let Some(end) = name else { return };
+        let mut start = 0;
+        'lines: for i in 0..end {
+            if base::bytes::at(&d_bytes, i) == b'\n' {
+                start = i.saturating_add(1);
+            }
+        }
+        let line = part(&d_bytes, start, end.saturating_sub(start));
+        let owner = find(line, b"'s");
+        let mut clean = Vec::new();
+        'letters: for i in 0..line.len() {
+            let b = base::bytes::at(line, i);
+            let skipped = match owner {
+                Some(k) => i == k.saturating_add(1),
+                None => false,
+            };
+            if !skipped && (is_letter(b) || is_digit(b) || b == b'_') {
+                clean.push(b);
+            }
+        }
+        if clean.is_empty() {
+            return;
+        }
+        let (id, name) = (self.s.keep(&id), self.s.keep(&clean));
+        let draft = self.s.draft(d.table, id, name);
+        let i = self.s.new_info(draft, &[(field::PSRaw, Field::Flag)]);
+        self.s.add_info(d.table, i);
+        e.lookup = Lookup::Definition(i);
+    }
+
+    /// The variables for the expressions of a subdirectory.
+    fn dir_frame(&mut self, dir: &Dir<'_>, d: &Ifd<'_>, h: &Holder<'_>, v: V, bytes: V, start: i64, size: i64) -> Frame {
+        let f = self.frame();
+        self.set_slot(f, env::s_val, v);
+        self.set_slot(f, env::s_valuePtr, V::Int(h.at.wrapping_add(h.pos)));
+        self.set_slot(f, env::s_subdirStart, V::Int(start));
+        self.set_slot(f, env::s_base, V::Int(d.base));
+        self.set_slot(f, env::s_size, V::Int(size));
+        self.set_slot(f, env::s_dataPos, V::Int(h.pos));
+        self.set_slot(f, env::s_dirStart, V::Int(dir.start));
+        self.set_slot(f, env::s_start, V::Int(start.wrapping_add(h.pos)));
+        self.set_slot(f, env::s_dirData, bytes);
+        f
+    }
+    /// Opens what an entry holds as one or more directories.
+    fn open_subdirs(&mut self, dir: &Dir<'_>, d: &Ifd<'_>, i: u32, h: &Holder<'_>, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let info = self.s.info(i);
+        let tag = self.s.copy(info.name);
+        let mut values = Vec::new();
+        if let Some(most) = self.s.field_int(i, field::MaxSubdirs) {
+            values = self.words(h.value);
+            let count = length(values.len());
+            if count > most {
+                self.warn(&cat(&[b"Ignoring ", &int_text(count.wrapping_sub(most)), b" ", &tag, b" directories"]), depth);
+                values.truncate(size(most));
+            }
+        } else {
+            values.push(h.value);
+        }
+        // Code sees the bytes through a reference. They are only copied if it looks at them.
+        let mut bytes = V::Undef;
+        if self.reads_directory(i, field::Start) || self.reads_directory(i, field::Base) || self.reads_directory(i, field::OffsetPt) || self.reads_directory(i, field::Valid) {
+            let t = self.s.text(h.data);
+            bytes = self.s.cell(t);
+        }
+        let mut left = h.size;
+        let mut n = 0;
+        for &v in &values {
+            if !self.open_subdir(dir, d, i, h, v, bytes, n, &mut left, depth) {
+                break;
+            }
+            n = n.wrapping_add(1);
+        }
+    }
+    /// Opens one of them. False if the rest makes no sense either.
+    fn open_subdir(&mut self, dir: &Dir<'_>, d: &Ifd<'_>, i: u32, h: &Holder<'_>, v: V, bytes: V, n: i64, left: &mut i64, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let info = self.s.info(i);
+        let tag = self.s.copy(info.name);
+        let mut start = h.at;
+        let mut new = None;
+        if let Some(n) = self.s.field_int(i, field::StartAt) {
+            new = Some(V::Int(n));
+        } else if self.s.has(i, field::Start) {
+            let f = self.dir_frame(dir, d, h, v, bytes, start, *left);
+            new = self.eval_field(i, field::Start, f, depth);
+            self.release(f);
+        }
+        if let Some(x) = new {
+            if !base::numbers::is_int(&self.s.text_of(x)) {
+                self.warn(&cat(&[b"Bad value for ", &tag]), depth);
+                return false;
+            }
+            let x = self.s.int(x).wrapping_sub(h.pos);
+            if !self.s.has(i, field::SubIFD) {
+                *left = left.wrapping_sub(x.wrapping_sub(start));
+            }
+            start = x;
+        }
+        let order = self.big;
+        self.set_dir_order(i, h.data, start);
+        let new_order = self.big;
+        self.big = order;
+        let mut base = d.base;
+        if self.s.has(i, field::Base) {
+            let f = self.dir_frame(dir, d, h, v, bytes, start, *left);
+            let x = self.eval_field(i, field::Base, f, depth).unwrap_or(V::Undef);
+            self.release(f);
+            base = self.s.int(x).wrapping_add(d.base);
+        }
+        let end = length(h.data.len());
+        if self.s.has(i, field::OffsetPt) {
+            let f = self.dir_frame(dir, d, h, v, bytes, start, *left);
+            let at = self.eval_field(i, field::OffsetPt, f, depth).unwrap_or(V::Undef);
+            self.release(f);
+            let at = self.s.int(at).wrapping_sub(h.pos);
+            if at < 0 || at > end - 4 {
+                self.warn(&cat(&[b"Bad ", &tag, b" OffsetPt"]), depth);
+                return false;
+            }
+            self.big = new_order;
+            start = start.wrapping_add(self.n32(h.data, at));
+            self.big = order;
+        }
+        let mut data = h.data;
+        if start < 0 || start > end - 2 {
+            if dir.raf.is_none() {
+                self.warn_if(&cat(&[b"Bad ", &tag, b" SubDirectory start"]), d.in_maker, depth);
+                return false;
+            }
+            data = &[];
+            *left = 0;
+        }
+        let mut sub = Dir::new(data);
+        sub.label = info.name;
+        sub.base = base;
+        sub.data_pos = h.pos.wrapping_add(d.base).wrapping_sub(base);
+        sub.start = start;
+        sub.len = Some(*left);
+        sub.raf = dir.raf;
+        sub.parent = d.name;
+        sub.name = self.s.field_text(i, field::DirName).unwrap_or(EMPTY);
+        sub.fix_base = self.s.has(i, field::FixBase);
+        sub.entry_based = self.s.has(i, field::DirEntryBased);
+        sub.info = Some(i);
+        sub.fix_offsets = match self.s.field_conv(i, field::FixOffsets) {
+            Some(Conv::Snippet(c)) => Some(c),
+            _ => None,
+        };
+        sub.ignore_prop = self.s.field_value(i, field::IgnoreProp);
+        if self.s.has(i, field::MakerNotes) {
+            sub.maker_addr = Some(h.at.wrapping_add(h.pos).wrapping_add(d.base));
+            sub.no_fix_base = self.s.has(i, field::Base);
+        }
+        // Fujifilm's is the only definition of a directory that names the group of its table again.
+        let own = self.s.meta(info.table).g1;
+        let has_group = !self.s.is(info.g1, self.s.bytes(own)) || info.table == table::FujiFilm_IFD;
+        if !self.s.has(i, field::Writable) && has_group {
+            sub.name = info.g1;
+            if n > 0 {
+                let (stem, _) = split_number(self.s.bytes(info.g1));
+                let name = cat(&[stem, &int_text(n)]);
+                sub.name = self.s.keep(&name);
+            }
+        }
+        self.big = new_order;
+        let mut valid = true;
+        if self.s.has(i, field::Valid) {
+            let seen = if data.is_empty() {
+                self.s.cell(V::Str(EMPTY))
+            } else {
+                bytes
+            };
+            let f = self.dir_frame(dir, d, h, v, seen, start, *left);
+            let ok = self.eval_field(i, field::Valid, f, depth).unwrap_or(V::Undef);
+            self.release(f);
+            valid = self.s.truthy(ok);
+        }
+        if valid {
+            if sub.name.len == 0 && d.in_maker {
+                sub.name = info.name;
+            }
+            let t = self.s.sub_table(i).unwrap_or(d.table);
+            let process = self.s.field_text(i, field::ProcessProc);
+            self.process(&mut sub, t, process, depth);
+        } else {
+            self.warn_if(&cat(&[b"Invalid ", &tag, b" data"]), d.in_maker, depth);
+        }
+        self.big = order;
+        true
+    }
+    /// Whether there is a directory at this place that makes sense. Some have their tags out of order.
+    pub(crate) fn is_valid_ifd(&self, dir: &Dir<'_>, in_order: bool) -> bool {
+        let Some(raf) = dir.raf else { return false };
+        let at = dir.start.wrapping_add(dir.data_pos).wrapping_add(dir.base);
+        if at < 0 {
+            return false;
+        }
+        let Some(head) = exact(raf, place(at), 2) else { return false };
+        let n = self.n16(head, 0);
+        if n < 2 || n >= 64 {
+            return false;
+        }
+        let Some(d) = exact(raf, place(at).saturating_add(2), size(12 * n)) else { return false };
+        let mut last = -1;
+        for e in 0..size(n) {
+            let e = length(e).wrapping_mul(12);
+            let id = self.n16(d, e);
+            if (in_order && id <= last) || !is_known_format(self.n16(d, e.wrapping_add(2))) || self.n32(d, e.wrapping_add(4)) == 0 {
+                return false;
+            }
+            last = id;
+        }
+        true
+    }
+}
+/// Such as `0x010f`.
+pub(crate) fn id_text(id: i64) -> Vec<u8> {
+    hex_text(id.cast_unsigned(), 4)
+}

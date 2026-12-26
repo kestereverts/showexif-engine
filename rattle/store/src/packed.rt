@@ -1,0 +1,228 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Reads the packed tables: numbers in groups of seven bits, and lists of entries with their sizes before them.
+
+use crate::code::Code;
+use crate::{PACKED, Store, Text, V};
+use base::bytes::{at, order, part};
+use std::cmp::Ordering;
+
+/// The number at `from`, and moves `from` past it.
+pub(crate) fn number(blob: &[u8], from: &mut usize) -> u64 {
+    let mut n: u64 = 0;
+    let mut shift: u32 = 0;
+    // size: 70 - .shift
+    'groups: while shift < 63 {
+        let b = at(blob, *from);
+        *from = from.saturating_add(1);
+        n |= ((b & 127) as u64) << shift;
+        if b & 128 == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    n
+}
+pub(crate) fn small(blob: &[u8], from: &mut usize) -> u32 {
+    (number(blob, from) & 0xffff_ffff) as u32
+}
+/// A number with a sign, which is in its lowest bit.
+pub(crate) fn signed(blob: &[u8], from: &mut usize) -> i64 {
+    let n = number(blob, from);
+    let half = (n / 2) as i64;
+    if n & 1 == 1 { (0 - half) - 1 } else { half }
+}
+pub(crate) fn byte(blob: &[u8], from: &mut usize) -> u8 {
+    let b = at(blob, *from);
+    *from = from.saturating_add(1);
+    b
+}
+
+/// Where the entries of a section start, and where the last one ends. Leaves `from` after the section.
+fn section(blob: &[u8], from: &mut usize) -> Vec<u32> {
+    let count = small(blob, from);
+    let count = if count < 1_000_000 { count } else { 1_000_000 };
+    let mut sizes = Vec::with_capacity(count as usize);
+    for _i in 0..count {
+        sizes.push(small(blob, from));
+    }
+    let mut starts = Vec::with_capacity(sizes.len().saturating_add(1));
+    let mut start = offset(*from);
+    starts.push(start);
+    for &size in &sizes {
+        start = start.saturating_add(size);
+        starts.push(start);
+    }
+    *from = start as usize;
+    starts
+}
+/// Positions in the tables fit 31 bits.
+pub(crate) fn offset(n: usize) -> u32 {
+    if n < 0x7fff_ffff { n as u32 } else { 0x7fff_ffff }
+}
+fn blank(count: usize) -> Vec<V> {
+    let mut out = Vec::with_capacity(count);
+    for _i in 0..count {
+        out.push(V::Undef);
+    }
+    out
+}
+
+impl Store {
+    pub fn new(blob: &'static [u8]) -> Store {
+        let mut from = 0;
+        let strings = section(blob, &mut from);
+        let count = small(blob, &mut from);
+        let mut table_names = Vec::new();
+        for _i in 0..if count < 100_000 { count } else { 100_000 } {
+            table_names.push(small(blob, &mut from));
+        }
+        let table_starts = section(blob, &mut from);
+        let value_starts = section(blob, &mut from);
+        let struct_starts = section(blob, &mut from);
+        let global_starts = section(blob, &mut from);
+        let code_starts = section(blob, &mut from);
+        let mut codes = Vec::with_capacity(code_starts.len());
+        for _i in 0..code_starts.len() {
+            codes.push(Code { slots: 0, by_reference: false, body: 0, open: false });
+        }
+        let mut store = Store {
+            blob,
+            strings,
+            table_names,
+            table_starts,
+            value_starts,
+            struct_starts,
+            global_starts,
+            code_starts,
+            codes,
+            nodes: Vec::new(),
+            heap: Vec::new(),
+            cells: Vec::new(),
+            lists: Vec::new(),
+            hashes: Vec::new(),
+            functions: Vec::new(),
+            captured: Vec::new(),
+            items: 0,
+            shared: Vec::new(),
+            globals: Vec::new(),
+            tables: Vec::new(),
+            structs: Vec::new(),
+            infos: Vec::new(),
+            fields: Vec::new(),
+            convs: Vec::new(),
+            full: false,
+        };
+        store.reset();
+        store
+    }
+    /// Forgets all that reading a file brought.
+    pub fn reset(&mut self) {
+        self.heap.clear();
+        self.cells.clear();
+        self.lists.clear();
+        self.hashes.clear();
+        self.functions.clear();
+        self.captured.clear();
+        self.items = 0;
+        self.shared = blank(self.value_starts.len());
+        self.globals = blank(self.global_starts.len());
+        self.tables.clear();
+        for _i in 0..self.table_starts.len() {
+            self.tables.push(crate::tables::Table::new());
+        }
+        self.structs.clear();
+        for _j in 0..self.struct_starts.len() {
+            self.structs.push(crate::tables::Struct::new());
+        }
+        self.infos.clear();
+        self.fields.clear();
+        self.convs.clear();
+        self.full = false;
+    }
+
+    pub(crate) fn blob(&self) -> &'static [u8] {
+        self.blob
+    }
+    /// Where an entry starts, or the end of the tables if there is none.
+    pub(crate) fn start(&self, starts: &[u32], i: u32) -> usize {
+        match starts.get(i as usize) {
+            Some(&n) => n as usize,
+            None => self.blob.len(),
+        }
+    }
+    pub(crate) fn table_start(&self, i: u32) -> usize {
+        self.start(&self.table_starts, i)
+    }
+    pub(crate) fn value_start(&self, i: u32) -> usize {
+        self.start(&self.value_starts, i)
+    }
+    pub(crate) fn struct_start(&self, i: u32) -> usize {
+        self.start(&self.struct_starts, i)
+    }
+    pub(crate) fn global_start(&self, i: u32) -> usize {
+        self.start(&self.global_starts, i)
+    }
+    pub(crate) fn code_start(&self, i: u32) -> usize {
+        self.start(&self.code_starts, i)
+    }
+    pub(crate) fn code_state(&self, i: u32) -> Option<Code> {
+        match self.codes.get(i as usize) {
+            Some(&c) => Some(c),
+            None => None,
+        }
+    }
+    pub(crate) fn set_code(&mut self, i: u32, code: Code) {
+        if let Some(c) = self.codes.get_mut(i as usize) {
+            *c = code;
+        }
+    }
+
+    /// A string of the tables, by its number.
+    pub(crate) fn string(&self, i: u32) -> Text {
+        let from = self.start(&self.strings, i);
+        let to = self.start(&self.strings, i.saturating_add(1));
+        Text { at: offset(from) | PACKED, len: offset(to.saturating_sub(from)) }
+    }
+    /// The number of a string, if the tables have it.
+    pub(crate) fn number_of(&self, t: &[u8]) -> Option<u32> {
+        let mut low = 0;
+        let mut high = self.strings.len().saturating_sub(1);
+        // size: .high - .low
+        'halves: while low < high {
+            let middle = low + (high - low) / 2;
+            let from = match self.strings.get(middle) {
+                Some(&n) => n as usize,
+                None => return None,
+            };
+            let to = match self.strings.get(middle.saturating_add(1)) {
+                Some(&n) => n as usize,
+                None => return None,
+            };
+            match order(part(self.blob, from, to.saturating_sub(from)), t) {
+                Ordering::Less => low = middle + 1,
+                Ordering::Greater => high = middle,
+                Ordering::Equal => return if middle < 0xffff_ffff { Some(middle as u32) } else { None },
+            }
+        }
+        None
+    }
+    /// The table by this name of ExifTool's, such as `Exif::Main`.
+    pub fn table_named(&self, name: &[u8]) -> Option<u32> {
+        let n = self.number_of(name)?;
+        let mut i: u32 = 0;
+        for &x in &self.table_names {
+            if x == n {
+                return Some(i);
+            }
+            i = i.saturating_add(1);
+        }
+        None
+    }
+    pub(crate) fn table_name(&self, i: u32) -> Text {
+        match self.table_names.get(i as usize) {
+            Some(&n) => self.string(n),
+            None => crate::EMPTY,
+        }
+    }
+}

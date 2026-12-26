@@ -1,0 +1,2315 @@
+-- Written by invariants.ts, from the comments above the loops in src/. Do not edit.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, cond, drop, eqb, false, length, ltb, leb, max, min, not, pos, take, true,
+    ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌,
+    ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, replicate
+use Rattle.copies.specs as specs
+from Rattle.copies.crate.given use
+    about-source-given,
+    av1-are_frames-given,
+    av1-long-given,
+    av1-frames-given,
+    av1-points_of-given,
+    av1-layers_in-given,
+    av1-size_of-given,
+    av1-picture-given,
+    bits-fixed-given,
+    bits-zeros-given,
+    bits-halves-given,
+    bits-bytes-given,
+    bits-escaped-given,
+    bits-impl-Bits-fixed-given,
+    bits-impl-Bits-golomb-given,
+    bits-unescaped-given,
+    bmff-boxes-given,
+    bmff-impl-Cursor-a-number-given,
+    gain_map-are_channels-given,
+    gain_map-are_amounts-given,
+    gain_map-are_facts-given,
+    gain_map-channels-given,
+    gain_map-items-given,
+    gain_map-xmp-given,
+    gain_map-tone_of-given,
+    gain_map-facts_of-given,
+    gain_map-amounts-given,
+    gain_map-amount_of-given,
+    gain_map-decimal_of-given,
+    gain_map-prefix_of-given,
+    gain_map-values_of-given,
+    gain_map-members-given,
+    gif-are_frames-given,
+    gif-trailer-given,
+    gif-blocks-given,
+    gif-frames-given,
+    gif-joined-given,
+    gif-forget-given,
+    gif-read-given,
+    heif-screen-given,
+    heif-are_brands-given,
+    heif-are_slices-given,
+    heif-are_all_slices-given,
+    heif-are_layers-given,
+    heif-are_helpers-given,
+    heif-seen_helpers-given,
+    heif-are_profiles-given,
+    heif_read-before-given,
+    heif_read-all_with-given,
+    heif_read-only-given,
+    heif_read-outline-given,
+    heif_read-entries-given,
+    heif_read-locate-given,
+    heif_read-assign-given,
+    heif_read-link-given,
+    heif_read-group-given,
+    heif_read-open-given,
+    heif_read-impl-File-a-linked-given,
+    heif_read-impl-File-a-helper-given,
+    heif_read-impl-File-a-data-given,
+    heif_read-use_of-given,
+    heif_read-brands-given,
+    heif_read-depths-given,
+    heif_read-impl-Maker-a-linked-given,
+    heif_read-impl-Maker-a-linking-given,
+    heif_read-impl-Maker-a-looks-given,
+    heif_read-impl-Maker-a-source-given,
+    heif_read-impl-Maker-a-property-given,
+    heif_read-impl-Maker-a-coded-given,
+    heif_read-impl-Maker-a-hevc-given,
+    heif_read-impl-Maker-a-av1-given,
+    heif_read-impl-Maker-a-parts-given,
+    heif_read-impl-Maker-a-helper_of-given,
+    heif_read-impl-Maker-a-facts-given,
+    heif_read-impl-Maker-a-from_parts-given,
+    heif_read-impl-Maker-a-helpers-given,
+    heif_read-impl-Maker-a-toned-given,
+    heif_read-impl-Maker-a-other-given,
+    heif_read-choice-given,
+    heif_read-read-given,
+    heif_write-counted-given,
+    heif_write-dress-given,
+    heif_write-pieces-given,
+    heif_write-all_pieces-given,
+    heif_write-all_layers-given,
+    heif_write-parts-given,
+    heif_write-made_of-given,
+    heif_write-helpers-given,
+    heif_write-brands-given,
+    heif_write-infos-given,
+    heif_write-links-given,
+    heif_write-owners-given,
+    heif_write-owning-given,
+    heif_write-joined-given,
+    heif_write-spots-given,
+    heif_write-contents-given,
+    heif_write-profiles-given,
+    hevc-are_steps-given,
+    hevc-are_weights-given,
+    hevc-are_up_to-given,
+    hevc-are_details-given,
+    hevc-has_plain-given,
+    hevc-has_own-given,
+    hevc-is_known-given,
+    hevc-are_known-given,
+    hevc-is_asked-given,
+    hevc-is_asked_by-given,
+    hevc-are_asked-given,
+    hevc-are_all_known-given,
+    hevc-golombs-given,
+    hevc-steps-given,
+    hevc-weights-given,
+    hevc-sets-given,
+    hevc-details-given,
+    hevc-skip_layers-given,
+    hevc-steps_of-given,
+    hevc-weights_of-given,
+    hevc-sets_of-given,
+    hevc-skip_golombs-given,
+    hevc-skip_rate-given,
+    hevc-skip_rates-given,
+    hevc-layout_of-given,
+    hevc-are_even-given,
+    hevc-detail_of-given,
+    hevc-impl-Known-learn-given,
+    hevc-impl-Known-sequence-given,
+    hevc-impl-Known-detail-given,
+    hevc-impl-Known-follow-given,
+    hevc-impl-Known-picture-given,
+    hevc-impl-Known-finish-given,
+    hevc-width_of-given,
+    hevc-tile_at-given,
+    hevc-look-given,
+    hevc-headers_of-given,
+    hevc-added-given,
+    hevc-trimmed-given,
+    jpeg-are_components-given,
+    jpeg-are_steps-given,
+    jpeg-do_fit-given,
+    jpeg-sum-given,
+    jpeg-are_new-given,
+    jpeg-none-given,
+    jpeg-is_used-given,
+    jpeg-are_codes-given,
+    jpeg-are_in_order-given,
+    jpeg-are_parts-given,
+    jpeg-are_all-given,
+    jpeg-follow-given,
+    jpeg-are_scans-given,
+    jpeg-are_turns-given,
+    jpeg-copies-given,
+    jpeg-chosen-given,
+    jpeg-are_true-given,
+    jpeg-pieces-given,
+    jpeg-steps-given,
+    jpeg-numbers16-given,
+    jpeg-components-given,
+    jpeg-codes-given,
+    jpeg-parts-given,
+    jpeg-stuffed-given,
+    jpeg-restarts-given,
+    jpeg-scans-given,
+    jpeg_read-no_codes-given,
+    jpeg_read-steps-given,
+    jpeg_read-codes-given,
+    jpeg_read-frame-given,
+    jpeg_read-coded-given,
+    jpeg_read-plan-given,
+    jpeg_read-room-given,
+    jpeg_read-place_of-given,
+    jpeg_read-choose-given,
+    jpeg_read-is_turn-given,
+    jpeg_read-new_codes-given,
+    jpeg_read-parts_of-given,
+    jpeg_read-scan-given,
+    jpeg_read-joined-given,
+    jpeg_read-only_used-given,
+    jpeg_read-numbers_of-given,
+    jpeg_read-made-given,
+    jpeg_read-is_complete-given,
+    jpeg_read-segments-given,
+    jpeg_read-read-given,
+    jpeg_scan-impl-Reader-new-given,
+    jpeg_scan-impl-Reader-fill-given,
+    jpeg_scan-impl-Reader-slow-given,
+    jpeg_scan-block-given,
+    jpeg_scan-others-given,
+    jpeg_scan-pass-given,
+    jpeg_scan-others_bit-given,
+    jpeg_scan-units-given,
+    jpeg_scan-blocks-given,
+    jpeg_scan-fill-given,
+    jpeg_scan-readers-given,
+    jpeg_scan-cleaned-given,
+    jpeg_scan-only_used-given,
+    jpeg_scan-follow-given,
+    jxl-are_layers-given,
+    jxl-are_up_to-given,
+    jxl-are_parts-given,
+    jxl-are_frames-given,
+    jxl-put-given,
+    jxl-packed-given,
+    jxl-less-given,
+    jxl-turned-given,
+    jxl-each_layer-given,
+    jxl-weights-given,
+    jxl-each-given,
+    jxl-same-given,
+    jxl-each_after-given,
+    jxl-blends-given,
+    jxl-lengths-given,
+    jxl-parts-given,
+    jxl-frames-given,
+    jxl_codes-impl-Bits-a-take-given,
+    jxl_codes-bits_for-given,
+    jxl_codes-prefix-given,
+    jxl_codes-simple-given,
+    jxl_codes-read_prefix-given,
+    jxl_codes-pick-given,
+    jxl_codes-counts-given,
+    jxl_codes-unlike-given,
+    jxl_codes-likely-given,
+    jxl_codes-impl-Codes-read-given,
+    jxl_codes-beyond-given,
+    jxl_codes-map-given,
+    jxl_codes-unmoved-given,
+    jxl_codes-order-given,
+    jxl_codes-unskipped-given,
+    jxl_codes-low-given,
+    jxl_profile-large-given,
+    jxl_profile-read-given,
+    jxl_profile-seven-given,
+    jxl_profile-start-given,
+    jxl_profile-fields-given,
+    jxl_profile-unshuffled-given,
+    jxl_profile-number_at-given,
+    jxl_profile-guessed-given,
+    jxl_profile-values-given,
+    jxl_read-coordinate-given,
+    jxl_read-exponent-given,
+    jxl_read-weights-given,
+    jxl_read-head-given,
+    jxl_read-passes-given,
+    jxl_read-storing-given,
+    jxl_read-settings-given,
+    jxl_read-parts-given,
+    jxl_read-seen-given,
+    jxl_read-picture-given,
+    jxl_read-read-given,
+    lzw-ended-given,
+    lzw-finish-given,
+    png-are_up_to-given,
+    png-are_bits-given,
+    png-are_looks-given,
+    png-are_frames-given,
+    png-are_values-given,
+    png-numbers16-given,
+    png-numbers32-given,
+    png-looks-given,
+    png-frames-given,
+    png-size-given,
+    png-control_of-given,
+    png-key_of-given,
+    png-forget-given,
+    png-read-given,
+    png_colours-mark-given,
+    png_colours-rows-given,
+    png_colours-mark_all-given,
+    tiff-is_choice-given,
+    tiff-are_numbers-given,
+    tiff-are_fields-given,
+    tiff-are_below-given,
+    tiff-are_pages-given,
+    tiff-are_pieces-given,
+    tiff-chosen_by-given,
+    tiff-are_shown-given,
+    tiff-numbers-given,
+    tiff-times-given,
+    tiff-between-given,
+    tiff-chosen-given,
+    tiff-value-given,
+    tiff-rows-given,
+    tiff-pieces-given,
+    tiff-pages-given,
+    tiff_fax-enter-given,
+    tiff_fax-run-given,
+    tiff_fax-plain-given,
+    tiff_fax-compared-given,
+    tiff_fax-mark_end-given,
+    tiff_fax-only_rows-given,
+    tiff_read-impl-Pieces-find-given,
+    tiff_read-raws-given,
+    tiff_read-is_used-given,
+    tiff_read-get-given,
+    tiff_read-numbers-given,
+    tiff_read-small_fractions-given,
+    tiff_read-are_same-given,
+    tiff_read-lightness-given,
+    tiff_read-levels-given,
+    tiff_read-fields-given,
+    tiff_read-how-given,
+    tiff_read-parts-given,
+    tiff_read-read-given,
+    tiff_strips-runs-given,
+    tiff_strips-lzw_end-given,
+    tiff_strips-frame-given,
+    tiff_strips-turned-given,
+    tiff_strips-impl-Shape-needed-given,
+    webp-are_parts-given,
+    webp-are_frames-given,
+    webp-lengths-given,
+    webp-parts-given,
+    webp-moving-given,
+    webp-still-given,
+    webp-read_lossy-given,
+    webp-frame_of-given,
+    webp-read-given,
+    webp_codes-impl-Bits-a-fill-given,
+    webp_codes-reversed-given,
+    webp_codes-code_of-given,
+    webp_codes-fill-given,
+    webp_codes-lengths-given,
+    webp_codes-pixels-given,
+    webp_codes-repeat-given,
+    webp_codes-changes-given,
+    webp_codes-tiles-given,
+    webp_codes-numbered-given,
+    webp_codes-is_flat-given,
+    webp_codes-follow-given,
+    webp_codes-all-given,
+    webp_lossy-less-given,
+    webp_lossy-impl-Writer-put-given,
+    webp_lossy-impl-Writer-carry-given,
+    webp_lossy-impl-First-a-number-given,
+    webp_lossy-impl-First-a-again-given,
+    webp_lossy-segments-given,
+    webp_lossy-setup-given,
+    webp_lossy-block-given,
+    webp_lossy-large-given,
+    webp_lossy-numbers-given,
+    webp_lossy-square-given,
+    webp_lossy-split-given,
+    webp_lossy-blocks-given,
+    webp_lossy-lossy-given,
+    webp_lossy-line-given,
+    webp_pixels-is_empty-given,
+    webp_pixels-is_plain-given,
+    webp_pixels-are_only-given,
+    webp_pixels-apart-given,
+    webp_pixels-beyond-given,
+    webp_pixels-unguessed-given,
+    webp_pixels-with_green-given,
+    webp_pixels-are_used-given,
+    webp_pixels-is_all_seen-given
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.copies.contracts use jxl_codes-Bits-Value
+from Rattle.core.contracts use slice-RefSlice-Value
+
+abbrev pub gain_map-digits-size : (MutValue (List ℕ)) → ℕ → ℕ → ℕ
+gain_map-digits-size _ _ depth = depth
+
+abbrev pub gain_map-places-size : (MutValue (List ℕ)) → ℕ → ℕ → ℕ
+gain_map-places-size _ _ depth = depth
+
+abbrev pub jxl_codes-impl-Codes-read-size : (MutValue jxl_codes-Bits-Value) → ℕ → ℕ → ℕ
+jxl_codes-impl-Codes-read-size _ _ depth = depth
+
+abbrev pub jxl_codes-map-size : (MutValue jxl_codes-Bits-Value) → ℕ → ℕ → ℕ
+jxl_codes-map-size _ _ depth = depth
+
+abbrev pub png_colours-mark-size : (MutValue (List Bool)) → (slice-RefSlice-Value ℕ) → ℕ → ℕ → ℕ
+png_colours-mark-size _ _ depth _ = depth
+
+abbrev pub about-source {𝓁} : about-source-given {𝓁, _}
+about-source = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub av1-are_frames {𝓁} : av1-are_frames-given {𝓁, _}
+av1-are_frames = record {
+  loop-it = λ now. specs.av1.AreHeaders now.it-iterator → specs.av1.AreHeaders now.list.now;
+}
+
+abbrev pub av1-long {𝓁} : av1-long-given {𝓁, _}
+av1-long = record {
+  loop-_i = λ now. now.out.old ++ specs.av1.long (now._i-end - now._i) now.left ≡ now.args.out.old ++ specs.av1.long now.limit now.n;
+}
+
+abbrev pub av1-frames {𝓁} : av1-frames-given {𝓁, _}
+av1-frames = record {
+  loop-it = λ now. (now.out.old ++ specs.av1.frames now.n now.it-iterator ≡ now.args.out.old ++ specs.av1.frames 0 now.list.now) × (now.n + length now.it-iterator ≤ 4);
+}
+
+abbrev pub av1-points_of {𝓁} : av1-points_of-given {𝓁, _}
+av1-points_of = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub av1-layers_in {𝓁} : av1-layers_in-given {𝓁, _}
+av1-layers_in = record {
+  loop-m = λ now. ⊤;
+}
+
+abbrev pub av1-size_of {𝓁} : av1-size_of-given {𝓁, _}
+av1-size_of = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub av1-picture {𝓁} : av1-picture-given {𝓁, _}
+av1-picture = record {
+  parts = λ now. ⊤;
+  parts-measure = λ now. length now.d - now.from;
+}
+
+abbrev pub bits-fixed {𝓁} : bits-fixed-given {𝓁, _}
+bits-fixed = record {
+  loop-i = λ now. now.out.old ++ specs.bits.fixed (now.i-end - now.i) now.n ≡ now.args.out.old ++ specs.bits.fixed now.width now.n;
+}
+
+abbrev pub bits-zeros {𝓁} : bits-zeros-given {𝓁, _}
+bits-zeros = record {
+  loop-_i = λ now. now.out.old ++ specs.bits.zeros (now._i-end - now._i) ≡ now.args.out.old ++ specs.bits.zeros now.count;
+}
+
+abbrev pub bits-halves {𝓁} : bits-halves-given {𝓁, _}
+bits-halves = record {
+  loop-_i = λ now. (now.count + specs.bits.halves (now._i-end - now._i) now.left ≡ specs.bits.halves now.limit now.n) × (now.count ≡ now._i) × (now._i ≤ now._i-end);
+}
+
+abbrev pub bits-bytes {𝓁} : bits-bytes-given {𝓁, _}
+bits-bytes = record {
+  eight = λ now. now.out ++ specs.bits.bytes now.rest.now ≡ specs.bits.bytes now.list.now;
+  eight-measure = λ now. length now.rest;
+}
+
+abbrev pub bits-escaped {𝓁} : bits-escaped-given {𝓁, _}
+bits-escaped = record {
+  loop-b = λ now. (now.out ++ specs.bits.escaped now.count now.b-iterator ≡ specs.bits.escaped 0 now.d.now) × (now.count ≤ 2);
+}
+
+abbrev pub bits-impl-Bits-fixed {𝓁} : bits-impl-Bits-fixed-given {𝓁, _}
+bits-impl-Bits-fixed = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub bits-impl-Bits-golomb {𝓁} : bits-impl-Bits-golomb-given {𝓁, _}
+bits-impl-Bits-golomb = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub bits-unescaped {𝓁} : bits-unescaped-given {𝓁, _}
+bits-unescaped = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub bmff-boxes {𝓁} : bmff-boxes-given {𝓁, _}
+bmff-boxes = record {
+  boxes = λ now. ⊤;
+  boxes-measure = λ now. now.end - now.at;
+}
+
+abbrev pub bmff-impl-Cursor-a-number {𝓁} : bmff-impl-Cursor-a-number-given {𝓁, _}
+bmff-impl-Cursor-a-number = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub gain_map-are_channels {𝓁} : gain_map-are_channels-given {𝓁, _}
+gain_map-are_channels = record {
+  loop-it = λ now. specs.gain_map.AreChannels now.it-iterator → specs.gain_map.AreChannels now.list.now;
+}
+
+abbrev pub gain_map-are_amounts {𝓁} : gain_map-are_amounts-given {𝓁, _}
+gain_map-are_amounts = record {
+  loop-it = λ now. specs.gain_map.AreAmounts now.kind now.it-iterator → specs.gain_map.AreAmounts now.kind now.list.now;
+}
+
+abbrev pub gain_map-are_facts {𝓁} : gain_map-are_facts-given {𝓁, _}
+gain_map-are_facts = record {
+  loop-it = λ now. specs.gain_map.AreFacts now.least now.it-iterator → specs.gain_map.AreFacts 0 now.list.now;
+}
+
+abbrev pub gain_map-channels {𝓁} : gain_map-channels-given {𝓁, _}
+gain_map-channels = record {
+  loop-it = λ now. now.out.old ++ specs.gain_map.channels now.it-iterator ≡ now.args.out.old ++ specs.gain_map.channels now.list.now;
+}
+
+abbrev pub gain_map-items {𝓁} : gain_map-items-given {𝓁, _}
+gain_map-items = record {
+  loop-it = λ now. now.out.old ++ specs.gain_map.items now.it-iterator ≡ now.args.out.old ++ specs.gain_map.items now.list.now;
+}
+
+abbrev pub gain_map-xmp {𝓁} : gain_map-xmp-given {𝓁, _}
+gain_map-xmp = record {
+  loop-it = λ now. now.out ++ specs.gain_map.facts now.it-iterator ≡ specs.gain_map.started now.list.now;
+}
+
+abbrev pub gain_map-tone_of {𝓁} : gain_map-tone_of-given {𝓁, _}
+gain_map-tone_of = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub gain_map-facts_of {𝓁} : gain_map-facts_of-given {𝓁, _}
+gain_map-facts_of = record {
+  spaces = λ now. ⊤;
+  fields = λ now. ⊤;
+}
+
+abbrev pub gain_map-amounts {𝓁} : gain_map-amounts-given {𝓁, _}
+gain_map-amounts = record {
+  loop-v = λ now. ⊤;
+}
+
+abbrev pub gain_map-amount_of {𝓁} : gain_map-amount_of-given {𝓁, _}
+gain_map-amount_of = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub gain_map-decimal_of {𝓁} : gain_map-decimal_of-given {𝓁, _}
+gain_map-decimal_of = record {
+  digits = λ now. ⊤;
+  digits-measure = λ now. length now.v - now.i;
+  up = λ now. ⊤;
+  down = λ now. ⊤;
+}
+
+abbrev pub gain_map-prefix_of {𝓁} : gain_map-prefix_of-given {𝓁, _}
+gain_map-prefix_of = record {
+  names = λ now. ⊤;
+  names-measure = λ now. length now.rest;
+}
+
+abbrev pub gain_map-values_of {𝓁} : gain_map-values_of-given {𝓁, _}
+gain_map-values_of = record {
+  places = λ now. ⊤;
+}
+
+abbrev pub gain_map-members {𝓁} : gain_map-members-given {𝓁, _}
+gain_map-members = record {
+  members = λ now. ⊤;
+  members-measure = λ now. length now.rest;
+}
+
+abbrev pub gif-are_frames {𝓁} : gif-are_frames-given {𝓁, _}
+gif-are_frames = record {
+  loop-it = λ now. specs.gif.AreFrames now.it-iterator → specs.gif.AreFrames now.list.now;
+}
+
+abbrev pub gif-trailer {𝓁} : gif-trailer-given {𝓁, _}
+gif-trailer = record {
+  numbers = λ now. (length now.t ≡ 258) × (1 ≤ now.i);
+  numbers-measure = λ now. 257 - now.i;
+}
+
+abbrev pub gif-blocks {𝓁} : gif-blocks-given {𝓁, _}
+gif-blocks = record {
+  loop-_i = λ now. now.out.old ++ specs.gif.some_blocks (now._i-end - now._i) now.left.now ≡ now.args.out.old ++ specs.gif.some_blocks now.count now.d.now;
+}
+
+abbrev pub gif-frames {𝓁} : gif-frames-given {𝓁, _}
+gif-frames = record {
+  loop-it = λ now. (now.out.old ++ specs.gif.frames now.it-iterator ≡ now.args.out.old ++ specs.gif.frames now.list.now) × specs.gif.AreFrames now.it-iterator;
+}
+
+abbrev pub gif-joined {𝓁} : gif-joined-given {𝓁, _}
+gif-joined = record {
+  blocks = λ now. now.from ≤ now.at;
+  blocks-measure = λ now. length now.d - now.at;
+}
+
+abbrev pub gif-forget {𝓁} : gif-forget-given {𝓁, _}
+gif-forget = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub gif-read {𝓁} : gif-read-given {𝓁, _}
+gif-read = record {
+  parts = λ now. ⊤;
+  parts-measure = λ now. length now.d - now.from;
+}
+
+abbrev pub heif-screen {𝓁} : heif-screen-given {𝓁, _}
+heif-screen = record {
+  loop-n = λ now. ⊤;
+  colours = λ now. ⊤;
+}
+
+abbrev pub heif-are_brands {𝓁} : heif-are_brands-given {𝓁, _}
+heif-are_brands = record {
+  loop-n = λ now. specs.heif.AreBrands now.least now.n-iterator → specs.heif.AreBrands 0 now.list.now;
+}
+
+abbrev pub heif-are_slices {𝓁} : heif-are_slices-given {𝓁, _}
+heif-are_slices = record {
+  loop-v = λ now. specs.heif.AreMarked now.first now.v-iterator → specs.heif.AreMarked true now.list.now;
+}
+
+abbrev pub heif-are_all_slices {𝓁} : heif-are_all_slices-given {𝓁, _}
+heif-are_all_slices = record {
+  loop-it = λ now. specs.heif.AreAllSlices now.it-iterator → specs.heif.AreAllSlices now.list.now;
+}
+
+abbrev pub heif-are_layers {𝓁} : heif-are_layers-given {𝓁, _}
+heif-are_layers = record {
+  loop-it = λ now. specs.heif.AreLayers now.layers now.it-iterator → specs.heif.AreLayers now.layers now.list.now;
+}
+
+abbrev pub heif-are_helpers {𝓁} : heif-are_helpers-given {𝓁, _}
+heif-are_helpers = record {
+  loop-it = λ now. specs.heif.AreHelpers now.count now.least now.it-iterator → specs.heif.AreHelpers now.count 0 now.list.now;
+}
+
+abbrev pub heif-seen_helpers {𝓁} : heif-seen_helpers-given {𝓁, _}
+heif-seen_helpers = record {
+  loop-it = λ now. (specs.heif.AreNext now.now now.it-iterator → specs.heif.AreNext now.seen now.list.now) × (specs.heif.after_helpers now.now now.it-iterator ≡ specs.heif.after_helpers now.seen now.list.now);
+}
+
+abbrev pub heif-are_profiles {𝓁} : heif-are_profiles-given {𝓁, _}
+heif-are_profiles = record {
+  loop-it = λ now. specs.heif.AreProfiles now.it-iterator → specs.heif.AreProfiles now.list.now;
+}
+
+abbrev pub heif_read-before {𝓁} : heif_read-before-given {𝓁, _}
+heif_read-before = record {
+  halves = λ now. (now.low ≤ now.high) × (now.high ≤ length now.list.now);
+  halves-measure = λ now. now.high - now.low;
+}
+
+abbrev pub heif_read-all_with {𝓁} : heif_read-all_with-given {𝓁, _}
+heif_read-all_with = record {
+  same = λ now. ⊤;
+  same-measure = λ now. length now.list - now.n;
+}
+
+abbrev pub heif_read-only {𝓁} : heif_read-only-given {𝓁, _}
+heif_read-only = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub heif_read-outline {𝓁} : heif_read-outline-given {𝓁, _}
+heif_read-outline = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub heif_read-entries {𝓁} : heif_read-entries-given {𝓁, _}
+heif_read-entries = record {
+  loop-e = λ now. ⊤;
+}
+
+abbrev pub heif_read-locate {𝓁} : heif_read-locate-given {𝓁, _}
+heif_read-locate = record {
+  items = λ now. ⊤;
+  pieces = λ now. ⊤;
+}
+
+abbrev pub heif_read-assign {𝓁} : heif_read-assign-given {𝓁, _}
+heif_read-assign = record {
+  items = λ now. ⊤;
+  looks = λ now. ⊤;
+}
+
+abbrev pub heif_read-link {𝓁} : heif_read-link-given {𝓁, _}
+heif_read-link = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub heif_read-group {𝓁} : heif_read-group-given {𝓁, _}
+heif_read-group = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub heif_read-open {𝓁} : heif_read-open-given {𝓁, _}
+heif_read-open = record {
+  loop-it = λ now. ⊤;
+  loop-p = λ now. ⊤;
+  links = λ now. ⊤;
+  ends = λ now. ⊤;
+  each = λ now. ⊤;
+  groups = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-File-a-linked {𝓁} : heif_read-impl-File-a-linked-given {𝓁, _}
+heif_read-impl-File-a-linked = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-File-a-helper {𝓁} : heif_read-impl-File-a-helper-given {𝓁, _}
+heif_read-impl-File-a-helper = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-File-a-data {𝓁} : heif_read-impl-File-a-data-given {𝓁, _}
+heif_read-impl-File-a-data = record {
+  loop-from = λ now. ⊤;
+}
+
+abbrev pub heif_read-use_of {𝓁} : heif_read-use_of-given {𝓁, _}
+heif_read-use_of = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub heif_read-brands {𝓁} : heif_read-brands-given {𝓁, _}
+heif_read-brands = record {
+  loop-n = λ now. ⊤;
+  brands = λ now. ⊤;
+  brands-measure = λ now. length now.v - now.from;
+}
+
+abbrev pub heif_read-depths {𝓁} : heif_read-depths-given {𝓁, _}
+heif_read-depths = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-linked {𝓁} : heif_read-impl-Maker-a-linked-given {𝓁, _}
+heif_read-impl-Maker-a-linked = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-linking {𝓁} : heif_read-impl-Maker-a-linking-given {𝓁, _}
+heif_read-impl-Maker-a-linking = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-looks {𝓁} : heif_read-impl-Maker-a-looks-given {𝓁, _}
+heif_read-impl-Maker-a-looks = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-source {𝓁} : heif_read-impl-Maker-a-source-given {𝓁, _}
+heif_read-impl-Maker-a-source = record {
+  same = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-property {𝓁} : heif_read-impl-Maker-a-property-given {𝓁, _}
+heif_read-impl-Maker-a-property = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-coded {𝓁} : heif_read-impl-Maker-a-coded-given {𝓁, _}
+heif_read-impl-Maker-a-coded = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-hevc {𝓁} : heif_read-impl-Maker-a-hevc-given {𝓁, _}
+heif_read-impl-Maker-a-hevc = record {
+  loop-n = λ now. ⊤;
+  headers = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-av1 {𝓁} : heif_read-impl-Maker-a-av1-given {𝓁, _}
+heif_read-impl-Maker-a-av1 = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-parts {𝓁} : heif_read-impl-Maker-a-parts-given {𝓁, _}
+heif_read-impl-Maker-a-parts = record {
+  loop-id = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-helper_of {𝓁} : heif_read-impl-Maker-a-helper_of-given {𝓁, _}
+heif_read-impl-Maker-a-helper_of = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-facts {𝓁} : heif_read-impl-Maker-a-facts-given {𝓁, _}
+heif_read-impl-Maker-a-facts = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-from_parts {𝓁} : heif_read-impl-Maker-a-from_parts-given {𝓁, _}
+heif_read-impl-Maker-a-from_parts = record {
+  loop-id = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-helpers {𝓁} : heif_read-impl-Maker-a-helpers-given {𝓁, _}
+heif_read-impl-Maker-a-helpers = record {
+  loop-kind = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-toned {𝓁} : heif_read-impl-Maker-a-toned-given {𝓁, _}
+heif_read-impl-Maker-a-toned = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub heif_read-impl-Maker-a-other {𝓁} : heif_read-impl-Maker-a-other-given {𝓁, _}
+heif_read-impl-Maker-a-other = record {
+  loop-pair = λ now. ⊤;
+  eyes = λ now. ⊤;
+}
+
+abbrev pub heif_read-choice {𝓁} : heif_read-choice-given {𝓁, _}
+heif_read-choice = record {
+  loop-pair = λ now. ⊤;
+}
+
+abbrev pub heif_read-read {𝓁} : heif_read-read-given {𝓁, _}
+heif_read-read = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub heif_write-counted {𝓁} : heif_write-counted-given {𝓁, _}
+heif_write-counted = record {
+  loop-_i = λ now. now.v ++ specs.heif.same (now._i-end - now._i) now.n ≡ specs.heif.counted now.times now.n;
+}
+
+abbrev pub heif_write-dress {𝓁} : heif_write-dress-given {𝓁, _}
+heif_write-dress = record {
+  loop-it = λ now. (now.looks.old ++ specs.heif.filled now.it-iterator ≡ now.args.looks.old ++ specs.heif.filled now.list.now) × (now.uses.old ++ specs.heif.numbers now.it-iterator (length now.looks.old) ≡ now.args.uses.old ++ specs.heif.numbers now.list.now (length now.args.looks.old));
+}
+
+abbrev pub heif_write-pieces {𝓁} : heif_write-pieces-given {𝓁, _}
+heif_write-pieces = record {
+  loop-v = λ now. now.out ++ specs.heif.pieces now.v-iterator now.kind ≡ specs.heif.pieces now.list.now now.kind;
+}
+
+abbrev pub heif_write-all_pieces {𝓁} : heif_write-all_pieces-given {𝓁, _}
+heif_write-all_pieces = record {
+  loop-it = λ now. now.out ++ specs.heif.all_pieces now.it-iterator now.kind ≡ specs.heif.all_pieces now.list.now now.kind;
+}
+
+abbrev pub heif_write-all_layers {𝓁} : heif_write-all_layers-given {𝓁, _}
+heif_write-all_layers = record {
+  loop-it = λ now. (now.out ++ specs.heif.all_layers now.settings.now now.it-iterator ≡ specs.heif.all_layers now.settings.now now.list.now) × specs.heif.AreLayers now.settings.now.layers now.it-iterator;
+}
+
+abbrev pub heif_write-parts {𝓁} : heif_write-parts-given {𝓁, _}
+heif_write-parts = record {
+  loop-v = λ now. now.rows.old ++ specs.heif.parts now.v-iterator now.kind.now now.hidden now.links.now now.uses.now ≡ now.args.rows.old ++ specs.heif.parts now.list.now now.kind.now now.hidden now.links.now now.uses.now;
+}
+
+abbrev pub heif_write-made_of {𝓁} : heif_write-made_of-given {𝓁, _}
+heif_write-made_of = record {
+  loop-i = λ now. now.v ++ specs.heif.up_from (now.from + 1 + now.i) (now.i-end - now.i) ≡ specs.heif.list_from now.from now.count;
+}
+
+abbrev pub heif_write-helpers {𝓁} : heif_write-helpers-given {𝓁, _}
+heif_write-helpers = record {
+  loop-it = λ now. (now.rows.old ++ specs.heif.helpers now.it-iterator now.about (length now.rows.old) (length now.looks.old) ≡ now.args.rows.old ++ specs.heif.helpers now.list.now now.about (length now.args.rows.old) (length now.args.looks.old)) × (now.looks.old ++ specs.heif.helpers_looks now.it-iterator ≡ now.args.looks.old ++ specs.heif.helpers_looks now.list.now) × (specs.heif.last now.it-iterator now.last now.about (length now.rows.old) (length now.looks.old) ≡ specs.heif.last now.list.now now.about now.about (length now.args.rows.old) (length now.args.looks.old)) × specs.heif.AreHelpers now.profiles now.least now.it-iterator;
+}
+
+abbrev pub heif_write-brands {𝓁} : heif_write-brands-given {𝓁, _}
+heif_write-brands = record {
+  loop-n = λ now. now.out.old ++ specs.heif.brands now.n-iterator ≡ now.args.out.old ++ specs.heif.brands now.list.now;
+}
+
+abbrev pub heif_write-infos {𝓁} : heif_write-infos-given {𝓁, _}
+heif_write-infos = record {
+  loop-it = λ now. (now.out.old ++ specs.heif.infos now.it-iterator now.n ≡ now.args.out.old ++ specs.heif.infos now.list.now 1) × (now.n + length now.it-iterator ≤ 65001);
+}
+
+abbrev pub heif_write-links {𝓁} : heif_write-links-given {𝓁, _}
+heif_write-links = record {
+  loop-it = λ now. now.out.old ++ specs.heif.links now.it-iterator ≡ now.args.out.old ++ specs.heif.links now.list.now;
+}
+
+abbrev pub heif_write-owners {𝓁} : heif_write-owners-given {𝓁, _}
+heif_write-owners = record {
+  loop-it = λ now. (now.out.old ++ specs.heif.owners now.it-iterator now.n ≡ now.args.out.old ++ specs.heif.owners now.list.now 1) × (now.n + length now.it-iterator ≤ 65001);
+}
+
+abbrev pub heif_write-owning {𝓁} : heif_write-owning-given {𝓁, _}
+heif_write-owning = record {
+  loop-it = λ now. (now.n + specs.heif.owning now.it-iterator ≡ specs.heif.owning now.list.now) × (now.n + length now.it-iterator ≤ length now.list.now);
+}
+
+abbrev pub heif_write-joined {𝓁} : heif_write-joined-given {𝓁, _}
+heif_write-joined = record {
+  loop-v = λ now. now.out.old ++ specs.heif.joined now.v-iterator ≡ now.args.out.old ++ specs.heif.joined now.list.now;
+}
+
+abbrev pub heif_write-spots {𝓁} : heif_write-spots-given {𝓁, _}
+heif_write-spots = record {
+  loop-it = λ now. (now.out ++ specs.heif.spots now.it-iterator now.n now.at ≡ specs.heif.spots now.list.now 1 now.start) × (now.at + length (specs.heif.contents now.it-iterator) ≡ now.start + length (specs.heif.contents now.list.now)) × (now.start ≤ now.at) × (now.n + length now.it-iterator ≤ 65001);
+}
+
+abbrev pub heif_write-contents {𝓁} : heif_write-contents-given {𝓁, _}
+heif_write-contents = record {
+  loop-it = λ now. now.out.old ++ specs.heif.contents now.it-iterator ≡ now.args.out.old ++ specs.heif.contents now.list.now;
+}
+
+abbrev pub heif_write-profiles {𝓁} : heif_write-profiles-given {𝓁, _}
+heif_write-profiles = record {
+  loop-it = λ now. (now.out ++ specs.heif.profiles now.it-iterator ≡ specs.heif.profiles now.list.now) × specs.heif.AreProfiles now.it-iterator;
+}
+
+abbrev pub hevc-are_steps {𝓁} : hevc-are_steps-given {𝓁, _}
+hevc-are_steps = record {
+  loop-n = λ now. specs.AreUpTo 256 now.n-iterator → specs.AreUpTo 256 now.list.now;
+}
+
+abbrev pub hevc-are_weights {𝓁} : hevc-are_weights-given {𝓁, _}
+hevc-are_weights = record {
+  loop-it = λ now. (specs.hevc.AreWeights now.at now.it-iterator → specs.hevc.AreWeights 0 now.list.now) × (now.at + length now.it-iterator ≤ 20);
+}
+
+abbrev pub hevc-are_up_to {𝓁} : hevc-are_up_to-given {𝓁, _}
+hevc-are_up_to = record {
+  loop-n = λ now. specs.AreUpTo now.most now.n-iterator → specs.AreUpTo now.most now.list.now;
+}
+
+abbrev pub hevc-are_details {𝓁} : hevc-are_details-given {𝓁, _}
+hevc-are_details = record {
+  loop-it = λ now. specs.hevc.AreDetails now.least now.it-iterator → specs.hevc.AreDetails 0 now.list.now;
+}
+
+abbrev pub hevc-has_plain {𝓁} : hevc-has_plain-given {𝓁, _}
+hevc-has_plain = record {
+  loop-it = λ now. specs.hevc.has_plain now.it-iterator ≡ specs.hevc.has_plain now.list.now;
+}
+
+abbrev pub hevc-has_own {𝓁} : hevc-has_own-given {𝓁, _}
+hevc-has_own = record {
+  loop-it = λ now. specs.hevc.has_own now.it-iterator ≡ specs.hevc.has_own now.list.now;
+}
+
+abbrev pub hevc-is_known {𝓁} : hevc-is_known-given {𝓁, _}
+hevc-is_known = record {
+  loop-it = λ now. specs.hevc.is_known now.it-iterator now.number ≡ specs.hevc.is_known now.list.now now.number;
+}
+
+abbrev pub hevc-are_known {𝓁} : hevc-are_known-given {𝓁, _}
+hevc-are_known = record {
+  loop-v = λ now. specs.hevc.AreKnown now.list.now now.v-iterator → specs.hevc.AreKnown now.list.now now.parts.now;
+}
+
+abbrev pub hevc-is_asked {𝓁} : hevc-is_asked-given {𝓁, _}
+hevc-is_asked = record {
+  loop-v = λ now. specs.hevc.is_asked now.number now.v-iterator ≡ specs.hevc.is_asked now.number now.parts.now;
+}
+
+abbrev pub hevc-is_asked_by {𝓁} : hevc-is_asked_by-given {𝓁, _}
+hevc-is_asked_by = record {
+  loop-it = λ now. specs.hevc.is_asked_by now.number now.it-iterator ≡ specs.hevc.is_asked_by now.number now.all.now;
+}
+
+abbrev pub hevc-are_asked {𝓁} : hevc-are_asked-given {𝓁, _}
+hevc-are_asked = record {
+  loop-it = λ now. specs.hevc.AreAsked now.it-iterator now.all.now → specs.hevc.AreAsked now.list.now now.all.now;
+}
+
+abbrev pub hevc-are_all_known {𝓁} : hevc-are_all_known-given {𝓁, _}
+hevc-are_all_known = record {
+  loop-it = λ now. specs.hevc.AreAllKnown now.list.now now.it-iterator → specs.hevc.AreAllKnown now.list.now now.all.now;
+}
+
+abbrev pub hevc-golombs {𝓁} : hevc-golombs-given {𝓁, _}
+hevc-golombs = record {
+  loop-n = λ now. now.out.old ++ specs.bits.golombs now.n-iterator ≡ now.args.out.old ++ specs.bits.golombs now.list.now;
+}
+
+abbrev pub hevc-steps {𝓁} : hevc-steps-given {𝓁, _}
+hevc-steps = record {
+  loop-n = λ now. now.out.old ++ specs.bits.golombs now.n-iterator ≡ now.args.out.old ++ specs.bits.golombs now.list.now;
+}
+
+abbrev pub hevc-weights {𝓁} : hevc-weights-given {𝓁, _}
+hevc-weights = record {
+  loop-it = λ now. now.out.old ++ specs.hevc.weights now.it-iterator ≡ now.args.out.old ++ specs.hevc.weights now.list.now;
+}
+
+abbrev pub hevc-sets {𝓁} : hevc-sets-given {𝓁, _}
+hevc-sets = record {
+  loop-_i = λ now. now.out.old ++ specs.hevc.sets now.first (now._i-end - now._i) ≡ now.args.out.old ++ specs.hevc.sets true now.count;
+}
+
+abbrev pub hevc-details {𝓁} : hevc-details-given {𝓁, _}
+hevc-details = record {
+  loop-it = λ now. now.out.old ++ specs.hevc.details now.it-iterator ≡ now.args.out.old ++ specs.hevc.details now.list.now;
+}
+
+abbrev pub hevc-skip_layers {𝓁} : hevc-skip_layers-given {𝓁, _}
+hevc-skip_layers = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub hevc-steps_of {𝓁} : hevc-steps_of-given {𝓁, _}
+hevc-steps_of = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub hevc-weights_of {𝓁} : hevc-weights_of-given {𝓁, _}
+hevc-weights_of = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub hevc-sets_of {𝓁} : hevc-sets_of-given {𝓁, _}
+hevc-sets_of = record {
+  loop-i = λ now. ⊤;
+  pictures = λ now. ⊤;
+}
+
+abbrev pub hevc-skip_golombs {𝓁} : hevc-skip_golombs-given {𝓁, _}
+hevc-skip_golombs = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub hevc-skip_rate {𝓁} : hevc-skip_rate-given {𝓁, _}
+hevc-skip_rate = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub hevc-skip_rates {𝓁} : hevc-skip_rates-given {𝓁, _}
+hevc-skip_rates = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub hevc-layout_of {𝓁} : hevc-layout_of-given {𝓁, _}
+hevc-layout_of = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub hevc-are_even {𝓁} : hevc-are_even-given {𝓁, _}
+hevc-are_even = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub hevc-detail_of {𝓁} : hevc-detail_of-given {𝓁, _}
+hevc-detail_of = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub hevc-impl-Known-learn {𝓁} : hevc-impl-Known-learn-given {𝓁, _}
+hevc-impl-Known-learn = record {
+  loop-old = λ now. ⊤;
+}
+
+abbrev pub hevc-impl-Known-sequence {𝓁} : hevc-impl-Known-sequence-given {𝓁, _}
+hevc-impl-Known-sequence = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub hevc-impl-Known-detail {𝓁} : hevc-impl-Known-detail-given {𝓁, _}
+hevc-impl-Known-detail = record {
+  loop-it = λ now. ⊤;
+}
+
+abbrev pub hevc-impl-Known-follow {𝓁} : hevc-impl-Known-follow-given {𝓁, _}
+hevc-impl-Known-follow = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub hevc-impl-Known-picture {𝓁} : hevc-impl-Known-picture-given {𝓁, _}
+hevc-impl-Known-picture = record {
+  units = λ now. ⊤;
+  units-measure = λ now. length now.c.d.now - now.c.at;
+}
+
+abbrev pub hevc-impl-Known-finish {𝓁} : hevc-impl-Known-finish-given {𝓁, _}
+hevc-impl-Known-finish = record {
+  loop-number = λ now. ⊤;
+  known = λ now. ⊤;
+  known-measure = λ now. length now.all - now.n;
+  loop-n = λ now. ⊤;
+  details = λ now. ⊤;
+}
+
+abbrev pub hevc-width_of {𝓁} : hevc-width_of-given {𝓁, _}
+hevc-width_of = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub hevc-tile_at {𝓁} : hevc-tile_at-given {𝓁, _}
+hevc-tile_at = record {
+  loop-i = λ now. ⊤;
+  loop-i-2 = λ now. ⊤;
+}
+
+abbrev pub hevc-look {𝓁} : hevc-look-given {𝓁, _}
+hevc-look = record {
+  qualities = λ now. ⊤;
+}
+
+abbrev pub hevc-headers_of {𝓁} : hevc-headers_of-given {𝓁, _}
+hevc-headers_of = record {
+  loop-_i = λ now. ⊤;
+  units = λ now. ⊤;
+}
+
+abbrev pub hevc-added {𝓁} : hevc-added-given {𝓁, _}
+hevc-added = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub hevc-trimmed {𝓁} : hevc-trimmed-given {𝓁, _}
+hevc-trimmed = record {
+  zeros = λ now. ⊤;
+  zeros-measure = λ now. now.n;
+}
+
+abbrev pub jpeg-are_components {𝓁} : jpeg-are_components-given {𝓁, _}
+jpeg-are_components = record {
+  loop-it = λ now. specs.jpeg.AreComponents now.it-iterator → specs.jpeg.AreComponents now.list.now;
+}
+
+abbrev pub jpeg-are_steps {𝓁} : jpeg-are_steps-given {𝓁, _}
+jpeg-are_steps = record {
+  loop-it = λ now. specs.jpeg.AreSteps now.it-iterator → specs.jpeg.AreSteps now.list.now;
+}
+
+abbrev pub jpeg-do_fit {𝓁} : jpeg-do_fit-given {𝓁, _}
+jpeg-do_fit = record {
+  loop-n = λ now. specs.jpeg.DoFit now.left now.n-iterator → specs.jpeg.DoFit 1 now.counts.now;
+}
+
+abbrev pub jpeg-sum {𝓁} : jpeg-sum-given {𝓁, _}
+jpeg-sum = record {
+  loop-n = λ now. (now.all + specs.jpeg.sum now.n-iterator ≡ specs.jpeg.sum now.counts.now) × (now.all + 255 * length now.n-iterator ≤ 4080);
+}
+
+abbrev pub jpeg-are_new {𝓁} : jpeg-are_new-given {𝓁, _}
+jpeg-are_new = record {
+  loop-n = λ now. specs.jpeg.AreNew now.most now.seen now.n-iterator → specs.jpeg.AreNew now.most (specs.jpeg.none 256) now.symbols.now;
+}
+
+abbrev pub jpeg-none {𝓁} : jpeg-none-given {𝓁, _}
+jpeg-none = record {
+  loop-_i = λ now. now.out ++ specs.jpeg.none (now._i-end - now._i) ≡ specs.jpeg.none now.count;
+}
+
+abbrev pub jpeg-is_used {𝓁} : jpeg-is_used-given {𝓁, _}
+jpeg-is_used = record {
+  loop-it = λ now. specs.jpeg.is_used now.ac now.slot now.it-iterator ≡ specs.jpeg.is_used now.ac now.slot now.parts.now;
+}
+
+abbrev pub jpeg-are_codes {𝓁} : jpeg-are_codes-given {𝓁, _}
+jpeg-are_codes = record {
+  loop-it = λ now. specs.jpeg.AreCodes now.it-iterator now.scan.now → specs.jpeg.AreCodes now.list.now now.scan.now;
+}
+
+abbrev pub jpeg-are_in_order {𝓁} : jpeg-are_in_order-given {𝓁, _}
+jpeg-are_in_order = record {
+  loop-it = λ now. specs.jpeg.AreInOrder now.least now.it-iterator → specs.jpeg.AreInOrder 0 now.list.now;
+}
+
+abbrev pub jpeg-are_parts {𝓁} : jpeg-are_parts-given {𝓁, _}
+jpeg-are_parts = record {
+  loop-it = λ now. specs.jpeg.AreParts now.it-iterator → specs.jpeg.AreParts now.list.now;
+}
+
+abbrev pub jpeg-are_all {𝓁} : jpeg-are_all-given {𝓁, _}
+jpeg-are_all = record {
+  loop-n = λ now. specs.jpeg.AreAll now.one now.n-iterator → specs.jpeg.AreAll now.one now.list.now;
+}
+
+abbrev pub jpeg-follow {𝓁} : jpeg-follow-given {𝓁, _}
+jpeg-follow = record {
+  loop-p = λ now. (specs.jpeg.IsTurn now.kind now.it.now now.p-iterator now.known.old → specs.jpeg.IsTurn now.kind now.it.now now.it.now.parts now.args.known.old) × (specs.jpeg.after now.kind now.it.now now.p-iterator now.known.old ≡ specs.jpeg.after now.kind now.it.now now.it.now.parts now.args.known.old) × specs.jpeg.AreParts now.p-iterator;
+}
+
+abbrev pub jpeg-are_scans {𝓁} : jpeg-are_scans-given {𝓁, _}
+jpeg-are_scans = record {
+  loop-it = λ now. specs.jpeg.AreScans now.it-iterator now.kind → specs.jpeg.AreScans now.list.now now.kind;
+}
+
+abbrev pub jpeg-are_turns {𝓁} : jpeg-are_turns-given {𝓁, _}
+jpeg-are_turns = record {
+  loop-it = λ now. (specs.jpeg.AreTurns now.it-iterator now.kind now.known → specs.jpeg.AreTurns now.list.now now.kind (specs.jpeg.nothing (64 * now.count))) × specs.jpeg.AreScans now.it-iterator now.kind;
+}
+
+abbrev pub jpeg-copies {𝓁} : jpeg-copies-given {𝓁, _}
+jpeg-copies = record {
+  loop-_i = λ now. now.out ++ specs.jpeg.copies (now._i-end - now._i) now.n ≡ specs.jpeg.copies now.count now.n;
+}
+
+abbrev pub jpeg-chosen {𝓁} : jpeg-chosen-given {𝓁, _}
+jpeg-chosen = record {
+  loop-it = λ now. specs.jpeg.chosen now.it-iterator now.shown ≡ specs.jpeg.chosen now.list.now now.args.shown;
+}
+
+abbrev pub jpeg-are_true {𝓁} : jpeg-are_true-given {𝓁, _}
+jpeg-are_true = record {
+  loop-b = λ now. specs.jpeg.AreTrue now.b-iterator → specs.jpeg.AreTrue now.list.now;
+}
+
+abbrev pub jpeg-pieces {𝓁} : jpeg-pieces-given {𝓁, _}
+jpeg-pieces = record {
+  pieces = λ now. (now.out.old ++ specs.jpeg.pieces now.more now.count now.left.now ≡ now.args.out.old ++ specs.jpeg.pieces now.count now.count now.d.now) × (now.more ≤ now.count);
+  pieces-measure = λ now. now.more;
+}
+
+abbrev pub jpeg-steps {𝓁} : jpeg-steps-given {𝓁, _}
+jpeg-steps = record {
+  loop-it = λ now. (now.out.old ++ specs.jpeg.steps now.it-iterator now.n ≡ now.args.out.old ++ specs.jpeg.steps now.list.now 0) × (now.n + length now.it-iterator ≤ 4);
+}
+
+abbrev pub jpeg-numbers16 {𝓁} : jpeg-numbers16-given {𝓁, _}
+jpeg-numbers16 = record {
+  loop-n = λ now. now.out.old ++ specs.numbers16 now.n-iterator ≡ now.args.out.old ++ specs.numbers16 now.list.now;
+}
+
+abbrev pub jpeg-components {𝓁} : jpeg-components-given {𝓁, _}
+jpeg-components = record {
+  loop-it = λ now. (now.out.old ++ specs.jpeg.components now.it-iterator now.n now.rgb ≡ now.args.out.old ++ specs.jpeg.components now.list.now 0 now.rgb) × (now.n + length now.it-iterator ≤ 4) × specs.jpeg.AreComponents now.it-iterator;
+}
+
+abbrev pub jpeg-codes {𝓁} : jpeg-codes-given {𝓁, _}
+jpeg-codes = record {
+  loop-it = λ now. (now.out.old ++ specs.jpeg.codes now.it-iterator ≡ now.args.out.old ++ specs.jpeg.codes now.list.now) × specs.jpeg.AreCodes now.it-iterator now.scan.now;
+}
+
+abbrev pub jpeg-parts {𝓁} : jpeg-parts-given {𝓁, _}
+jpeg-parts = record {
+  loop-it = λ now. (now.out.old ++ specs.jpeg.parts now.it-iterator now.rgb ≡ now.args.out.old ++ specs.jpeg.parts now.list.now now.rgb) × specs.jpeg.AreParts now.it-iterator;
+}
+
+abbrev pub jpeg-stuffed {𝓁} : jpeg-stuffed-given {𝓁, _}
+jpeg-stuffed = record {
+  loop-b = λ now. now.out.old ++ specs.jpeg.stuffed now.b-iterator ≡ now.args.out.old ++ specs.jpeg.stuffed now.d.now;
+}
+
+abbrev pub jpeg-restarts {𝓁} : jpeg-restarts-given {𝓁, _}
+jpeg-restarts = record {
+  loop-it = λ now. (now.out.old ++ specs.jpeg.restarts now.it-iterator now.mark ≡ now.args.out.old ++ specs.jpeg.restarts now.list.now 0) × (now.mark ≤ 7);
+}
+
+abbrev pub jpeg-scans {𝓁} : jpeg-scans-given {𝓁, _}
+jpeg-scans = record {
+  loop-it = λ now. (now.out.old ++ specs.jpeg.scans now.it-iterator now.last now.rgb ≡ now.args.out.old ++ specs.jpeg.scans now.list.now 0 now.rgb) × specs.jpeg.AreScans now.it-iterator now.kind;
+}
+
+abbrev pub jpeg_read-no_codes {𝓁} : jpeg_read-no_codes-given {𝓁, _}
+jpeg_read-no_codes = record {
+  loop-slot = λ now. ⊤;
+}
+
+abbrev pub jpeg_read-steps {𝓁} : jpeg_read-steps-given {𝓁, _}
+jpeg_read-steps = record {
+  tables = λ now. ⊤;
+  tables-measure = λ now. length now.rest;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jpeg_read-codes {𝓁} : jpeg_read-codes-given {𝓁, _}
+jpeg_read-codes = record {
+  tables = λ now. ⊤;
+  tables-measure = λ now. length now.rest;
+  loop-n = λ now. now.sum + 256 * length now.n-iterator ≤ 256 * length now.counts.now;
+}
+
+abbrev pub jpeg_read-frame {𝓁} : jpeg_read-frame-given {𝓁, _}
+jpeg_read-frame = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jpeg_read-coded {𝓁} : jpeg_read-coded-given {𝓁, _}
+jpeg_read-coded = record {
+  bytes = λ now. (now.start ≤ now.i) × (now.from ≤ now.i);
+  bytes-measure = λ now. length now.d - now.i;
+  fill = λ now. (now.first_of_them < now.i) × (now.i ≤ length now.d.now);
+  fill-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub jpeg_read-plan {𝓁} : jpeg_read-plan-given {𝓁, _}
+jpeg_read-plan = record {
+  loop-it = λ now. ⊤;
+  loop-it-2 = λ now. ⊤;
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub jpeg_read-room {𝓁} : jpeg_read-room-given {𝓁, _}
+jpeg_read-room = record {
+  loop-i = λ now. now.left ≤ now.most;
+}
+
+abbrev pub jpeg_read-place_of {𝓁} : jpeg_read-place_of-given {𝓁, _}
+jpeg_read-place_of = record {
+  loop-it = λ now. now.n + length now.it-iterator ≤ length now.list.now;
+}
+
+abbrev pub jpeg_read-choose {𝓁} : jpeg_read-choose-given {𝓁, _}
+jpeg_read-choose = record {
+  loop-p = λ now. ⊤;
+}
+
+abbrev pub jpeg_read-is_turn {𝓁} : jpeg_read-is_turn-given {𝓁, _}
+jpeg_read-is_turn = record {
+  loop-p = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jpeg_read-new_codes {𝓁} : jpeg_read-new_codes-given {𝓁, _}
+jpeg_read-new_codes = record {
+  loop-it = λ now. ⊤;
+}
+
+abbrev pub jpeg_read-parts_of {𝓁} : jpeg_read-parts_of-given {𝓁, _}
+jpeg_read-parts_of = record {
+  loop-i = λ now. ⊤;
+  names = λ now. ⊤;
+  names-measure = λ now. 4 - now.component;
+}
+
+abbrev pub jpeg_read-scan {𝓁} : jpeg_read-scan-given {𝓁, _}
+jpeg_read-scan = record {
+  loop-p = λ now. ⊤;
+}
+
+abbrev pub jpeg_read-joined {𝓁} : jpeg_read-joined-given {𝓁, _}
+jpeg_read-joined = record {
+  loop-_i = λ now. ⊤;
+  which = λ now. ⊤;
+  which-measure = λ now. length now.found.pieces - now.n;
+}
+
+abbrev pub jpeg_read-only_used {𝓁} : jpeg_read-only_used-given {𝓁, _}
+jpeg_read-only_used = record {
+  loop-n = λ now. now.k + length now.n-iterator ≤ length now.table.now.steps;
+}
+
+abbrev pub jpeg_read-numbers_of {𝓁} : jpeg_read-numbers_of-given {𝓁, _}
+jpeg_read-numbers_of = record {
+  loop-numbers = λ now. ⊤;
+}
+
+abbrev pub jpeg_read-made {𝓁} : jpeg_read-made-given {𝓁, _}
+jpeg_read-made = record {
+  loop-it = λ now. now.i + length now.it-iterator ≤ length now.found.sources;
+  loop-k = λ now. ⊤;
+  loop-table = λ now. ⊤;
+}
+
+abbrev pub jpeg_read-is_complete {𝓁} : jpeg_read-is_complete-given {𝓁, _}
+jpeg_read-is_complete = record {
+  loop-it = λ now. ⊤;
+}
+
+abbrev pub jpeg_read-segments {𝓁} : jpeg_read-segments-given {𝓁, _}
+jpeg_read-segments = record {
+  segments = λ now. ⊤;
+  segments-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub jpeg_read-read {𝓁} : jpeg_read-read-given {𝓁, _}
+jpeg_read-read = record {
+  loop-list = λ now. ⊤;
+  loop-one = λ now. ⊤;
+}
+
+abbrev pub jpeg_scan-impl-Reader-new {𝓁} : jpeg_scan-impl-Reader-new-given {𝓁, _}
+jpeg_scan-impl-Reader-new = record {
+  loop-i = λ now. ⊤;
+  loop-len = λ now. (now.row ≤ 65536) × (now.place ≤ 256 * now.len);
+}
+
+abbrev pub jpeg_scan-impl-Reader-fill {𝓁} : jpeg_scan-impl-Reader-fill-given {𝓁, _}
+jpeg_scan-impl-Reader-fill = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jpeg_scan-impl-Reader-slow {𝓁} : jpeg_scan-impl-Reader-slow-given {𝓁, _}
+jpeg_scan-impl-Reader-slow = record {
+  loop-len = λ now. ⊤;
+}
+
+abbrev pub jpeg_scan-block {𝓁} : jpeg_scan-block-given {𝓁, _}
+jpeg_scan-block = record {
+  numbers = λ now. (now.from ≤ now.pos) × (now.pos ≤ now.from + 32 + 32 * now.k) × (now.k ≤ 80);
+  numbers-measure = λ now. 64 - now.k;
+}
+
+abbrev pub jpeg_scan-others {𝓁} : jpeg_scan-others-given {𝓁, _}
+jpeg_scan-others = record {
+  numbers = λ now. (now.from ≤ now.pos) × (now.pos ≤ now.from + 32 * now.k) × (now.k ≤ 80);
+  numbers-measure = λ now. 64 - now.k;
+}
+
+abbrev pub jpeg_scan-pass {𝓁} : jpeg_scan-pass-given {𝓁, _}
+jpeg_scan-pass = record {
+  numbers = λ now. (now.from ≤ now.k) × (now.k ≤ 64) × (now.bits + now.from ≤ now.k);
+  numbers-measure = λ now. 64 - now.k;
+}
+
+abbrev pub jpeg_scan-others_bit {𝓁} : jpeg_scan-others_bit-given {𝓁, _}
+jpeg_scan-others_bit = record {
+  numbers = λ now. (now.from ≤ now.pos) × (now.pos ≤ now.from + 100 * now.k) × (now.k ≤ 65);
+  numbers-measure = λ now. 65 - now.k;
+}
+
+abbrev pub jpeg_scan-units {𝓁} : jpeg_scan-units-given {𝓁, _}
+jpeg_scan-units = record {
+  loop-_i = λ now. now.pos ≤ 1125899906842624;
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub jpeg_scan-blocks {𝓁} : jpeg_scan-blocks-given {𝓁, _}
+jpeg_scan-blocks = record {
+  blocks = λ now. now.pos ≤ 1125899906842624;
+  blocks-measure = λ now. now.left;
+}
+
+abbrev pub jpeg_scan-fill {𝓁} : jpeg_scan-fill-given {𝓁, _}
+jpeg_scan-fill = record {
+  loop-r = λ now. ⊤;
+  loop-pos = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jpeg_scan-readers {𝓁} : jpeg_scan-readers-given {𝓁, _}
+jpeg_scan-readers = record {
+  loop-it = λ now. ⊤;
+}
+
+abbrev pub jpeg_scan-cleaned {𝓁} : jpeg_scan-cleaned-given {𝓁, _}
+jpeg_scan-cleaned = record {
+  loop-it = λ now. now.i + length now.it-iterator ≤ length now.list.now;
+}
+
+abbrev pub jpeg_scan-only_used {𝓁} : jpeg_scan-only_used-given {𝓁, _}
+jpeg_scan-only_used = record {
+  loop-s = λ now. now.i + length now.s-iterator ≤ length now.it.now.symbols;
+  loop-s-2 = λ now. (now.free ≤ 256) × (now.i + length now.s-iterator ≤ length now.it.now.symbols);
+  taken = λ now. now.free ≤ 256;
+  taken-measure = λ now. 256 - now.free;
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub jpeg_scan-follow {𝓁} : jpeg_scan-follow-given {𝓁, _}
+jpeg_scan-follow = record {
+  restarts = λ now. now.wanted < 8;
+  missing = λ now. now.wanted < 8;
+}
+
+abbrev pub jxl-are_layers {𝓁} : jxl-are_layers-given {𝓁, _}
+jxl-are_layers = record {
+  loop-it = λ now. specs.jxl.AreLayers now.it-iterator → specs.jxl.AreLayers now.list.now;
+}
+
+abbrev pub jxl-are_up_to {𝓁} : jxl-are_up_to-given {𝓁, _}
+jxl-are_up_to = record {
+  loop-n = λ now. specs.AreUpTo now.most now.n-iterator → specs.AreUpTo now.most now.list.now;
+}
+
+abbrev pub jxl-are_parts {𝓁} : jxl-are_parts-given {𝓁, _}
+jxl-are_parts = record {
+  loop-it = λ now. specs.jxl.AreParts now.it-iterator → specs.jxl.AreParts now.list.now;
+}
+
+abbrev pub jxl-are_frames {𝓁} : jxl-are_frames-given {𝓁, _}
+jxl-are_frames = record {
+  loop-it = λ now. specs.jxl.AreFrames now.width now.height now.it-iterator → specs.jxl.AreFrames now.width now.height now.list.now;
+}
+
+abbrev pub jxl-put {𝓁} : jxl-put-given {𝓁, _}
+jxl-put = record {
+  loop-_i = λ now. now.out.old ++ specs.jxl.bits (now._i-end - now._i) now.rest ≡ now.args.out.old ++ specs.jxl.bits now.count now.n;
+}
+
+abbrev pub jxl-packed {𝓁} : jxl-packed-given {𝓁, _}
+jxl-packed = record {
+  bytes = λ now. now.out ++ specs.jxl.packed now.rest.now ≡ specs.jxl.packed now.list.now;
+  bytes-measure = λ now. length now.rest;
+}
+
+abbrev pub jxl-less {𝓁} : jxl-less-given {𝓁, _}
+jxl-less = record {
+  loop-n = λ now. now.out.old ++ specs.jxl.less now.n-iterator now.rest.now ≡ now.args.out.old ++ specs.jxl.less now.v.now now.expected.now;
+}
+
+abbrev pub jxl-turned {𝓁} : jxl-turned-given {𝓁, _}
+jxl-turned = record {
+  loop-n = λ now. now.out.old ++ specs.jxl.turned now.n-iterator ≡ now.args.out.old ++ specs.jxl.turned now.v.now;
+}
+
+abbrev pub jxl-each_layer {𝓁} : jxl-each_layer-given {𝓁, _}
+jxl-each_layer = record {
+  loop-it = λ now. (now.out.old ++ specs.jxl.each_layer now.it-iterator ≡ now.args.out.old ++ specs.jxl.each_layer now.list.now) × specs.jxl.AreLayers now.it-iterator;
+}
+
+abbrev pub jxl-weights {𝓁} : jxl-weights-given {𝓁, _}
+jxl-weights = record {
+  loop-n = λ now. now.out.old ++ specs.jxl.weights now.n-iterator ≡ now.args.out.old ++ specs.jxl.weights now.list.now;
+}
+
+abbrev pub jxl-each {𝓁} : jxl-each-given {𝓁, _}
+jxl-each = record {
+  loop-n = λ now. now.out.old ++ specs.jxl.each now.count now.n-iterator ≡ now.args.out.old ++ specs.jxl.each now.count now.list.now;
+}
+
+abbrev pub jxl-same {𝓁} : jxl-same-given {𝓁, _}
+jxl-same = record {
+  loop-_i = λ now. now.out.old ++ specs.jxl.times (now._i-end - now._i) (specs.jxl.bits 2 now.n) ≡ now.args.out.old ++ specs.jxl.times now.count (specs.jxl.bits 2 now.n);
+}
+
+abbrev pub jxl-each_after {𝓁} : jxl-each_after-given {𝓁, _}
+jxl-each_after = record {
+  loop-n = λ now. now.out.old ++ specs.jxl.each_after now.n-iterator ≡ now.args.out.old ++ specs.jxl.each_after now.list.now;
+}
+
+abbrev pub jxl-blends {𝓁} : jxl-blends-given {𝓁, _}
+jxl-blends = record {
+  loop-_i = λ now. now.out.old ++ specs.jxl.times (now._i-end - now._i) (specs.jxl.some_blend now.it.now) ≡ now.args.out.old ++ specs.jxl.times now.count (specs.jxl.some_blend now.it.now);
+}
+
+abbrev pub jxl-lengths {𝓁} : jxl-lengths-given {𝓁, _}
+jxl-lengths = record {
+  loop-it = λ now. (now.out ++ specs.jxl.each_length now.it-iterator ≡ specs.jxl.each_length now.list.now) × specs.jxl.AreParts now.it-iterator;
+}
+
+abbrev pub jxl-parts {𝓁} : jxl-parts-given {𝓁, _}
+jxl-parts = record {
+  loop-it = λ now. now.out.old ++ specs.jxl.parts now.it-iterator ≡ now.args.out.old ++ specs.jxl.parts now.list.now;
+}
+
+abbrev pub jxl-frames {𝓁} : jxl-frames-given {𝓁, _}
+jxl-frames = record {
+  loop-it = λ now. (now.out.old ++ specs.jxl.frames (length now.head.now.layers) now.it-iterator ≡ now.args.out.old ++ specs.jxl.frames (length now.head.now.layers) now.list.now) × specs.jxl.AreFrames now.head.now.width now.head.now.height now.it-iterator;
+}
+
+abbrev pub jxl_codes-impl-Bits-a-take {𝓁} : jxl_codes-impl-Bits-a-take-given {𝓁, _}
+jxl_codes-impl-Bits-a-take = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-bits_for {𝓁} : jxl_codes-bits_for-given {𝓁, _}
+jxl_codes-bits_for = record {
+  loop-bits = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-prefix {𝓁} : jxl_codes-prefix-given {𝓁, _}
+jxl_codes-prefix = record {
+  loop-size = λ now. ⊤;
+  loop-l = λ now. ⊤;
+  loop-size-2 = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-simple {𝓁} : jxl_codes-simple-given {𝓁, _}
+jxl_codes-simple = record {
+  loop-_i = λ now. ⊤;
+  loop-other = λ now. ⊤;
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-read_prefix {𝓁} : jxl_codes-read_prefix-given {𝓁, _}
+jxl_codes-read_prefix = record {
+  loop-i = λ now. ⊤;
+  lengths = λ now. ⊤;
+  lengths-measure = λ now. now.size - length now.out;
+}
+
+abbrev pub jxl_codes-pick {𝓁} : jxl_codes-pick-given {𝓁, _}
+jxl_codes-pick = record {
+  loop-size = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-counts {𝓁} : jxl_codes-counts-given {𝓁, _}
+jxl_codes-counts = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-unlike {𝓁} : jxl_codes-unlike-given {𝓁, _}
+jxl_codes-unlike = record {
+  loop-_i = λ now. now.wide ≤ 3;
+  sizes = λ now. ⊤;
+  sizes-measure = λ now. now.length - length now.sizes;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-likely {𝓁} : jxl_codes-likely-given {𝓁, _}
+jxl_codes-likely = record {
+  loop-i = λ now. ⊤;
+  loop-place = λ now. ⊤;
+  loop-_i = λ now. ⊤;
+  loop-i-2 = λ now. ⊤;
+  loop-place-2 = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-impl-Codes-read {𝓁} : jxl_codes-impl-Codes-read-given {𝓁, _}
+jxl_codes-impl-Codes-read = record {
+  loop-n = λ now. ⊤;
+  loop-_shape = λ now. ⊤;
+  loop-_size = λ now. ⊤;
+  loop-one = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-beyond {𝓁} : jxl_codes-beyond-given {𝓁, _}
+jxl_codes-beyond = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-map {𝓁} : jxl_codes-map-given {𝓁, _}
+jxl_codes-map = record {
+  loop-_i = λ now. ⊤;
+  loop-_i-2 = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-unmoved {𝓁} : jxl_codes-unmoved-given {𝓁, _}
+jxl_codes-unmoved = record {
+  loop-n = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-order {𝓁} : jxl_codes-order-given {𝓁, _}
+jxl_codes-order = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-unskipped {𝓁} : jxl_codes-unskipped-given {𝓁, _}
+jxl_codes-unskipped = record {
+  loop-n = λ now. ⊤;
+  loop-skip = λ now. ⊤;
+  loop-bit = λ now. ⊤;
+  loop-_bit = λ now. ⊤;
+}
+
+abbrev pub jxl_codes-low {𝓁} : jxl_codes-low-given {𝓁, _}
+jxl_codes-low = record {
+  loop-bit = λ now. ⊤;
+}
+
+abbrev pub jxl_profile-large {𝓁} : jxl_profile-large-given {𝓁, _}
+jxl_profile-large = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jxl_profile-read {𝓁} : jxl_profile-read-given {𝓁, _}
+jxl_profile-read = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jxl_profile-seven {𝓁} : jxl_profile-seven-given {𝓁, _}
+jxl_profile-seven = record {
+  loop-i = λ now. now.from ≤ now.at;
+}
+
+abbrev pub jxl_profile-start {𝓁} : jxl_profile-start-given {𝓁, _}
+jxl_profile-start = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub jxl_profile-fields {𝓁} : jxl_profile-fields-given {𝓁, _}
+jxl_profile-fields = record {
+  fields = λ now. ⊤;
+  fields-measure = λ now. length now.s.commands.now - now.s.at;
+}
+
+abbrev pub jxl_profile-unshuffled {𝓁} : jxl_profile-unshuffled-given {𝓁, _}
+jxl_profile-unshuffled = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub jxl_profile-number_at {𝓁} : jxl_profile-number_at-given {𝓁, _}
+jxl_profile-number_at = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jxl_profile-guessed {𝓁} : jxl_profile-guessed-given {𝓁, _}
+jxl_profile-guessed = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub jxl_profile-values {𝓁} : jxl_profile-values-given {𝓁, _}
+jxl_profile-values = record {
+  values = λ now. ⊤;
+  values-measure = λ now. length now.s.commands.now - now.s.at;
+}
+
+abbrev pub jxl_read-coordinate {𝓁} : jxl_read-coordinate-given {𝓁, _}
+jxl_read-coordinate = record {
+  loop-exact = λ now. ⊤;
+}
+
+abbrev pub jxl_read-exponent {𝓁} : jxl_read-exponent-given {𝓁, _}
+jxl_read-exponent = record {
+  loop-exact = λ now. ⊤;
+}
+
+abbrev pub jxl_read-weights {𝓁} : jxl_read-weights-given {𝓁, _}
+jxl_read-weights = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub jxl_read-head {𝓁} : jxl_read-head-given {𝓁, _}
+jxl_read-head = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub jxl_read-passes {𝓁} : jxl_read-passes-given {𝓁, _}
+jxl_read-passes = record {
+  loop-_i = λ now. ⊤;
+  loop-_i-2 = λ now. ⊤;
+  loop-_i-3 = λ now. ⊤;
+}
+
+abbrev pub jxl_read-storing {𝓁} : jxl_read-storing-given {𝓁, _}
+jxl_read-storing = record {
+  loop-_it = λ now. ⊤;
+}
+
+abbrev pub jxl_read-settings {𝓁} : jxl_read-settings-given {𝓁, _}
+jxl_read-settings = record {
+  loop-_it = λ now. ⊤;
+}
+
+abbrev pub jxl_read-parts {𝓁} : jxl_read-parts-given {𝓁, _}
+jxl_read-parts = record {
+  loop-_i = λ now. ⊤;
+  loop-len = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub jxl_read-seen {𝓁} : jxl_read-seen-given {𝓁, _}
+jxl_read-seen = record {
+  loop-it = λ now. ⊤;
+  frames = λ now. ⊤;
+  frames-measure = λ now. length now.list;
+  loop-blend = λ now. ⊤;
+}
+
+abbrev pub jxl_read-picture {𝓁} : jxl_read-picture-given {𝓁, _}
+jxl_read-picture = record {
+  frames = λ now. ⊤;
+  frames-measure = λ now. 8 * length now.d + 8 - now.b.at;
+}
+
+abbrev pub jxl_read-read {𝓁} : jxl_read-read-given {𝓁, _}
+jxl_read-read = record {
+  boxes = λ now. ⊤;
+  boxes-measure = λ now. length now.d - now.from;
+}
+
+abbrev pub lzw-ended {𝓁} : lzw-ended-given {𝓁, _}
+lzw-ended = record {
+  codes = λ now. (length now.sizes ≡ 4096) × (now.next ≤ 4096) × (2 ≤ now.width) × (now.width ≤ 12);
+  codes-measure = λ now. 8 * length now.b.d.now - now.b.at;
+}
+
+abbrev pub lzw-finish {𝓁} : lzw-finish-given {𝓁, _}
+lzw-finish = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub png-are_up_to {𝓁} : png-are_up_to-given {𝓁, _}
+png-are_up_to = record {
+  loop-n = λ now. specs.AreUpTo now.most now.n-iterator → specs.AreUpTo now.most now.list.now;
+}
+
+abbrev pub png-are_bits {𝓁} : png-are_bits-given {𝓁, _}
+png-are_bits = record {
+  loop-n = λ now. specs.AreUpTo 16 now.n-iterator → specs.AreUpTo 16 now.list.now;
+}
+
+abbrev pub png-are_looks {𝓁} : png-are_looks-given {𝓁, _}
+png-are_looks = record {
+  loop-it = λ now. specs.png.AreLooks now.least now.it-iterator → specs.png.AreLooks 0 now.list.now;
+}
+
+abbrev pub png-are_frames {𝓁} : png-are_frames-given {𝓁, _}
+png-are_frames = record {
+  loop-it = λ now. specs.png.AreFrames now.width now.height now.it-iterator → specs.png.AreFrames now.width now.height now.list.now;
+}
+
+abbrev pub png-are_values {𝓁} : png-are_values-given {𝓁, _}
+png-are_values = record {
+  loop-n = λ now. specs.AreUpTo now.most now.n-iterator → specs.AreUpTo now.most now.list.now;
+}
+
+abbrev pub png-numbers16 {𝓁} : png-numbers16-given {𝓁, _}
+png-numbers16 = record {
+  loop-n = λ now. now.out.old ++ specs.numbers16 now.n-iterator ≡ now.args.out.old ++ specs.numbers16 now.list.now;
+}
+
+abbrev pub png-numbers32 {𝓁} : png-numbers32-given {𝓁, _}
+png-numbers32 = record {
+  loop-n = λ now. now.out.old ++ specs.numbers32 now.n-iterator ≡ now.args.out.old ++ specs.numbers32 now.list.now;
+}
+
+abbrev pub png-looks {𝓁} : png-looks-given {𝓁, _}
+png-looks = record {
+  loop-it = λ now. (now.out.old ++ specs.png.looks now.iphone now.it-iterator ≡ now.args.out.old ++ specs.png.looks now.iphone now.list.now) × ((least : ℕ) × specs.png.AreLooks least now.it-iterator);
+}
+
+abbrev pub png-frames {𝓁} : png-frames-given {𝓁, _}
+png-frames = record {
+  loop-it = λ now. (now.out.old ++ specs.png.frames now.it-iterator now.n ≡ now.args.out.old ++ specs.png.frames now.list.now now.from) × (now.n + 2 * length now.it-iterator ≤ 2000001);
+}
+
+abbrev pub png-size {𝓁} : png-size-given {𝓁, _}
+png-size = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub png-control_of {𝓁} : png-control_of-given {𝓁, _}
+png-control_of = record {
+  halves = λ now. ⊤;
+}
+
+abbrev pub png-key_of {𝓁} : png-key_of-given {𝓁, _}
+png-key_of = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub png-forget {𝓁} : png-forget-given {𝓁, _}
+png-forget = record {
+  loop-i = λ now. ⊤;
+  loop-i-2 = λ now. ⊤;
+}
+
+abbrev pub png-read {𝓁} : png-read-given {𝓁, _}
+png-read = record {
+  chunks = λ now. ⊤;
+  chunks-measure = λ now. length now.d - now.from;
+  loop-frame = λ now. ⊤;
+}
+
+abbrev pub png_colours-mark {𝓁} : png_colours-mark-given {𝓁, _}
+png_colours-mark = record {
+  loop-b = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub png_colours-rows {𝓁} : png_colours-rows-given {𝓁, _}
+png_colours-rows = record {
+  loop-_i = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub png_colours-mark_all {𝓁} : png_colours-mark_all-given {𝓁, _}
+png_colours-mark_all = record {
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub tiff-is_choice {𝓁} : tiff-is_choice-given {𝓁, _}
+tiff-is_choice = record {
+  choices = λ now. specs.tiff.is_choice now.tag now.n now.rest.now ≡ specs.tiff.is_choice now.tag now.n specs.tiff.choices;
+  choices-measure = λ now. length now.rest;
+}
+
+abbrev pub tiff-are_numbers {𝓁} : tiff-are_numbers-given {𝓁, _}
+tiff-are_numbers = record {
+  loop-n = λ now. specs.tiff.AreNumbers now.which now.n-iterator → specs.tiff.AreNumbers now.which now.list.now;
+}
+
+abbrev pub tiff-are_fields {𝓁} : tiff-are_fields-given {𝓁, _}
+tiff-are_fields = record {
+  loop-it = λ now. specs.tiff.AreFields now.least now.it-iterator → specs.tiff.AreFields 0 now.list.now;
+}
+
+abbrev pub tiff-are_below {𝓁} : tiff-are_below-given {𝓁, _}
+tiff-are_below = record {
+  loop-n = λ now. specs.tiff.AreBelow now.limit now.n-iterator → specs.tiff.AreBelow now.limit now.list.now;
+}
+
+abbrev pub tiff-are_pages {𝓁} : tiff-are_pages-given {𝓁, _}
+tiff-are_pages = record {
+  loop-it = λ now. specs.tiff.ArePages now.it-iterator now.count → specs.tiff.ArePages now.list.now now.count;
+}
+
+abbrev pub tiff-are_pieces {𝓁} : tiff-are_pieces-given {𝓁, _}
+tiff-are_pieces = record {
+  loop-it = λ now. specs.tiff.ArePieces now.it-iterator → specs.tiff.ArePieces now.list.now;
+}
+
+abbrev pub tiff-chosen_by {𝓁} : tiff-chosen_by-given {𝓁, _}
+tiff-chosen_by = record {
+  loop-n = λ now. specs.tiff.chosen_by now.n-iterator now.shown ≡ specs.tiff.chosen_by now.parts.now now.args.shown;
+}
+
+abbrev pub tiff-are_shown {𝓁} : tiff-are_shown-given {𝓁, _}
+tiff-are_shown = record {
+  loop-p = λ now. specs.tiff.shown now.p-iterator now.shown ≡ specs.tiff.shown now.it.now.pages (specs.jpeg.none (length now.it.now.pieces));
+}
+
+abbrev pub tiff-numbers {𝓁} : tiff-numbers-given {𝓁, _}
+tiff-numbers = record {
+  loop-n = λ now. now.out ++ specs.tiff.numbers now.kind now.n-iterator now.big ≡ specs.tiff.numbers now.kind now.list.now now.big;
+}
+
+abbrev pub tiff-times {𝓁} : tiff-times-given {𝓁, _}
+tiff-times = record {
+  loop-_i = λ now. now.out ++ specs.tiff.times (now._i-end - now._i) now.v.now ≡ specs.tiff.times now.samples now.v.now;
+}
+
+abbrev pub tiff-between {𝓁} : tiff-between-given {𝓁, _}
+tiff-between = record {
+  loop-it = λ now. (now.out.old ++ specs.tiff.between now.it-iterator now.page.now.samples now.from now.to now.big ≡ now.args.out.old ++ specs.tiff.between now.page.now.fields now.page.now.samples now.from now.to now.big) × specs.tiff.AreFields now.least now.it-iterator;
+}
+
+abbrev pub tiff-chosen {𝓁} : tiff-chosen-given {𝓁, _}
+tiff-chosen = record {
+  loop-n = λ now. now.out ++ specs.tiff.chosen now.list.now now.n-iterator now.big ≡ specs.tiff.chosen now.list.now now.parts.now now.big;
+}
+
+abbrev pub tiff-value {𝓁} : tiff-value-given {𝓁, _}
+tiff-value = record {
+  loop-_i = λ now. now.out.old ++ specs.tiff.zeros (now._i-end - now._i) ≡ now.args.out.old ++ (now.v.now ++ specs.tiff.zeros (4 - length now.v.now));
+}
+
+abbrev pub tiff-rows {𝓁} : tiff-rows-given {𝓁, _}
+tiff-rows = record {
+  loop-it = λ now. (now.fields ++ specs.tiff.rows now.it-iterator (length now.out.old + 8) now.big ≡ specs.tiff.rows now.list.now (length now.args.out.old + 8) now.big) × (now.out.old ++ specs.tiff.values now.it-iterator ≡ now.args.out.old ++ specs.tiff.values now.list.now);
+}
+
+abbrev pub tiff-pieces {𝓁} : tiff-pieces-given {𝓁, _}
+tiff-pieces = record {
+  loop-it = λ now. (now.out.old ++ specs.tiff.pieces now.it-iterator ≡ now.args.out.old ++ specs.tiff.pieces now.list.now) × (now.places.old ++ specs.tiff.places now.it-iterator (length now.out.old + 8) ≡ now.args.places.old ++ specs.tiff.places now.list.now (length now.args.out.old + 8)) × (now.sizes.old ++ specs.tiff.sizes now.it-iterator ≡ now.args.sizes.old ++ specs.tiff.sizes now.list.now) × specs.tiff.ArePieces now.it-iterator;
+}
+
+abbrev pub tiff-pages {𝓁} : tiff-pages-given {𝓁, _}
+tiff-pages = record {
+  loop-p = λ now. (specs.tiff.pages now.p-iterator now.out now.next now.places.now now.sizes.now now.about.now now.it.now.big ≡ specs.tiff.pages now.it.now.pages now.args.out 0 now.places.now now.sizes.now now.about.now now.it.now.big) × (now.left ≡ length now.p-iterator) × specs.tiff.ArePages now.p-iterator (length now.it.now.pieces);
+}
+
+abbrev pub tiff_fax-enter {𝓁} : tiff_fax-enter-given {𝓁, _}
+tiff_fax-enter = record {
+  loop-len = λ now. now.n + length now.len-iterator ≤ 182;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub tiff_fax-run {𝓁} : tiff_fax-run-given {𝓁, _}
+tiff_fax-run = record {
+  codes = λ now. (now.from.pos ≤ now.now.pos) × ((now.now.pos ≤ now.it.end + 16) ⊎ (now.now.pos ≡ now.from.pos));
+  codes-measure = λ now. now.it.end - now.now.pos;
+}
+
+abbrev pub tiff_fax-plain {𝓁} : tiff_fax-plain-given {𝓁, _}
+tiff_fax-plain = record {
+  runs = λ now. now.from ≤ now.now.pos;
+  runs-measure = λ now. now.it.end - now.now.pos;
+}
+
+abbrev pub tiff_fax-compared {𝓁} : tiff_fax-compared-given {𝓁, _}
+tiff_fax-compared = record {
+  modes = λ now. now.from ≤ now.now.pos;
+  modes-measure = λ now. now.it.end - now.now.pos;
+  above = λ now. ⊤;
+  above-measure = λ now. length now.above - now.n;
+  loop-i = λ now. now.at ≤ now.now.pos;
+}
+
+abbrev pub tiff_fax-mark_end {𝓁} : tiff_fax-mark_end-given {𝓁, _}
+tiff_fax-mark_end = record {
+  zeros = λ now. now.from ≤ now.pos;
+  zeros-measure = λ now. now.it.end - now.pos;
+  count = λ now. ⊤;
+  count-measure = λ now. 13 - now.zeros;
+}
+
+abbrev pub tiff_fax-only_rows {𝓁} : tiff_fax-only_rows-given {𝓁, _}
+tiff_fax-only_rows = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub tiff_read-impl-Pieces-find {𝓁} : tiff_read-impl-Pieces-find-given {𝓁, _}
+tiff_read-impl-Pieces-find = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub tiff_read-raws {𝓁} : tiff_read-raws-given {𝓁, _}
+tiff_read-raws = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub tiff_read-is_used {𝓁} : tiff_read-is_used-given {𝓁, _}
+tiff_read-is_used = record {
+  loop-which = λ now. ⊤;
+}
+
+abbrev pub tiff_read-get {𝓁} : tiff_read-get-given {𝓁, _}
+tiff_read-get = record {
+  loop-it = λ now. ⊤;
+}
+
+abbrev pub tiff_read-numbers {𝓁} : tiff_read-numbers-given {𝓁, _}
+tiff_read-numbers = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub tiff_read-small_fractions {𝓁} : tiff_read-small_fractions-given {𝓁, _}
+tiff_read-small_fractions = record {
+  fractions = λ now. ⊤;
+  fractions-measure = λ now. length now.rest;
+  halves = λ now. ⊤;
+  halves-measure = λ now. now.a + now.b;
+}
+
+abbrev pub tiff_read-are_same {𝓁} : tiff_read-are_same-given {𝓁, _}
+tiff_read-are_same = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub tiff_read-lightness {𝓁} : tiff_read-lightness-given {𝓁, _}
+tiff_read-lightness = record {
+  loop-one = λ now. ⊤;
+}
+
+abbrev pub tiff_read-levels {𝓁} : tiff_read-levels-given {𝓁, _}
+tiff_read-levels = record {
+  levels = λ now. ⊤;
+  levels-measure = λ now. length now.rest;
+}
+
+abbrev pub tiff_read-fields {𝓁} : tiff_read-fields-given {𝓁, _}
+tiff_read-fields = record {
+  loop-which = λ now. ⊤;
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub tiff_read-how {𝓁} : tiff_read-how-given {𝓁, _}
+tiff_read-how = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub tiff_read-parts {𝓁} : tiff_read-parts-given {𝓁, _}
+tiff_read-parts = record {
+  loop-n = λ now. ⊤;
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub tiff_read-read {𝓁} : tiff_read-read-given {𝓁, _}
+tiff_read-read = record {
+  pages = λ now. length now.seen ≤ 10000;
+  pages-measure = λ now. 10000 - length now.seen;
+  loop-list = λ now. ⊤;
+  loop-list-2 = λ now. ⊤;
+}
+
+abbrev pub tiff_strips-runs {𝓁} : tiff_strips-runs-given {𝓁, _}
+tiff_strips-runs = record {
+  runs = λ now. ⊤;
+  runs-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub tiff_strips-lzw_end {𝓁} : tiff_strips-lzw_end-given {𝓁, _}
+tiff_strips-lzw_end = record {
+  codes = λ now. (9 ≤ now.width) × (now.width ≤ 12) × (now.pos ≤ now.end);
+  codes-measure = λ now. now.end - now.pos;
+}
+
+abbrev pub tiff_strips-frame {𝓁} : tiff_strips-frame-given {𝓁, _}
+tiff_strips-frame = record {
+  loop-i = λ now. ⊤;
+  blocks = λ now. ⊤;
+  blocks-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub tiff_strips-turned {𝓁} : tiff_strips-turned-given {𝓁, _}
+tiff_strips-turned = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub tiff_strips-impl-Shape-needed {𝓁} : tiff_strips-impl-Shape-needed-given {𝓁, _}
+tiff_strips-impl-Shape-needed = record {
+  loop-more = λ now. ⊤;
+}
+
+abbrev pub webp-are_parts {𝓁} : webp-are_parts-given {𝓁, _}
+webp-are_parts = record {
+  loop-it = λ now. specs.webp.AreParts now.it-iterator → specs.webp.AreParts now.list.now;
+}
+
+abbrev pub webp-are_frames {𝓁} : webp-are_frames-given {𝓁, _}
+webp-are_frames = record {
+  loop-it = λ now. specs.webp.AreFrames now.width now.height now.it-iterator → specs.webp.AreFrames now.width now.height now.list.now;
+}
+
+abbrev pub webp-lengths {𝓁} : webp-lengths-given {𝓁, _}
+webp-lengths = record {
+  parts = λ now. now.out.old ++ specs.webp.lengths now.rest.now ≡ now.args.out.old ++ specs.webp.lengths now.list.now;
+  parts-measure = λ now. length now.rest;
+}
+
+abbrev pub webp-parts {𝓁} : webp-parts-given {𝓁, _}
+webp-parts = record {
+  loop-it = λ now. now.out.old ++ specs.webp.parts now.it-iterator ≡ now.args.out.old ++ specs.webp.parts now.list.now;
+}
+
+abbrev pub webp-moving {𝓁} : webp-moving-given {𝓁, _}
+webp-moving = record {
+  loop-it = λ now. (now.out.old ++ specs.webp.moving now.it-iterator ≡ now.args.out.old ++ specs.webp.moving now.list.now) × specs.webp.AreFrames now.width now.height now.it-iterator;
+}
+
+abbrev pub webp-still {𝓁} : webp-still-given {𝓁, _}
+webp-still = record {
+  loop-it = λ now. (now.out.old ++ specs.webp.still now.it-iterator ≡ now.args.out.old ++ specs.webp.still now.list.now) × specs.webp.AreFrames now.width now.height now.it-iterator;
+}
+
+abbrev pub webp-read_lossy {𝓁} : webp-read_lossy-given {𝓁, _}
+webp-read_lossy = record {
+  loop-pixels = λ now. ⊤;
+}
+
+abbrev pub webp-frame_of {𝓁} : webp-frame_of-given {𝓁, _}
+webp-frame_of = record {
+  chunks = λ now. ⊤;
+  chunks-measure = λ now. length now.v - now.from;
+}
+
+abbrev pub webp-read {𝓁} : webp-read-given {𝓁, _}
+webp-read = record {
+  chunks = λ now. ⊤;
+  chunks-measure = λ now. length now.d - now.from;
+}
+
+abbrev pub webp_codes-impl-Bits-a-fill {𝓁} : webp_codes-impl-Bits-a-fill-given {𝓁, _}
+webp_codes-impl-Bits-a-fill = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub webp_codes-reversed {𝓁} : webp_codes-reversed-given {𝓁, _}
+webp_codes-reversed = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub webp_codes-code_of {𝓁} : webp_codes-code_of-given {𝓁, _}
+webp_codes-code_of = record {
+  loop-l = λ now. ⊤;
+  loop-l-2 = λ now. ⊤;
+  loop-l-3 = λ now. ⊤;
+}
+
+abbrev pub webp_codes-fill {𝓁} : webp_codes-fill-given {𝓁, _}
+webp_codes-fill = record {
+  places = λ now. ⊤;
+  places-measure = λ now. now.end - now.i;
+}
+
+abbrev pub webp_codes-lengths {𝓁} : webp_codes-lengths-given {𝓁, _}
+webp_codes-lengths = record {
+  loop-i = λ now. ⊤;
+  lengths = λ now. ⊤;
+  lengths-measure = λ now. now.size - length now.out;
+}
+
+abbrev pub webp_codes-pixels {𝓁} : webp_codes-pixels-given {𝓁, _}
+webp_codes-pixels = record {
+  pixels = λ now. ⊤;
+  pixels-measure = λ now. now.count - length now.out;
+}
+
+abbrev pub webp_codes-repeat {𝓁} : webp_codes-repeat-given {𝓁, _}
+webp_codes-repeat = record {
+  loop-_i = λ now. length now.out.old + (now._i-end - now._i) ≡ length now.args.out.old + now.count;
+}
+
+abbrev pub webp_codes-changes {𝓁} : webp_codes-changes-given {𝓁, _}
+webp_codes-changes = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub webp_codes-tiles {𝓁} : webp_codes-tiles-given {𝓁, _}
+webp_codes-tiles = record {
+  loop-has_use = λ now. ⊤;
+}
+
+abbrev pub webp_codes-numbered {𝓁} : webp_codes-numbered-given {𝓁, _}
+webp_codes-numbered = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub webp_codes-is_flat {𝓁} : webp_codes-is_flat-given {𝓁, _}
+webp_codes-is_flat = record {
+  loop-it = λ now. ⊤;
+}
+
+abbrev pub webp_codes-follow {𝓁} : webp_codes-follow-given {𝓁, _}
+webp_codes-follow = record {
+  pixels = λ now. ⊤;
+  pixels-measure = λ now. now.pixels - now.done;
+}
+
+abbrev pub webp_codes-all {𝓁} : webp_codes-all-given {𝓁, _}
+webp_codes-all = record {
+  loop-it = λ now. ⊤;
+}
+
+abbrev pub webp_lossy-less {𝓁} : webp_lossy-less-given {𝓁, _}
+webp_lossy-less = record {
+  bytes = λ now. now.n ≤ 255;
+  bytes-measure = λ now. now.i;
+}
+
+abbrev pub webp_lossy-impl-Writer-put {𝓁} : webp_lossy-impl-Writer-put-given {𝓁, _}
+webp_lossy-impl-Writer-put = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub webp_lossy-impl-Writer-carry {𝓁} : webp_lossy-impl-Writer-carry-given {𝓁, _}
+webp_lossy-impl-Writer-carry = record {
+  bytes = λ now. ⊤;
+  bytes-measure = λ now. now.i;
+}
+
+abbrev pub webp_lossy-impl-First-a-number {𝓁} : webp_lossy-impl-First-a-number-given {𝓁, _}
+webp_lossy-impl-First-a-number = record {
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub webp_lossy-impl-First-a-again {𝓁} : webp_lossy-impl-First-a-again-given {𝓁, _}
+webp_lossy-impl-First-a-again = record {
+  loop-i = λ now. ⊤;
+  loop-_i = λ now. ⊤;
+}
+
+abbrev pub webp_lossy-segments {𝓁} : webp_lossy-segments-given {𝓁, _}
+webp_lossy-segments = record {
+  loop-i = λ now. ⊤;
+  loop-k = λ now. ⊤;
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub webp_lossy-setup {𝓁} : webp_lossy-setup-given {𝓁, _}
+webp_lossy-setup = record {
+  loop-i = λ now. ⊤;
+  loop-_k = λ now. ⊤;
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub webp_lossy-block {𝓁} : webp_lossy-block-given {𝓁, _}
+webp_lossy-block = record {
+  loop-it = λ now. ⊤;
+  loop-y = λ now. ⊤;
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub webp_lossy-large {𝓁} : webp_lossy-large-given {𝓁, _}
+webp_lossy-large = record {
+  loop-no = λ now. ⊤;
+}
+
+abbrev pub webp_lossy-numbers {𝓁} : webp_lossy-numbers-given {𝓁, _}
+webp_lossy-numbers = record {
+  numbers = λ now. now.p ≤ 1056;
+  numbers-measure = λ now. 16 - now.i;
+  zeros = λ now. (now.i < 16) × (now.i-initial ≤ now.i) × (now.p ≤ 1056);
+  zeros-measure = λ now. 16 - now.i;
+}
+
+abbrev pub webp_lossy-square {𝓁} : webp_lossy-square-given {𝓁, _}
+webp_lossy-square = record {
+  loop-y = λ now. ⊤;
+  loop-x = λ now. ⊤;
+}
+
+abbrev pub webp_lossy-split {𝓁} : webp_lossy-split-given {𝓁, _}
+webp_lossy-split = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub webp_lossy-blocks {𝓁} : webp_lossy-blocks-given {𝓁, _}
+webp_lossy-blocks = record {
+  loop-_y = λ now. ⊤;
+  loop-four = λ now. ⊤;
+}
+
+abbrev pub webp_lossy-lossy {𝓁} : webp_lossy-lossy-given {𝓁, _}
+webp_lossy-lossy = record {
+  loop-v = λ now. ⊤;
+  loop-y = λ now. ⊤;
+  loop-i = λ now. ⊤;
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub webp_lossy-line {𝓁} : webp_lossy-line-given {𝓁, _}
+webp_lossy-line = record {
+  loop-kind = λ now. ⊤;
+}
+
+abbrev pub webp_pixels-is_empty {𝓁} : webp_pixels-is_empty-given {𝓁, _}
+webp_pixels-is_empty = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub webp_pixels-is_plain {𝓁} : webp_pixels-is_plain-given {𝓁, _}
+webp_pixels-is_plain = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub webp_pixels-are_only {𝓁} : webp_pixels-are_only-given {𝓁, _}
+webp_pixels-are_only = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub webp_pixels-apart {𝓁} : webp_pixels-apart-given {𝓁, _}
+webp_pixels-apart = record {
+  loop-i = λ now. now.all ≤ 256 * now.i;
+}
+
+abbrev pub webp_pixels-beyond {𝓁} : webp_pixels-beyond-given {𝓁, _}
+webp_pixels-beyond = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub webp_pixels-unguessed {𝓁} : webp_pixels-unguessed-given {𝓁, _}
+webp_pixels-unguessed = record {
+  loop-i = λ now. ⊤;
+}
+
+abbrev pub webp_pixels-with_green {𝓁} : webp_pixels-with_green-given {𝓁, _}
+webp_pixels-with_green = record {
+  loop-n = λ now. ⊤;
+}
+
+abbrev pub webp_pixels-are_used {𝓁} : webp_pixels-are_used-given {𝓁, _}
+webp_pixels-are_used = record {
+  loop-n = λ now. ⊤;
+  loop-_i = λ now. ⊤;
+  loop-n-2 = λ now. ⊤;
+}
+
+abbrev pub webp_pixels-is_all_seen {𝓁} : webp_pixels-is_all_seen-given {𝓁, _}
+webp_pixels-is_all_seen = record {
+  changes = λ now. ⊤;
+  changes-measure = λ now. length now.changes;
+}

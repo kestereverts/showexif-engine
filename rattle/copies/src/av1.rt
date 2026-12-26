@@ -1,0 +1,661 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! AV1, the code of AVIF files: what a decoder has to know before it can read a picture. A file has it in a header before
+//! the picture and once more in short around it. Here it is a few numbers, from which both are written anew.
+
+use crate::bits::{Bits, ended, fixed, flag};
+use crate::fail::{Read, damaged, no_picture, or_damaged, unknown};
+use base::bytes::{at, copy, exact};
+use base::write::{add, add8};
+
+/// A `sequence_header_obu`.
+#[derive(Drop)]
+pub struct Av1 {
+    pub profile: u8,
+    /// Whether it is one picture, and whether its headers are the short ones for that.
+    pub still: bool,
+    pub reduced: bool,
+    /// How many layers there are, and whether one can choose to show fewer of them. Nearly all pictures have one.
+    pub layers: u8,
+    pub choice: bool,
+    /// How much a decoder has to be able to do.
+    pub level: u8,
+    pub high: bool,
+    /// How many bits a width and a height take, less 1.
+    pub width_bits: u8,
+    pub height_bits: u8,
+    /// Less 1.
+    pub width: u32,
+    pub height: u32,
+    /// What a picture may use, each by its name in the standard, less `enable_`.
+    pub large: bool,
+    pub filter_intra: bool,
+    pub edge_filter: bool,
+    pub interintra: bool,
+    pub masked: bool,
+    pub warped: bool,
+    pub dual: bool,
+    /// Bits of the number of a picture, or 0 if it has none.
+    pub order: u8,
+    pub joint: bool,
+    pub motion: bool,
+    /// 0 for never, 1 for always, and 2 if each picture says so.
+    pub screen: u8,
+    pub whole: u8,
+    pub superres: bool,
+    pub cdef: bool,
+    pub restoration: bool,
+    pub paint: Paint,
+    pub grain: bool,
+}
+/// The coded data of one layer: in one piece, or its header and all its tiles.
+#[derive(Drop)]
+pub enum Frame {
+    Whole(Vec<u8>),
+    Split(Vec<u8>, Vec<u8>),
+}
+/// The colours: a `color_config`.
+#[derive(Clone, Copy)]
+pub struct Paint {
+    /// Whether numbers have 10 bits, or even 12.
+    pub ten: bool,
+    pub twelve: bool,
+    pub grey: bool,
+    /// Registered numbers for the colours, the light and the matrix.
+    pub primaries: u8,
+    pub light: u8,
+    pub matrix: u8,
+    pub full: bool,
+    /// Whether there is a colour for every second pixel in a row, and in every second row.
+    pub narrow: bool,
+    pub low: bool,
+    pub place: u8,
+    pub separate: bool,
+}
+
+// ---------------------------------------------------------------- whether it is sound
+
+/// So many layers at most, each once. The header of a picture alone never has many bytes.
+pub(crate) fn are_frames(layers: u8, list: &[Frame]) -> bool
+    ensures { result ≡ true → specs.av1.AreFrames layers list.now }
+{
+    // inv: specs.av1.AreHeaders .it-iterator → specs.av1.AreHeaders .list.now
+    for it in list {
+        if let Frame::Split(header, _) = it {
+            if header.len() > 256 {
+                return false;
+            }
+        }
+    }
+    !list.is_empty() && list.len() <= layers as usize
+}
+pub(crate) fn is_sound(it: &Av1) -> bool
+    ensures { result ≡ true → specs.av1.IsSound it.now }
+{
+    it.profile <= 2
+        && it.layers >= 1
+        && it.layers <= 4
+        && it.level <= 31
+        && it.width_bits <= 15
+        && it.height_bits <= 15
+        && it.width <= 65535
+        && it.height <= 65535
+        && it.order <= 8
+        && it.screen <= 2
+        && it.whole <= 2
+        && it.paint.primaries <= 22
+        && it.paint.light <= 18
+        && it.paint.matrix <= 17
+        && it.paint.place <= 2
+}
+
+/// Whether a picture of this size is what these settings are for. `more` is how much larger the coded one may be. Layers can
+/// be smaller than the largest one.
+pub(crate) fn is_size(it: &Av1, size: (u32, u32), more: u32) -> bool
+    requires { specs.av1.IsSound it.now × (more ≤ 1000) }
+    ensures { result ≡ true → specs.av1.IsSize it.now size more }
+{
+    let (width, height) = (it.width + 1, it.height + 1);
+    if size.0 > width || size.1 > height {
+        return false;
+    }
+    it.layers > 1 || (width <= size.0 + more && height <= size.1 + more)
+}
+
+// ---------------------------------------------------------------- writing
+
+/// Which layers belong to one choice: the last of them has a bit for each from 0 up to it.
+fn mask(layers: u8) -> u64
+    ensures { result ≡ specs.av1.mask layers }
+{
+    match layers {
+        0 | 1 => 0,
+        2 => 769,
+        3 => 1793,
+        _ => 3841,
+    }
+}
+fn is_high(it: &Av1) -> bool
+    ensures { result ≡ specs.av1.is_high it.now }
+{
+    it.high && it.level > 7
+}
+fn point(out: &mut Vec<u8>, it: &Av1, mask: u64)
+    ensures { out.new ≡ out.old ++ specs.av1.point it.now mask }
+{
+    fixed(out, 12, mask);
+    fixed(out, 5, it.level as u64);
+    if it.level > 7 {
+        flag(out, it.high);
+    }
+}
+/// All choices, from the most layers to one.
+fn points(out: &mut Vec<u8>, it: &Av1)
+    ensures { out.new ≡ out.old ++ specs.av1.points it.now }
+{
+    let count: u8 = if it.choice && it.layers > 1 && it.layers <= 4 { it.layers } else { 1 };
+    fixed(out, 5, (count - 1) as u64);
+    point(out, it, mask(it.layers));
+    if count > 3 {
+        point(out, it, 1793);
+    }
+    if count > 2 {
+        point(out, it, 769);
+    }
+    if count > 1 {
+        point(out, it, 257);
+    }
+}
+/// Which pictures this is about. There are no times.
+fn start(out: &mut Vec<u8>, it: &Av1)
+    ensures { out.new ≡ out.old ++ specs.av1.start it.now }
+{
+    fixed(out, 3, it.profile as u64);
+    flag(out, it.still);
+    flag(out, it.reduced);
+    if it.reduced {
+        fixed(out, 5, it.level as u64);
+    } else {
+        fixed(out, 2, 0);
+        points(out, it);
+    }
+}
+fn size(out: &mut Vec<u8>, it: &Av1)
+    ensures { out.new ≡ out.old ++ specs.av1.size it.now }
+{
+    fixed(out, 4, it.width_bits as u64);
+    fixed(out, 4, it.height_bits as u64);
+    fixed(out, it.width_bits as usize % 16 + 1, it.width as u64);
+    fixed(out, it.height_bits as usize % 16 + 1, it.height as u64);
+    if !it.reduced {
+        flag(out, false);
+    }
+}
+fn choices(out: &mut Vec<u8>, it: &Av1)
+    ensures { out.new ≡ out.old ++ specs.av1.choices it.now }
+{
+    if it.screen == 2 {
+        flag(out, true);
+    } else {
+        flag(out, false);
+        flag(out, it.screen > 0);
+    }
+    if it.screen > 0 {
+        if it.whole == 2 {
+            flag(out, true);
+        } else {
+            flag(out, false);
+            flag(out, it.whole > 0);
+        }
+    }
+}
+fn layers(out: &mut Vec<u8>, it: &Av1)
+    ensures { out.new ≡ out.old ++ specs.av1.layers it.now }
+{
+    flag(out, it.interintra);
+    flag(out, it.masked);
+    flag(out, it.warped);
+    flag(out, it.dual);
+    flag(out, it.order > 0);
+    if it.order > 0 {
+        flag(out, it.joint);
+        flag(out, it.motion);
+    }
+    choices(out, it);
+    if it.order > 0 {
+        fixed(out, 3, (it.order - 1) as u64);
+    }
+}
+fn tools(out: &mut Vec<u8>, it: &Av1)
+    ensures { out.new ≡ out.old ++ specs.av1.tools it.now }
+{
+    flag(out, it.large);
+    flag(out, it.filter_intra);
+    flag(out, it.edge_filter);
+    if !it.reduced {
+        layers(out, it);
+    }
+    flag(out, it.superres);
+    flag(out, it.cdef);
+    flag(out, it.restoration);
+}
+/// Colours that aren't stored as a brightness and two differences.
+fn is_direct(it: Paint) -> bool
+    ensures { result ≡ specs.av1.is_direct it }
+{
+    it.primaries == 1 && it.light == 13 && it.matrix == 0
+}
+fn colours(out: &mut Vec<u8>, profile: u8, it: Paint)
+    ensures { out.new ≡ out.old ++ specs.av1.colours profile it }
+{
+    if it.grey {
+        flag(out, it.full);
+        return;
+    }
+    if !is_direct(it) {
+        flag(out, it.full);
+        if profile == 2 && it.twelve {
+            flag(out, it.narrow);
+            if it.narrow {
+                flag(out, it.low);
+            }
+        }
+        if it.narrow && it.low {
+            fixed(out, 2, it.place as u64);
+        }
+    }
+    flag(out, it.separate);
+}
+fn paint(out: &mut Vec<u8>, profile: u8, it: Paint)
+    ensures { out.new ≡ out.old ++ specs.av1.paint profile it }
+{
+    flag(out, it.ten);
+    if profile == 2 && it.ten {
+        flag(out, it.twelve);
+    }
+    if profile != 1 {
+        flag(out, it.grey);
+    }
+    flag(out, true);
+    fixed(out, 8, it.primaries as u64);
+    fixed(out, 8, it.light as u64);
+    fixed(out, 8, it.matrix as u64);
+    colours(out, profile, it);
+}
+/// A size, with seven bits in each byte, the smallest first. Ten bytes are enough for any.
+fn long(out: &mut Vec<u8>, limit: usize, n: usize)
+    ensures { out.new ≡ out.old ++ specs.av1.long limit n }
+{
+    let mut left = n;
+    // inv: .out.old ++ specs.av1.long (._i-end - ._i) .left ≡ .args.out.old ++ specs.av1.long .limit .n
+    for _i in 0..limit {
+        if left < 128 {
+            add8(out, left as u8);
+            return;
+        }
+        add8(out, (left % 128) as u8 + 128);
+        left /= 128;
+    }
+}
+/// The header that stands before a picture.
+pub(crate) fn header(out: &mut Vec<u8>, it: &Av1)
+    ensures { out.new ≡ out.old ++ specs.av1.header it.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    start(&mut v, it);
+    size(&mut v, it);
+    tools(&mut v, it);
+    paint(&mut v, it.profile, it.paint);
+    flag(&mut v, it.grain);
+    let v = ended(&v);
+    add8(out, 10);
+    long(out, 10, v.len());
+    add(out, &v);
+}
+/// What the file says about the picture.
+pub(crate) fn settings(it: &Av1) -> Vec<u8>
+    ensures { result ≡ specs.av1.settings it.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    fixed(&mut v, 8, 0x81);
+    fixed(&mut v, 3, it.profile as u64);
+    fixed(&mut v, 5, it.level as u64);
+    flag(&mut v, is_high(it));
+    flag(&mut v, it.paint.ten);
+    flag(&mut v, it.paint.twelve);
+    flag(&mut v, it.paint.grey);
+    flag(&mut v, it.paint.narrow);
+    flag(&mut v, it.paint.low);
+    fixed(&mut v, 2, it.paint.place as u64);
+    fixed(&mut v, 8, 0);
+    crate::bits::bytes(&v)
+}
+/// A part of a picture. All layers but the first have their number in it.
+fn piece(out: &mut Vec<u8>, kind: u8, layer: u8, pixels: &[u8])
+    requires { (kind ≤ 15) × (layer ≤ 3) }
+    ensures { out.new ≡ out.old ++ specs.av1.piece kind layer pixels.now }
+{
+    if layer == 0 {
+        add8(out, kind * 8 + 2);
+    } else {
+        add(out, &[kind * 8 + 6, layer * 8]);
+    }
+    long(out, 10, pixels.len());
+    add(out, pixels);
+}
+fn frame(out: &mut Vec<u8>, layer: u8, it: &Frame)
+    requires { layer ≤ 3 }
+    ensures { out.new ≡ out.old ++ specs.av1.frame layer it.now }
+{
+    match it {
+        Frame::Whole(pixels) => piece(out, 6, layer, pixels),
+        Frame::Split(header, pixels) => {
+            piece(out, 3, layer, header);
+            piece(out, 4, layer, pixels);
+        }
+    }
+}
+fn frames(out: &mut Vec<u8>, list: &[Frame])
+    requires { length list.now ≤ 4 }
+    ensures { out.new ≡ out.old ++ specs.av1.frames 0 list.now }
+{
+    let mut n: u8 = 0;
+    // inv: (.out.old ++ specs.av1.frames .n .it-iterator ≡ .args.out.old ++ specs.av1.frames 0 .list.now)
+    //      × (.n + length .it-iterator ≤ 4)
+    for it in list {
+        frame(out, n, it);
+        n += 1;
+    }
+}
+/// A picture: its header, and then its layers.
+pub(crate) fn whole(it: &Av1, list: &[Frame]) -> Vec<u8>
+    requires { length list.now ≤ 4 }
+    ensures { result ≡ specs.av1.whole it.now list.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    header(&mut out, it);
+    frames(&mut out, list);
+    out
+}
+
+// ---------------------------------------------------------------- reading
+
+/// The masks of all choices, and the level of the first one, which is that of all.
+fn points_of(b: &mut Bits, it: &mut Av1) -> Option<Vec<u32>> {
+    let delays = b.flag()?;
+    let count = b.fixed(5)?;
+    let mut out: Vec<u32> = Vec::new();
+    for i in 0..=count {
+        out.push(b.fixed(12)?);
+        let level = b.small(5)?;
+        let high = level > 7 && b.flag()?;
+        if i == 0 {
+            it.level = level;
+            it.high = high;
+        }
+        if delays && b.flag()? {
+            b.skip(4)?;
+        }
+    }
+    Some(out)
+}
+/// How many layers these masks are for, and whether there is a choice. None if they aren't all from 0 up to some number.
+fn layers_in(masks: &[u32]) -> Option<(u8, bool)> {
+    let first = *masks.first()?;
+    let layers: u8 = match first {
+        0 | 257 => 1,
+        769 => 2,
+        1793 => 3,
+        3841 => 4,
+        _ => return None,
+    };
+    if masks.len() == 1 {
+        return Some((layers, false));
+    }
+    if masks.len() != layers as usize {
+        return None;
+    }
+    let mut n = layers;
+    for &m in masks {
+        if m as u64 != (if n == 1 { 257 } else { mask(n) }) {
+            return None;
+        }
+        n = n.checked_sub(1)?;
+    }
+    Some((layers, true))
+}
+/// How often pictures of a film come. If that decides how the pictures are read, this gives none.
+fn skip_times(b: &mut Bits) -> Option<()> {
+    if !b.flag()? {
+        return Some(());
+    }
+    b.skip(64)?;
+    if b.flag()? {
+        b.golomb()?;
+    }
+    if b.flag()? { None } else { Some(()) }
+}
+fn choice_of(b: &mut Bits) -> Option<u8> {
+    if b.flag()? { Some(2) } else { b.small(1) }
+}
+fn layers_of(b: &mut Bits, it: &mut Av1) -> Option<()> {
+    it.interintra = b.flag()?;
+    it.masked = b.flag()?;
+    it.warped = b.flag()?;
+    it.dual = b.flag()?;
+    let ordered = b.flag()?;
+    if ordered {
+        it.joint = b.flag()?;
+        it.motion = b.flag()?;
+    }
+    it.screen = choice_of(b)?;
+    if it.screen > 0 {
+        it.whole = choice_of(b)?;
+    }
+    if ordered {
+        it.order = b.small(3)?.checked_add(1)?;
+    }
+    Some(())
+}
+fn paint_of(b: &mut Bits, profile: u8) -> Option<Paint> {
+    let ten = b.flag()?;
+    let twelve = profile == 2 && ten && b.flag()?;
+    let grey = profile != 1 && b.flag()?;
+    let (mut primaries, mut light, mut matrix) = (2, 2, 2);
+    if b.flag()? {
+        primaries = b.small(8)?;
+        light = b.small(8)?;
+        matrix = b.small(8)?;
+    }
+    let mut it = Paint { ten, twelve, grey, primaries, light, matrix, full: true, narrow: true, low: true, place: 0, separate: false };
+    if grey {
+        it.full = b.flag()?;
+        return Some(it);
+    }
+    if is_direct(it) {
+        it.narrow = false;
+        it.low = false;
+    } else {
+        it.full = b.flag()?;
+        if profile == 1 {
+            it.narrow = false;
+            it.low = false;
+        } else if profile == 2 {
+            it.narrow = !twelve || b.flag()?;
+            it.low = twelve && it.narrow && b.flag()?;
+        }
+        if it.narrow && it.low {
+            it.place = b.small(2)?;
+        }
+    }
+    it.separate = b.flag()?;
+    Some(it)
+}
+fn blank() -> Av1 {
+    let paint = Paint {
+        ten: false,
+        twelve: false,
+        grey: false,
+        primaries: 2,
+        light: 2,
+        matrix: 2,
+        full: false,
+        narrow: true,
+        low: true,
+        place: 0,
+        separate: false,
+    };
+    Av1 {
+        profile: 0,
+        still: false,
+        reduced: false,
+        layers: 1,
+        choice: false,
+        level: 0,
+        high: false,
+        width_bits: 0,
+        height_bits: 0,
+        width: 0,
+        height: 0,
+        large: false,
+        filter_intra: false,
+        edge_filter: false,
+        interintra: false,
+        masked: false,
+        warped: false,
+        dual: false,
+        order: 0,
+        joint: false,
+        motion: false,
+        screen: 2,
+        whole: 2,
+        superres: false,
+        cdef: false,
+        restoration: false,
+        paint,
+        grain: false,
+    }
+}
+/// The settings, and the masks of layers. None for a header that is cut short, or that has something that this doesn't know.
+fn read(d: &[u8]) -> Option<(Av1, Vec<u32>)> {
+    let mut b = Bits::of(base::bytes::copy(d));
+    let mut it = blank();
+    let mut masks: Vec<u32> = vec![0];
+    it.profile = b.small(3)?;
+    it.still = b.flag()?;
+    it.reduced = b.flag()?;
+    if it.reduced {
+        it.level = b.small(5)?;
+    } else {
+        skip_times(&mut b)?;
+        masks = points_of(&mut b, &mut it)?;
+    }
+    it.width_bits = b.small(4)?;
+    it.height_bits = b.small(4)?;
+    it.width = b.fixed((it.width_bits as usize).checked_add(1)?)?;
+    it.height = b.fixed((it.height_bits as usize).checked_add(1)?)?;
+    // Numbers for each picture, which only films that are sent have.
+    if !it.reduced && b.flag()? {
+        return None;
+    }
+    it.large = b.flag()?;
+    it.filter_intra = b.flag()?;
+    it.edge_filter = b.flag()?;
+    if !it.reduced {
+        layers_of(&mut b, &mut it)?;
+    }
+    it.superres = b.flag()?;
+    it.cdef = b.flag()?;
+    it.restoration = b.flag()?;
+    it.paint = paint_of(&mut b, it.profile)?;
+    it.grain = b.flag()?;
+    Some((it, masks))
+}
+/// A size, and in how many bytes it is.
+fn size_of(d: &[u8], from: usize) -> Option<(usize, usize)> {
+    let mut n: u64 = 0;
+    for i in 0..8usize {
+        let b = base::bytes::byte(d, from.checked_add(i)?)?;
+        n |= (b as u64 % 128) << (7 * i);
+        if b < 128 {
+            return Some((usize::try_from(n).ok()?, i + 1));
+        }
+    }
+    None
+}
+/// The settings and the layers of a picture. All else goes: marks between pictures, metadata, copies of headers and filling.
+pub(crate) fn picture(d: &[u8]) -> Read<(Av1, Vec<Frame>)> {
+    let mut known: Option<(Av1, Vec<u32>)> = None;
+    let mut frames: Vec<Frame> = Vec::new();
+    // A header whose tiles come next.
+    let mut header: Option<Vec<u8>> = None;
+    let mut from: usize = 0;
+    // size: length .d - .from
+    'parts: while from < d.len() {
+        let head = at(d, from);
+        let has_layer = head & 4 != 0;
+        let start = from + if has_layer { 2 } else { 1 };
+        let layer = if has_layer { at(d, from + 1) / 8 } else { 0 };
+        let kind = head / 8 % 16;
+        // Without a size it goes on to the end.
+        let (len, more) = if head & 2 != 0 { or_damaged(size_of(d, start))? } else { (d.len().checked_sub(start).unwrap_or(0), 0) };
+        let start = or_damaged(start.checked_add(more))?;
+        let body = or_damaged(exact(d, start, len))?;
+        let next = or_damaged(start.checked_add(len))?;
+        if next <= from {
+            return damaged();
+        }
+        from = next;
+        if kind == 1 {
+            // One at each start of a picture. They have to be the same for all layers.
+            if known.is_none() {
+                known = read(body);
+                if known.is_none() {
+                    return unknown(b"a rare setting of AV1");
+                }
+            }
+            continue;
+        }
+        if kind != 3 && kind != 4 && kind != 6 {
+            continue;
+        }
+        // Each layer once, and with nothing between its header and its tiles.
+        if layer as usize != frames.len() || header.is_some() != (kind == 4) {
+            return unknown(b"a part that belongs to no picture");
+        }
+        match header {
+            Some(v) => {
+                frames.push(Frame::Split(v, copy(body)));
+                header = None;
+            }
+            None => {
+                if kind == 3 {
+                    header = Some(copy(body));
+                } else {
+                    frames.push(Frame::Whole(copy(body)));
+                    header = None;
+                }
+            }
+        }
+    }
+    if frames.is_empty() || header.is_some() {
+        return no_picture();
+    }
+    let (mut it, masks) = or_damaged(known)?;
+    // Without a number of a layer in any part, the choices don't matter.
+    match layers_in(&masks) {
+        Some((layers, choice)) => {
+            it.layers = layers;
+            it.choice = choice;
+        }
+        None => {
+            if frames.len() > 1 {
+                return unknown(b"a rare setting of AV1");
+            }
+        }
+    }
+    if frames.len() > it.layers as usize {
+        return unknown(b"a part that belongs to no picture");
+    }
+    Ok((it, frames))
+}

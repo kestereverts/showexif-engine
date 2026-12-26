@@ -1,0 +1,547 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Follows the coded data of a JPEG scan, only as far as it takes to know where it ends and what it uses. Everything after
+//! the end goes, and so do codes and steps that nothing uses. In damaged data it does what libjpeg does, which most
+//! programs have: bits that are missing are zeros, and a code without a meaning is a zero of 17 bits.
+
+use crate::jpeg::{Codes, Part};
+use base::bytes::{at, tail};
+
+/// A code in a form that is quick to read. Codes are compared as rows of 16 bits that start with them.
+#[derive(Drop)]
+struct Reader {
+    /// For each row of 9 bits the code that it starts with: its length times 256, and which one of all it is. 0 if that is longer.
+    quick: [u16; 512],
+    /// For each length the first row of its codes, the first row after them, and where their symbols are.
+    starts: [u32; 17],
+    ends: [u32; 17],
+    places: [u32; 17],
+    symbols: [u8; 256],
+    /// Which codes were met.
+    used: [bool; 256],
+    /// Where there are 17 bits without a meaning, which decoders skip.
+    strays: Vec<u64>,
+}
+impl Reader {
+    fn new(it: &Codes) -> Reader {
+        let mut out = Reader {
+            quick: [0; 512],
+            starts: [0; 17],
+            ends: [0; 17],
+            places: [0; 17],
+            symbols: [0; 256],
+            used: [false; 256],
+            strays: Vec::new(),
+        };
+        for i in 0..256usize {
+            out.symbols[i] = at(&it.symbols, i);
+        }
+        let mut row: u32 = 0;
+        let mut place: u32 = 0;
+        // inv: (.row ≤ 65536) × (.place ≤ 256 * .len)
+        for len in 1..17usize {
+            let count = at(&it.counts, len - 1) as u32;
+            let size = 0x1_0000u32 >> len;
+            out.starts[len] = row;
+            out.places[len] = place;
+            // More codes than there are rows for: the check of all codes refuses that later.
+            let end = if count * size <= 0x1_0000 - row { row + count * size } else { 0x1_0000 };
+            if len <= 9 {
+                out.fill(row, end, size, len as u32, place);
+            }
+            row = end;
+            out.ends[len] = row;
+            place += count;
+        }
+        out
+    }
+    /// Notes the codes of a length up to 9, whose rows go from `from` to `to`, each with `size` rows.
+    fn fill(&mut self, from: u32, to: u32, size: u32, len: u32, place: u32)
+        requires { (len ≤ 9) × (to ≤ 65536) × (1 ≤ size) × (place ≤ 65536) }
+    {
+        for i in from / 128..to / 128 {
+            let n = i * 128;
+            if n < from {
+                continue;
+            }
+            let place = place as usize + ((n - from) / size) as usize;
+            if let Some(quick) = self.quick.get_mut(i as usize) {
+                *quick = (len * 256) as u16 + (place % 256) as u16;
+            }
+        }
+    }
+    /// The symbol whose code is at `pos`, and the length of the code.
+    fn next(&mut self, d: &[u8], pos: u64) -> (u8, u32)
+        ensures { result.1 ≤ 17 }
+    {
+        let row = peek(d, pos);
+        let quick = self.quick[(row / 128) as usize];
+        if quick > 0 {
+            let place = (quick % 256) as usize;
+            self.used[place] = true;
+            return (self.symbols[place], (quick / 256 % 16) as u32);
+        }
+        let found = self.slow(row);
+        if found.1 == 17 {
+            self.strays.push(pos);
+        }
+        found
+    }
+    fn slow(&mut self, row: u32) -> (u8, u32)
+        ensures { result.1 ≤ 17 }
+    {
+        for len in 10..17usize {
+            if row < self.ends[len] && row >= self.starts[len] {
+                let place = ((self.places[len] % 256 + ((row - self.starts[len]) >> (16 - len)) % 256) % 256) as usize;
+                self.used[place] = true;
+                return (self.symbols[place], len as u32);
+            }
+        }
+        (0, 17)
+    }
+}
+
+/// The 16 bits at `pos`, with zeros after the end.
+fn peek(d: &[u8], pos: u64) -> u32
+    ensures { result < 65536 }
+{
+    let from = pos / 8;
+    let len = d.len() as u64;
+    if from >= len {
+        return 0;
+    }
+    let shift = (pos % 8) as u32;
+    let i = from as usize;
+    if len - from >= 4 {
+        return (u32::from_be_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]) << shift) / 0x1_0000;
+    }
+    let rest = tail(d, i);
+    (u32::from_be_bytes([at(rest, 0), at(rest, 1), at(rest, 2), 0]) << shift) / 0x1_0000
+}
+/// Positions in a scan stay below this, in bits.
+const FAR: u64 = 1 << 50;
+
+/// What a scan has of each block.
+#[derive(Clone, Copy)]
+pub(crate) enum Mode {
+    /// Everything.
+    All,
+    /// The first number, or the difference to the pixel before in a picture without loss.
+    First,
+    /// One more bit of the first number.
+    FirstBit,
+    /// Some of the others.
+    Others,
+    /// One more bit of those.
+    OthersBit,
+}
+/// How the data of a scan is divided.
+#[derive(Drop)]
+pub(crate) struct Plan {
+    pub mode: Mode,
+    pub from: u32,
+    pub to: u32,
+    /// The blocks in a unit, and how many units there are, together and between two restarts.
+    pub blocks: Vec<Part>,
+    pub units: usize,
+    pub interval: usize,
+}
+/// What is known of the picture after some scans.
+#[derive(Drop)]
+pub(crate) struct Seen {
+    /// Which of the 64 numbers of a block aren't zero, for each block of each component. Only for progressive pictures.
+    pub blocks: Vec<Vec<u64>>,
+    /// The same for all blocks of a component together, for scans that have whole blocks.
+    pub all: Vec<u64>,
+    /// How many blocks may still be looked at for one more bit, since that can cost much time for little data.
+    pub left: usize,
+}
+
+/// Notes that number `k` of a block isn't zero. In damaged data `k` can be too large, which counts as the last one.
+fn mark(numbers: &mut u64, k: u32) {
+    *numbers |= 1 << if k < 64 { k } else { 63 };
+}
+/// The extra bits of a first number.
+fn first(d: &[u8], pos: u64, codes: &mut Reader) -> u64
+    requires { pos ≤ 1125899906842624 }
+    ensures { (pos ≤ result) × (result ≤ pos + 32) }
+{
+    let (size, len) = codes.next(d, pos);
+    pos + len as u64 + if size < 16 { size as u64 } else { 0 }
+}
+/// Follows a whole block, and returns where it ends.
+fn block(d: &[u8], from: u64, dc: &mut Reader, ac: &mut Reader, numbers: &mut u64) -> u64
+    requires { from ≤ 1125899906842624 }
+    ensures { from ≤ result }
+{
+    let mut pos = first(d, from, dc);
+    let mut k: u32 = 1;
+    // inv: (.from ≤ .pos) × (.pos ≤ .from + 32 + 32 * .k) × (.k ≤ 80)
+    // size: 64 - .k
+    'numbers: while k < 64 {
+        let (symbol, len) = ac.next(d, pos);
+        let size = (symbol % 16) as u32;
+        let run = (symbol / 16) as u32;
+        if size > 0 {
+            k += run;
+            mark(numbers, k);
+        } else if run == 15 {
+            k += 15;
+        } else {
+            return pos + len as u64;
+        }
+        k += 1;
+        pos += (len + size) as u64;
+    }
+    pos
+}
+/// The number of blocks that a code says have nothing more, with `run` more bits at `pos`.
+fn empty_blocks(d: &[u8], pos: u64, run: u32) -> u32
+    requires { run ≤ 14 }
+    ensures { (1 ≤ result) × (result ≤ 81920) }
+{
+    (1 << run) + (peek(d, pos) >> (16 - run))
+}
+/// Follows some of the numbers of a block. `empty` is how many blocks after this one have nothing in this scan.
+fn others(d: &[u8], from: u64, plan: &Plan, ac: &mut Reader, numbers: &mut u64, empty: &mut u32) -> u64
+    requires { from ≤ 1125899906842624 }
+    ensures { from ≤ result }
+{
+    let mut pos = from;
+    let mut k = if plan.from < 64 { plan.from } else { 63 };
+    // inv: (.from ≤ .pos) × (.pos ≤ .from + 32 * .k) × (.k ≤ 80)
+    // size: 64 - .k
+    'numbers: while k <= plan.to && k < 64 {
+        let (symbol, len) = ac.next(d, pos);
+        let size = (symbol % 16) as u32;
+        let run = (symbol / 16) as u32;
+        if size > 0 {
+            k += run;
+            mark(numbers, k);
+        } else if run == 15 {
+            k += 15;
+        } else {
+            let pos = pos + len as u64;
+            *empty = empty_blocks(d, pos, run) - 1;
+            return pos + run as u64;
+        }
+        k += 1;
+        pos += (len + size) as u64;
+    }
+    pos
+}
+fn is_marked(numbers: u64, k: u32) -> bool {
+    k < 64 && (numbers >> k) % 2 == 1
+}
+/// How many of the numbers from `from` to `to` aren't zero.
+fn marked(numbers: u64, from: u32, to: u32) -> u32
+    ensures { result ≤ 64 }
+{
+    if from > to || to > 63 {
+        return 0;
+    }
+    ((numbers >> from) << (63 - (to - from))).count_ones()
+}
+/// Goes to the zero after `run` others. There is a bit for each number on the way that isn't zero. Returns how many of
+/// those there are, and where it stops.
+fn pass(numbers: u64, from: u32, to: u32, run: u32) -> (u32, u32)
+    requires { from ≤ 63 }
+    ensures { (from ≤ result.1) × (result.1 ≤ 64) × (result.0 + from ≤ result.1) }
+{
+    let mut run = run;
+    let mut bits: u32 = 0;
+    let mut k = from;
+    // inv: (.from ≤ .k) × (.k ≤ 64) × (.bits + .from ≤ .k)
+    // size: 64 - .k
+    'numbers: while k <= to && k < 64 {
+        if is_marked(numbers, k) {
+            bits += 1;
+        } else if run == 0 {
+            return (bits, k);
+        } else {
+            run -= 1;
+        }
+        k += 1;
+    }
+    (bits, k)
+}
+/// Follows one more bit of some of the numbers of a block.
+fn others_bit(d: &[u8], from: u64, plan: &Plan, ac: &mut Reader, numbers: &mut u64, empty: &mut u32) -> u64
+    requires { from ≤ 1125899906842624 }
+    ensures { from ≤ result }
+{
+    let mut pos = from;
+    let mut k = if plan.from < 64 { plan.from } else { 63 };
+    if *empty == 0 {
+        // inv: (.from ≤ .pos) × (.pos ≤ .from + 100 * .k) × (.k ≤ 65)
+        // size: 65 - .k
+        'numbers: while k <= plan.to && k < 64 {
+            let (symbol, len) = ac.next(d, pos);
+            let size = (symbol % 16) as u32;
+            let run = (symbol / 16) as u32;
+            pos += len as u64;
+            if size == 0 && run != 15 {
+                *empty = empty_blocks(d, pos, run);
+                pos += run as u64;
+                break;
+            }
+            let (bits, stop) = pass(*numbers, k, plan.to, run);
+            pos += bits as u64;
+            if size > 0 {
+                pos += 1;
+                mark(numbers, stop);
+            }
+            k = stop + 1;
+        }
+    }
+    if *empty > 0 {
+        pos += marked(*numbers, k, plan.to) as u64;
+        *empty -= 1;
+    }
+    pos
+}
+
+/// Follows up to `count` units from unit `start` in data that has `end` bits. Returns where it stops: past the end if there
+/// is too little.
+fn units(d: &[u8], end: u64, plan: &Plan, count: usize, dc: &mut Vec<Reader>, ac: &mut Vec<Reader>, seen: &mut Seen) -> u64
+    requires { end ≤ 1125899906842624 }
+{
+    let mut pos: u64 = 0;
+    // inv: .pos ≤ 1125899906842624
+    for _i in 0..count {
+        for b in &plan.blocks {
+            if pos > FAR {
+                return pos;
+            }
+            let Some(one) = dc.get_mut(b.dc as usize) else { return pos };
+            if let Mode::First = plan.mode {
+                pos = first(d, pos, one);
+                continue;
+            }
+            let (Some(more), Some(numbers)) = (ac.get_mut(b.ac as usize), seen.all.get_mut(b.component as usize)) else { return pos };
+            pos = block(d, pos, one, more, numbers);
+        }
+        if pos > end {
+            return pos;
+        }
+    }
+    pos
+}
+/// The same for a scan with some of the numbers of one component.
+fn blocks(d: &[u8], end: u64, plan: &Plan, start: usize, count: usize, ac: &mut Vec<Reader>, seen: &mut Seen) -> u64
+    requires { end ≤ 1125899906842624 }
+{
+    let Some(&b) = plan.blocks.first() else { return 0 };
+    let (Some(list), Some(codes)) = (seen.blocks.get_mut(b.component as usize), ac.get_mut(b.ac as usize)) else { return 0 };
+    let mut pos: u64 = 0;
+    let mut empty: u32 = 0;
+    let mut left = count;
+    let mut n = start;
+    // inv: .pos ≤ 1125899906842624
+    // size: .left
+    'blocks: while left > 0 {
+        let is_new = if let Mode::Others = plan.mode { true } else { false };
+        if is_new && empty > 0 {
+            let some = if (empty as usize) < left { empty as usize } else { left };
+            left -= some;
+            empty -= some as u32;
+            n = match n.checked_add(some) {
+                Some(n) => n,
+                None => return pos,
+            };
+            continue;
+        }
+        let Some(numbers) = list.get_mut(n) else { return pos };
+        pos = if is_new { others(d, pos, plan, codes, numbers, &mut empty) } else { others_bit(d, pos, plan, codes, numbers, &mut empty) };
+        if pos > end {
+            return pos;
+        }
+        left -= 1;
+        n += 1;
+    }
+    pos
+}
+/// Cuts the data off after `pos` bits, and fills the last byte with ones. All of it stays if there is less than that.
+fn cut(d: Vec<u8>, pos: u64) -> Vec<u8> {
+    let mut d = d;
+    let len = d.len() as u64;
+    if len > FAR / 8 || pos > len * 8 {
+        return d;
+    }
+    let left = (pos % 8) as u32;
+    d.truncate((pos / 8 + if left > 0 { 1 } else { 0 }) as usize);
+    if left > 0 {
+        if let Some(last) = d.last_mut() {
+            *last |= (255u32 >> left) as u8;
+        }
+    }
+    d
+}
+/// Fills bits that have no meaning with ones, which have none either: no code has only ones if there is room for others.
+fn fill(d: &mut Vec<u8>, readers: &mut Vec<Reader>) {
+    for r in readers {
+        for &pos in &std::mem::take(&mut r.strays) {
+            for i in 0..17u64 {
+                let Some(at) = pos.checked_add(i) else { break };
+                if at / 8 >= d.len() as u64 {
+                    break;
+                }
+                if let Some(b) = d.get_mut((at / 8) as usize) {
+                    *b |= 128 >> (at % 8) as u32;
+                }
+            }
+        }
+    }
+}
+/// Follows the data up to a restart, and cuts it off where it ends.
+fn part(d: Vec<u8>, plan: &Plan, start: usize, count: usize, dc: &mut Vec<Reader>, ac: &mut Vec<Reader>, seen: &mut Seen) -> Vec<u8> {
+    if d.len() as u64 > FAR / 8 {
+        return d;
+    }
+    let end = d.len() as u64 * 8;
+    let pos = match plan.mode {
+        Mode::All | Mode::First => units(&d, end, plan, count, dc, ac, seen),
+        Mode::FirstBit => match (count as u64).checked_mul(plan.blocks.len() as u64) {
+            Some(n) => n,
+            None => return d,
+        },
+        Mode::Others | Mode::OthersBit => blocks(&d, end, plan, start, count, ac, seen),
+    };
+    let mut d = cut(d, pos);
+    fill(&mut d, dc);
+    fill(&mut d, ac);
+    d
+}
+/// What a decoder does at a mark that isn't the one that it waits for.
+enum Step {
+    Take,
+    /// It is an old one.
+    Skip,
+    /// It is one of the next, so what comes before it is missing.
+    Wait,
+}
+fn step(mark: u8, wanted: u8) -> Step {
+    match (mark % 8 + 8 - wanted % 8) % 8 {
+        1 | 2 => Step::Wait,
+        6 | 7 => Step::Skip,
+        _ => Step::Take,
+    }
+}
+/// What is left of a scan and the codes that it uses.
+#[derive(Drop)]
+pub(crate) struct Followed {
+    pub pixels: Vec<u8>,
+    pub restarts: Vec<Vec<u8>>,
+    /// The codes, without the symbols that nothing uses.
+    pub dc: Vec<Codes>,
+    pub ac: Vec<Codes>,
+}
+fn readers(list: &[Codes]) -> Vec<Reader> {
+    let mut out: Vec<Reader> = Vec::new();
+    for it in list {
+        out.push(Reader::new(it));
+    }
+    out
+}
+fn cleaned(list: &[Codes], readers: &[Reader]) -> Vec<Codes> {
+    let mut out: Vec<Codes> = Vec::new();
+    let mut i: usize = 0;
+    // inv: .i + length .it-iterator ≤ length .list.now
+    for it in list {
+        if let Some(reader) = readers.get(i) {
+            out.push(only_used(it, &reader.used));
+        }
+        i += 1;
+    }
+    out
+}
+/// The code without the symbols at its end that aren't used. Others that aren't used get numbers from 0 upwards.
+fn only_used(it: &Codes, used: &[bool]) -> Codes {
+    let mut keep: usize = 0;
+    let mut i: usize = 0;
+    let mut taken = [false; 256];
+    // inv: .i + length .s-iterator ≤ length .it.now.symbols
+    for &s in &it.symbols {
+        if has(used, i) {
+            keep = i + 1;
+            taken[s as usize] = true;
+        }
+        i += 1;
+    }
+    let mut symbols: Vec<u8> = Vec::new();
+    let mut free: usize = 0;
+    let mut i: usize = 0;
+    // inv: (.free ≤ 256) × (.i + length .s-iterator ≤ length .it.now.symbols)
+    for &s in base::bytes::part(&it.symbols, 0, keep) {
+        let is_used = has(used, i);
+        i += 1;
+        if is_used {
+            symbols.push(s);
+            continue;
+        }
+        // inv: .free ≤ 256
+        // size: 256 - .free
+        'taken: while free < 256 && taken[free] {
+            free += 1;
+        }
+        symbols.push(if free < 256 { free as u8 } else { 255 });
+        if free < 256 {
+            free += 1;
+        }
+    }
+    let mut counts: Vec<u8> = Vec::new();
+    let mut left = keep;
+    for &n in &it.counts {
+        let n = if (n as usize) < left { n } else { (left % 256) as u8 };
+        left = left.checked_sub(n as usize).unwrap_or(0);
+        counts.push(n);
+    }
+    Codes { ac: it.ac, slot: it.slot, counts, symbols }
+}
+fn has(used: &[bool], n: usize) -> bool {
+    match used.get(n) {
+        Some(&b) => b,
+        None => false,
+    }
+}
+/// Follows a scan. `restarts` are the marks in it, each with the data after it. Decoders skip a mark that comes too late, and
+/// do without the data before one that comes too early. So what this gives has all marks in order, some without data.
+pub(crate) fn follow(d: Vec<u8>, restarts: Vec<(u8, Vec<u8>)>, plan: &Plan, dc: &[Codes], ac: &[Codes], seen: &mut Seen) -> Followed {
+    let (mut one, mut more) = (readers(dc), readers(ac));
+    let interval = if plan.interval > 0 && plan.interval < plan.units { plan.interval } else { plan.units };
+    let pixels = part(d, plan, 0, interval, &mut one, &mut more, seen);
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut done = interval;
+    let mut wanted: u8 = 0;
+    // inv: .wanted < 8
+    'restarts: for (mark, data) in restarts {
+        // How often the mark is still to come: no more than twice in a row.
+        // inv: .wanted < 8
+        'missing: for _ in 0..3u8 {
+            if done >= plan.units {
+                break 'restarts;
+            }
+            let count = if interval < plan.units - done { interval } else { plan.units - done };
+            match step(mark, wanted) {
+                Step::Skip => break,
+                Step::Take => {
+                    let pixels = part(data, plan, done, count, &mut one, &mut more, seen);
+                    out.push(pixels);
+                    done += count;
+                    wanted = (wanted + 1) % 8;
+                    break;
+                }
+                Step::Wait => {
+                    part(Vec::new(), plan, done, count, &mut one, &mut more, seen);
+                    out.push(Vec::new());
+                    done += count;
+                    wanted = (wanted + 1) % 8;
+                }
+            }
+        }
+    }
+    if done < plan.units {
+        part(Vec::new(), plan, done, 1, &mut one, &mut more, seen);
+    }
+    Followed { pixels, restarts: out, dc: cleaned(dc, &one), ac: cleaned(ac, &more) }
+}

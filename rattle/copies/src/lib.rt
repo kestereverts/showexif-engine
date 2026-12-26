@@ -1,0 +1,102 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Writes a copy of an image without the metadata, and without touching the picture.
+//!
+//! Every format works in the same way, in three steps:
+//!
+//! 1. `read` takes the picture out of the file. What it gives has a type of its own, with room for nothing but numbers with
+//!    a meaning, choices from a list, and the data of the pixels. Whatever else a file has can't be put into it.
+//! 2. `is_sound` checks that all of those are in their range.
+//! 3. `write` makes a new file from it. It never sees the old one.
+//!
+//! So a mistake in `read` can lose something, or make that a file is refused. It can let something through only as pixels:
+//! where the data of those ends is up to `read`, and that is tested, not proven. What is proven is that a copy is what
+//! `write` makes of a sound picture: `specs/Lib.antt` says it. A file with a structure that
+//! is not understood is refused, because a copy that still holds personal data is worse than none.
+//!
+//! What stays besides the picture: orientation, colour space and colour profile, because the picture needs them to look
+//! right, and any statement about how the picture was made.
+
+#![total]
+
+mod about;
+mod av1;
+mod bits;
+mod bmff;
+mod exif;
+mod fail;
+mod gain_map;
+mod gif;
+mod heif;
+mod heif_read;
+mod heif_write;
+mod hevc;
+mod jpeg;
+mod jpeg_read;
+mod jpeg_scan;
+mod jxl;
+mod jxl_codes;
+mod jxl_profile;
+mod jxl_read;
+mod lzw;
+mod png;
+mod png_colours;
+mod tiff;
+mod tiff_fax;
+mod tiff_read;
+mod tiff_strips;
+mod webp;
+mod webp_codes;
+mod webp_lossy;
+mod webp_pixels;
+mod webp_tables;
+mod xmp;
+
+pub use about::{About, SOURCES, Source, is_source_type};
+
+/// The little that a clean copy keeps, as a program found it in the file. `About` has what is left of it.
+#[derive(Drop)]
+pub struct Keep {
+    /// Of the picture itself, from 1 to 8.
+    pub orientation: Option<u16>,
+    pub colour_space: Option<u16>,
+    /// A fraction.
+    pub gamma: Option<(u32, u32)>,
+    /// `R98`, `R03` or `THM`.
+    pub interop: Option<Vec<u8>>,
+    /// How the picture was made, if `is_source_type` knows it.
+    pub source_type: Option<Vec<u8>>,
+    pub source_file_type: Option<Vec<u8>>,
+}
+impl Keep {
+    pub fn none() -> Keep {
+        Keep { orientation: None, colour_space: None, gamma: None, interop: None, source_type: None, source_file_type: None }
+    }
+}
+#[derive(Clone, Copy)]
+pub enum Format {
+    Jpeg,
+    Png,
+    Webp,
+    Gif,
+    Tiff,
+    Jxl,
+    /// Also AVIF.
+    Heif,
+}
+
+/// The copy, or why there is none.
+pub fn clean(d: &[u8], format: Format, keep: &Keep) -> Result<Vec<u8>, Vec<u8>>
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.IsCopy format out }
+{
+    let about = about::of(keep);
+    match format {
+        Format::Jpeg => jpeg::clean(d, &about),
+        Format::Png => png::clean(d, &about),
+        Format::Gif => gif::clean(d, &about),
+        Format::Webp => webp::clean(d, &about),
+        Format::Tiff => tiff::clean(d, &about),
+        Format::Jxl => jxl::clean(d, &about),
+        Format::Heif => heif::clean(d, &about),
+    }
+}

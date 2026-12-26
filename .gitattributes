@@ -1,0 +1,4 @@
+# Written by rattle/invariants.ts.
+rattle/**/Invariants.antt linguist-generated
+*.xmp -text
+tests/perl/** -text

@@ -1,0 +1,198 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Translated code, as trees of nodes.
+
+use crate::names::op;
+use crate::packed::{byte, signed, small};
+use crate::{Store, Text, V};
+
+#[derive(Clone, Copy)]
+pub struct Code {
+    /// How many variables it has.
+    pub slots: u32,
+    pub by_reference: bool,
+    pub body: u32,
+    pub(crate) open: bool,
+}
+
+/// One operation. Its operands are `count` nodes in a row, from `first`.
+#[derive(Clone, Copy)]
+pub struct Node {
+    pub op: u8,
+    pub x: u32,
+    pub first: u32,
+    pub count: u32,
+    /// The value of a constant. For a function in code, the number of its variables and of those from around it.
+    pub value: V,
+}
+const NOTHING: Node = Node { op: 0, x: 0, first: 0, count: 0, value: V::Undef };
+
+/// How deeply code nests. ExifTool's goes to about 40.
+const DEPTH: usize = 200;
+
+impl Store {
+    pub fn code(&mut self, i: u32) -> Code {
+        let Some(known) = self.code_state(i) else { return Code { slots: 0, by_reference: false, body: 0, open: true } };
+        if known.open {
+            return known;
+        }
+        let mut from = self.code_start(i);
+        let slots = small(self.blob(), &mut from);
+        let body = self.add_node();
+        self.read_node(&mut from, body, DEPTH);
+        let code = Code { slots: slots / 2, by_reference: slots & 1 == 1, body, open: true };
+        self.set_code(i, code);
+        code
+    }
+    pub fn node(&self, i: u32) -> Node {
+        match self.nodes.get(i as usize) {
+            Some(&n) => n,
+            None => NOTHING,
+        }
+    }
+    /// An operand of a node.
+    pub fn operand(&self, n: Node, i: u32) -> Node {
+        if i < n.count { self.node(n.first.saturating_add(i)) } else { NOTHING }
+    }
+    fn add_node(&mut self) -> u32 {
+        let i = self.nodes.len();
+        if i >= 0x7fff_ffff {
+            return 0x7fff_ffff;
+        }
+        self.nodes.push(NOTHING);
+        i as u32
+    }
+    fn set_node(&mut self, i: u32, n: Node) {
+        if let Some(x) = self.nodes.get_mut(i as usize) {
+            *x = n;
+        }
+    }
+    /// Reads a node and all in it, and puts it at `place`.
+    // depth: depth * 2 + 1
+    fn read_node(&mut self, from: &mut usize, place: u32, depth: usize) {
+        let blob = self.blob();
+        let o = byte(blob, from);
+        let constant = match o {
+            op::int => V::Int(signed(blob, from)),
+            op::float => {
+                let n = base::bytes::u64_at(blob, *from, false).unwrap_or(0);
+                *from = from.saturating_add(8);
+                V::Num(base::floats::from_bits(n))
+            }
+            op::str => V::Str(self.string(small(blob, from))),
+            _ => V::Undef,
+        };
+        if o == op::int || o == op::float || o == op::str {
+            self.set_node(place, Node { op: o, x: 0, first: 0, count: 0, value: constant });
+            return;
+        }
+        if o == op::trans {
+            // The text comes first, then the flags and the two lists of characters.
+            let first = self.add_nodes(3);
+            if depth > 0 {
+                self.read_node(from, first, depth - 1);
+            }
+            let flags = small(blob, from);
+            for k in 0..2u32 {
+                let t: Text = self.string(small(blob, from));
+                self.set_node(first.saturating_add(k).saturating_add(1), Node { op: op::str, x: 0, first: 0, count: 0, value: V::Str(t) });
+            }
+            self.set_node(place, Node { op: o, x: flags, first, count: 3, value: V::Undef });
+            return;
+        }
+        if o == op::anonsub {
+            // Its variables that come from around it are nodes too: `x` is the slot there, and `first` the slot in it.
+            let slots = small(blob, from);
+            let captured = small(blob, from);
+            let captured = if captured < 1000 { captured } else { 1000 };
+            let first = self.add_nodes(captured.saturating_add(1));
+            'captured: for k in 0..captured {
+                let (outer, inner) = (small(blob, from), small(blob, from));
+                self.set_node(first.saturating_add(k).saturating_add(1), Node { op: 0, x: outer, first: inner, count: 0, value: V::Undef });
+            }
+            if depth > 0 {
+                self.read_node(from, first, depth - 1);
+            }
+            self.set_node(place, Node { op: o, x: slots, first, count: captured.saturating_add(1), value: V::Undef });
+            return;
+        }
+        let (x, count) = shape(blob, from, o);
+        if o == op::callref {
+            // What is called comes before the number of arguments.
+            let head = self.add_nodes(1);
+            if depth > 0 {
+                self.read_node(from, head, depth - 1);
+            }
+            let n = small(blob, from);
+            let first = self.add_nodes(n.saturating_add(1));
+            let called = self.node(head);
+            self.set_node(first, called);
+            self.read_nodes(from, first.saturating_add(1), n, depth);
+            self.set_node(place, Node { op: o, x: 0, first, count: n.saturating_add(1), value: V::Undef });
+            return;
+        }
+        let first = self.add_nodes(count);
+        self.read_nodes(from, first, count, depth);
+        self.set_node(place, Node { op: o, x, first, count, value: V::Undef });
+    }
+    fn add_nodes(&mut self, count: u32) -> u32 {
+        let first = self.nodes.len();
+        for _i in 0..if count < 100_000 { count } else { 100_000 } {
+            self.add_node();
+        }
+        if first < 0x7fff_ffff { first as u32 } else { 0x7fff_ffff }
+    }
+    // depth: depth * 2
+    fn read_nodes(&mut self, from: &mut usize, first: u32, count: u32, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        for i in 0..count {
+            if *from >= self.blob().len() {
+                break;
+            }
+            self.read_node(from, first.saturating_add(i), depth - 1);
+        }
+    }
+}
+/// What stands after the kind of a node: a number that it needs, and how many operands follow.
+fn shape(blob: &[u8], from: &mut usize, o: u8) -> (u32, u32) {
+    match o {
+        op::undef | op::topic | op::error | op::sorta | op::sortb | op::wantarray => (0, 0),
+        op::concat | op::list | op::block => (0, small(blob, from)),
+        op::lexs..=op::globh | op::capture | op::next | op::last | op::funcref | op::nativeref => (small(blob, from), 0),
+        op::derefs
+        | op::derefa
+        | op::derefh
+        | op::lastindex
+        | op::refof
+        | op::anonarr
+        | op::anonhash
+        | op::not
+        | op::neg
+        | op::bitnot
+        | op::local
+        | op::eval
+        | op::do_
+        | op::return_
+        | op::die => (0, 1),
+        op::assign | op::opassign => (byte(blob, from) as u32, 2),
+        op::cond | op::if_ => (0, 3),
+        op::inc => (byte(blob, from) as u32, 1),
+        op::match_ => (small(blob, from), 2),
+        op::qr | op::bare => (small(blob, from), 1),
+        op::subst => (small(blob, from), 3),
+        op::call | op::native | op::builtin => {
+            let x = small(blob, from);
+            (x, small(blob, from))
+        }
+        op::callref => (0, 0),
+        op::while_ => {
+            // The label, and whether the test comes after the first turn.
+            let label = small(blob, from).saturating_mul(2);
+            (label.saturating_add(byte(blob, from) as u32), 3)
+        }
+        op::foreach => (small(blob, from), 3),
+        _ => (0, 2), // binary operators, subscripts, sort, map, grep
+    }
+}

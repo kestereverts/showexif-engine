@@ -1,0 +1,931 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Reads XMP: metadata as RDF/XML, including nested structures. Property lists and drawings go the same way.
+
+use crate::xmp_text::{Close, Next, close_of, describes, next_tag, resource_of, strip_comments};
+use crate::{Dir, Et};
+use base::bytes::{at, cat, copy, cut, find_from, has, is_word, order, part, starts_at, tail, trim, trim_start, u16_at, u32_at};
+use base::numbers::count_text;
+use std::cmp::Ordering;
+use store::names::table;
+use store::{EMPTY, Text, V};
+
+/// How deeply elements may be nested. Real ones go about ten deep.
+const LEVELS: usize = 100;
+/// ExifTool reads no more items of a list than this.
+const ITEMS: usize = 1000;
+
+/// What the reader of XMP keeps from one packet to the next.
+#[derive(Drop)]
+pub(crate) struct XmpState {
+    /// Tags that are fields of structures or items of lists: the tag, and where its path is in `steps`.
+    pub parts: Vec<(u32, usize, usize)>,
+    pub steps: Vec<PathStep>,
+    /// Whether this packet had any of those.
+    pub nested: bool,
+    /// The definition of the last value of a property list.
+    pub last: Option<u32>,
+    /// The definitions that were made for this file.
+    pub made: usize,
+    /// About how many bytes were looked at so far.
+    work: usize,
+    /// Prefixes that can't be part of a name, and what is used instead in the names of groups.
+    pub odd: Vec<(Text, Text)>,
+    /// How to read the file, if it is XMP itself.
+    file: Option<Source>,
+    /// The last value, if it was a fraction, as it was written.
+    pub fraction: Option<Text>,
+}
+impl XmpState {
+    pub fn new() -> XmpState {
+        XmpState { parts: Vec::new(), steps: Vec::new(), nested: false, last: None, made: 0, work: 0, odd: Vec::new(), file: None, fraction: None }
+    }
+}
+/// A part of the path to a value: the name of a property, or the number of an item in it.
+#[derive(Clone, Copy)]
+pub(crate) enum PathStep {
+    Name(Text),
+    Item(usize),
+}
+
+/// What an element or an attribute adds to the name of the tag.
+#[derive(Clone, Copy)]
+pub(crate) enum Part {
+    Nothing,
+    Name(Text),
+    /// The number of an item in a list.
+    Entry(usize),
+    /// The same as digits, in the older form `rdf:_1`.
+    Digits(Text),
+}
+#[derive(Clone, Copy)]
+pub(crate) struct Prop {
+    /// Its name, with the prefix that ExifTool knows the namespace by.
+    pub full: Text,
+    pub space: Text,
+    pub part: Part,
+}
+#[derive(Clone, Copy)]
+pub(crate) struct Attribute<'a> {
+    pub name: Text,
+    pub value: &'a [u8],
+}
+/// Where the parts of an element are.
+#[derive(Clone, Copy)]
+struct Element<'a> {
+    name: &'a [u8],
+    attributes: &'a [u8],
+    inner: &'a [u8],
+    noted: bool,
+}
+/// How the characters of a packet are stored: the number of bytes for each, and whether the largest comes first.
+#[derive(Clone, Copy)]
+struct Units {
+    size: usize,
+    big: bool,
+}
+/// What is known of a packet before its elements are read.
+#[derive(Clone, Copy)]
+struct Source {
+    units: Option<Units>,
+    /// The length of the byte order mark of text that may be encoded twice. 0 if there is none.
+    mark: usize,
+    /// It doesn't start as a packet does, so that there is no need to look for the marks of one.
+    plain: bool,
+    drawing: bool,
+}
+/// A value of an element that belongs to a blank node: one that is described in another place, by an ID.
+#[derive(Drop)]
+struct Blank {
+    /// What comes after the node, and the full path, with slashes between the names.
+    after: Vec<u8>,
+    path: Vec<u8>,
+    value: Vec<u8>,
+}
+/// A blank node: its ID, the paths that lead to it, and its values.
+#[derive(Drop)]
+pub(crate) struct Node {
+    id: Vec<u8>,
+    before: Vec<Vec<u8>>,
+    values: Vec<Blank>,
+}
+/// The state while reading one packet.
+#[derive(Drop)]
+pub(crate) struct Parser {
+    /// The elements around the current place, from the outside in.
+    pub props: Vec<Prop>,
+    /// Prefixes in the file, and what ExifTool calls that namespace. The last one with a prefix counts. None if the
+    /// prefix is what ExifTool calls it.
+    pub prefixes: Vec<(Text, Option<Text>)>,
+    /// How many prefixes there were outside the current level.
+    pub outer: usize,
+    /// All other namespaces of the packet: the prefix that is used for each, and its URI.
+    pub spaces: Vec<(Text, Text)>,
+    /// The next prefix `tmp0`, `tmp1`, .. to try for one that was taken.
+    pub spare: usize,
+    /// Elements that add nothing to names.
+    pub ignored: Vec<Text>,
+    level: usize,
+    drawing: bool,
+    pub list: bool,
+    pub no_struct: bool,
+    /// The keys around the current value of a property list.
+    pub keys: Vec<Text>,
+    /// Whether this is a label by SEAL. Its outer element adds nothing to names.
+    pub seal: bool,
+    /// Whether the current element is part of a blank node, and all of those.
+    pub in_node: bool,
+    nodes: Vec<Node>,
+}
+
+impl<'f> Et<'f> {
+    /// The readers of XMP and of property lists. None for any other name.
+    pub(crate) fn run_xmp(&mut self, name: &[u8], dir: &mut Dir<'_>, t: u32, depth: usize) -> Option<bool> {
+        if depth == 0 {
+            return Some(false);
+        }
+        let depth = depth - 1;
+        match name {
+            b"XMP::ProcessXMP" | b"XMP::ProcessSEAL" => Some(self.process_xml(dir, t, false, depth)),
+            b"PLIST::ProcessPLIST" => Some(self.process_plist(dir, t, depth)),
+            b"PLIST::ProcessBinaryPLIST" => Some(self.binary_plist(dir.bytes(), Some(t), depth).is_def()),
+            _ => None,
+        }
+    }
+    /// XMP and SVG files. Other XML is only named.
+    pub(crate) fn process_xmp_file(&mut self, file: &[u8], depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let Some(head) = head_of(file) else { return false };
+        let t = head.as_slice();
+        let mut source = Source { units: None, mark: 0, plain: true, drawing: false };
+        let start = trim_start(t);
+        if start.starts_with(b"<?xpacket begin=") || is_meta(start, 0) {
+            source.plain = false;
+        } else {
+            // Text of one byte for each character starts with a mark of 3 bytes, if any. The zeros are gone here.
+            let wide = t.starts_with(b"\xfe\xff") || t.starts_with(b"\xff\xfe");
+            let mark: usize = if wide { 2 } else if t.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 };
+            let rest = tail(t, mark);
+            if rest.starts_with(b"<?xml") {
+                if !has_meta(t) {
+                    let kind = self.kind_of_xml(t, file);
+                    match kind {
+                        b"" => return false,
+                        b"XMP" => {}
+                        b"SVG" => source.drawing = true,
+                        // Name it, so that the page can say that it is no image.
+                        _ => {
+                            self.set_file_type(Some(kind), Some(b"application/xml"), depth);
+                            if kind != b"XML" || !has_meta(file) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            } else if !wide && rest.starts_with(b"<svg") && !is_word(at(rest, 4)) {
+                source.drawing = true;
+            } else if mark > 0 && rest.starts_with(b"<?xpacket begin=") {
+                source.mark = mark;
+                source.plain = false;
+            } else if is_meta(rest, 0) {
+                source.plain = false;
+            } else if !rest.starts_with(b"<rdf:RDF") {
+                return false;
+            }
+            if source.plain {
+                source.units = units_of_file(file, if wide { mark } else { 0 });
+            }
+        }
+        self.set_file_type(if source.drawing { Some(b"SVG") } else { None }, None, depth);
+        let mut dir = Dir::new(file);
+        dir.raf = Some(file);
+        dir.name = self.s.keep(b"XMP");
+        self.xmp.file = Some(source);
+        self.process(&mut dir, table::XMP_Main, None, depth);
+        self.xmp.file = None;
+        true
+    }
+    /// What kind of XML this is, by the start of the file. Empty if it is none that ExifTool knows.
+    fn kind_of_xml(&mut self, start: &[u8], file: &[u8]) -> &'static [u8] {
+        if self.matches_text(b"<!DOCTYPE\\s+\\w", start) {
+            if self.matches_text(b"<!DOCTYPE\\s+svg\\b", start) {
+                return b"SVG";
+            }
+            if self.matches_text(b"<!DOCTYPE\\s+plist\\b", start) {
+                return b"PLIST";
+            }
+            if !self.matches_text(b"<!DOCTYPE\\s+(fcpxml|REDXIF)\\b", start) {
+                return b"";
+            }
+        } else if self.matches_text(b"<svg[\\s>]", start) {
+            return b"SVG";
+        } else if has(start, b"<rdf:RDF") {
+            return b"XMP";
+        } else if self.matches_text(b"<plist[\\s>]", start) {
+            return b"PLIST";
+        }
+        // ExifTool looks no further than this. But some programs put a long comment before a drawing.
+        if self.matches_text(b"<!DOCTYPE\\s+svg|<svg[\\s>]", part(file, 0, 4096)) { b"SVG" } else { b"XML" }
+    }
+    /// Reads a packet of XMP, or a property list in XML. False if there are no elements in it.
+    pub(crate) fn process_xml(&mut self, dir: &Dir<'_>, t: u32, list: bool, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        // Only the outer packet of a file is the file itself.
+        let file = std::mem::replace(&mut self.xmp.file, None);
+        let from_file = file.is_some();
+        let source = match file {
+            Some(source) => source,
+            None => source_of(dir.bytes()),
+        };
+        let mut d = dir.bytes();
+        let decoded;
+        if source.mark > 0 {
+            d = tail(d, source.mark);
+            decoded = encoded_once(dir.bytes(), source.mark);
+            if let Some(o) = &decoded {
+                self.warn(b"XMP is double UTF-encoded", depth);
+                d = o.as_slice();
+            } else if dir.raf.is_none() {
+                self.warn(b"Superfluous BOM at start of XMP", depth);
+            }
+        }
+        let mut units = source.units;
+        if !source.plain && !d.starts_with(b"<?xpacket begin=") && !has_meta(d) {
+            let (found, is_right) = units_of_packet(d);
+            if !is_right {
+                self.warn(b"Invalid XMP encoding marker", depth);
+            }
+            units = found;
+        }
+        let narrow;
+        if let Some(u) = units {
+            narrow = narrowed(d, u);
+            d = narrow.as_slice();
+        }
+        let mut p = Parser {
+            props: Vec::new(),
+            prefixes: Vec::new(),
+            outer: 0,
+            spaces: Vec::new(),
+            spare: 0,
+            ignored: Vec::new(),
+            level: 0,
+            drawing: source.drawing,
+            list,
+            no_struct: dir.no_struct,
+            keys: Vec::new(),
+            seal: t == table::XMP_SEAL,
+            in_node: false,
+            nodes: Vec::new(),
+        };
+        if let V::Hash(h) = dir.ignore_prop {
+            for &(k, _) in self.s.members(h) {
+                p.ignored.push(k);
+            }
+        }
+        self.no_list = true;
+        self.xmp.nested = false;
+        let mut ok = self.elements(&mut p, t, d, depth) > 0;
+        if !p.nodes.is_empty() {
+            self.found_nodes(&mut p, t, depth);
+        }
+        if !ok && !from_file && self.s.is(dir.name, b"XMP") {
+            if is_blank(d) {
+                self.warn(b"Invalid XMP", depth);
+            } else {
+                self.minor(b"Empty XMP", depth);
+                ok = true;
+            }
+        }
+        if self.xmp.nested {
+            if !dir.no_struct {
+                self.restore_structs(depth);
+            }
+            self.xmp.nested = false;
+        }
+        self.no_list = false;
+        ok
+    }
+    /// Counts work. False once a file asks for far more than its size explains, which it can do with very long names, or
+    /// very many of them.
+    pub(crate) fn work(&mut self, steps: usize, depth: usize) -> bool {
+        let most = self.file.len().saturating_mul(64).saturating_add(1_000_000_000);
+        if self.xmp.work >= most {
+            return false;
+        }
+        self.xmp.work = self.xmp.work.saturating_add(steps);
+        if self.xmp.work < most {
+            return true;
+        }
+        if depth > 0 {
+            self.warn(b"XMP takes too long to read. Some of it was left out", depth - 1);
+        }
+        false
+    }
+    /// Counts the work for a name. It is kept and shown with each value, so a long one takes far more than it does in the
+    /// file.
+    pub(crate) fn work_on_name(&mut self, size: usize, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        self.work(size.saturating_mul(size).saturating_add(200), depth - 1)
+    }
+
+    // ---- Elements
+
+    /// Reads all elements in a text. Returns how many there were.
+    fn elements(&mut self, p: &mut Parser, t: u32, d: &[u8], depth: usize) -> usize {
+        if depth == 0 {
+            return 0;
+        }
+        let depth = depth - 1;
+        if p.level >= LEVELS {
+            self.warn(b"XMP is nested too deeply. Some of it was left out", depth);
+            return 1;
+        }
+        p.level += 1;
+        let outer = p.outer;
+        p.outer = p.prefixes.len();
+        let mut count: i64 = 0;
+        let mut items: usize = 0;
+        let mut error = Vec::new();
+        let mut from = 0;
+        // The smallest element takes four bytes.
+        // size: length .d - .from
+        'elements: while from < d.len() && d.len() - from >= 4 {
+            let (next, element) = match next_tag(d, from) {
+                Next::End => break,
+                Next::Other(end) => (end, None),
+                Next::Section(start) => {
+                    let Some(end) = find_from(d, start, b"]]>") else {
+                        error = copy(b"Missing CDATA terminator");
+                        break;
+                    };
+                    (end.saturating_add(3), None)
+                }
+                Next::Note(start, end) => {
+                    if part(d, start, end.saturating_sub(start).saturating_sub(1)).ends_with(b"--") {
+                        (end, None)
+                    } else {
+                        let Some(end) = find_from(d, end, b"-->") else { break };
+                        (end.saturating_add(3), None)
+                    }
+                }
+                Next::Start(start, end, inner) => {
+                    let name = part(d, start, end.saturating_sub(start));
+                    let attributes = part(d, end, inner.saturating_sub(end).saturating_sub(1));
+                    if attributes.ends_with(b"/") {
+                        let attributes = base::bytes::without_end(attributes, b"/");
+                        (inner, Some(Element { name, attributes, inner: b"", noted: false }))
+                    } else {
+                        match close_of(d, inner, name) {
+                            Close::At(end, after, noted) => {
+                                let inner = part(d, inner, end.saturating_sub(inner));
+                                (after, Some(Element { name, attributes, inner, noted }))
+                            }
+                            Close::NoTag => {
+                                error = cat(&[b"XMP format error (no closing tag for ", name, b")"]);
+                                break;
+                            }
+                            Close::OpenSection => {
+                                error = copy(b"Missing CDATA terminator");
+                                break;
+                            }
+                            Close::OpenNote => {
+                                error = copy(b"Missing comment terminator");
+                                break;
+                            }
+                        }
+                    }
+                }
+            };
+            let start = from;
+            from = if next > from { next } else { from + 1 };
+            let lookups = p.prefixes.len().saturating_mul(4).saturating_add(100);
+            if !self.work((from - start).saturating_add(lookups), depth) {
+                break;
+            }
+            if let Some(e) = element {
+                match self.element(p, t, e, count, &mut items, depth) {
+                    Some(more) => count = count.wrapping_add(more),
+                    None => break,
+                }
+            }
+        }
+        if !error.is_empty() {
+            // Each message is compared with all that came before.
+            let known = self.warned.len().saturating_mul(8);
+            if self.work(known, depth) {
+                self.warn(&error, depth);
+            }
+        }
+        p.prefixes.truncate(p.outer);
+        p.outer = outer;
+        p.level = p.level.saturating_sub(1);
+        base::bytes::size(count)
+    }
+    /// Reads one element. Returns by how much it adds to the count of elements, or None if the rest of the list has to
+    /// be left out.
+    fn element(&mut self, p: &mut Parser, t: u32, e: Element<'_>, count: i64, items: &mut usize, depth: usize) -> Option<i64> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        let mut attributes = self.attributes(p, e.attributes, depth);
+        let name = copy(e.name);
+        let mut full = name;
+        if let (prefix, Some(rest)) = cut(&full, b':') {
+            if let Some(known) = self.prefix(p, prefix) {
+                full = cat(&[self.s.bytes(known), b":", rest]);
+            }
+        }
+        // A description in another one is a structure, and is left out of the path.
+        let mut resource = false;
+        match full.as_slice() {
+            b"rdf:li" => {
+                let inside = self.is_inside(p, b"rdf:li");
+                if *items >= ITEMS {
+                    let (id, space) = self.tag_id(p);
+                    let id = id.unwrap_or(Vec::new());
+                    let text = cat(&[b"Extracted only 1000 ", self.s.bytes(space), b":", &id, b" items. Ignore minor errors to extract all"]);
+                    self.warn_as(&text, b"[Minor] ", depth);
+                    return None;
+                }
+                // With the number of digits in front, so that the order of the texts is that of the numbers.
+                let n = count_text(*items);
+                full = cat(&[b"rdf:li ", &count_text(n.len()), &n]);
+                if *items == 0 && !inside {
+                    self.list_tags.clear();
+                }
+                *items = items.saturating_add(1);
+            }
+            b"rdf:Description" => if self.is_in_description(p) {
+                resource = true;
+                attributes.push(Attribute { name: self.s.keep(b"rdf:parseType"), value: b"Resource" });
+            },
+            b"xmp:xmpmeta" => full = copy(b"x:xmpmeta"),
+            _ => {}
+        }
+        let in_node = p.in_node;
+        'node: for &a in &attributes {
+            if self.s.is(a.name, b"rdf:nodeID") {
+                full = cat(&[&full, b" #", a.value]);
+                p.in_node = true;
+                resource = false;
+            }
+        }
+        let full_text = self.s.keep(&full);
+        let own = self.prop(p, full_text);
+        if !resource {
+            p.props.push(own);
+        }
+        if p.drawing {
+            if let Some(&second) = p.props.get(1) {
+                if !describes(self.s.bytes(second.full)) {
+                    if !resource {
+                        let _own = p.props.pop();
+                    }
+                    p.in_node = in_node;
+                    return Some(0);
+                }
+            }
+            if full.as_slice() == b"svg" || full.as_slice() == b"metadata" {
+                let renamed = self.s.keep(&cat(&[b"svg:", &full]));
+                let renamed = self.prop(p, renamed);
+                if let Some(last) = p.props.last_mut() {
+                    *last = renamed;
+                }
+            }
+        }
+        let ignored = self.is_ignored(p, &full);
+        let (about, shorthand) = self.shorthand(p, t, &full, ignored, &attributes, depth);
+        let nested = !e.inner.is_empty() && self.elements(p, t, e.inner, depth) > 0;
+        let mut added = 1;
+        if !nested {
+            // Without elements in it, the contents are the value.
+            let description = full.as_slice() == b"rdf:Description";
+            let stripped = if description || e.noted { strip_comments(e.inner) } else { Vec::new() };
+            let mut value = if description { trim(&stripped) } else if e.noted { stripped.as_slice() } else { e.inner };
+            let mut elsewhere = false;
+            if value.is_empty() {
+                if let Some(v) = resource_of(e.attributes) {
+                    value = v;
+                    elsewhere = true;
+                }
+            }
+            if !value.is_empty() || !shorthand {
+                let last = match p.props.last() {
+                    Some(&last) => last.full,
+                    None => EMPTY,
+                };
+                let last = self.s.bytes(last);
+                let is_description = last == b"et:desc";
+                if p.in_node && !p.list {
+                    self.save_blank(p, value, depth);
+                } else if last == b"rdf:type" && elsewhere {
+                    // The type of a structure that says nothing else.
+                } else if is_description || (count != 0 && (last == b"et:prt" || last == b"et:val")) {
+                    added = 0;
+                } else if p.list {
+                    self.found_in_list(p, t, value, depth);
+                } else {
+                    self.found_xmp(p, t, value, Some(about), depth);
+                }
+            }
+        }
+        if !resource {
+            let _own = p.props.pop();
+        }
+        p.in_node = in_node;
+        Some(added)
+    }
+    /// Whether this place is in a description that isn't a blank node.
+    fn is_in_description(&self, p: &Parser) -> bool {
+        for &x in &p.props {
+            if self.s.is(x.full, b"rdf:Description") {
+                return true;
+            }
+        }
+        false
+    }
+
+    // ---- Blank nodes
+
+    /// Keeps the value of the current place, for each node on the path to it.
+    pub(crate) fn save_blank(&mut self, p: &mut Parser, value: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut path = Vec::new();
+        for &x in &p.props {
+            if !path.is_empty() {
+                path.push(b'/');
+            }
+            path.extend_from_slice(self.s.bytes(x.full));
+        }
+        let mut from = 0;
+        // size: length .path - .from
+        'nodes: while from < path.len() {
+            let Some(mark) = find_from(&path, from, b" #") else { break };
+            let start = mark.saturating_add(2);
+            let end = find_from(&path, start, b"/").unwrap_or(path.len());
+            let most = path.len().saturating_add(value.len()).saturating_add(100);
+            if !self.work(most.saturating_mul(p.nodes.len().saturating_add(1)), depth) {
+                return;
+            }
+            let id = part(&path, start, end.saturating_sub(start));
+            // The name of the element with the ID, and what is before it.
+            if let Some((before, name)) = base::bytes::rcut(part(&path, 0, mark), b'/') {
+                let mut before = copy(before);
+                let mut rest = copy(tail(&path, end));
+                if name != b"rdf:Description" {
+                    if rest.is_empty() {
+                        before = cat(&[&before, b"/", name]);
+                    } else {
+                        rest = cat(&[b"/", name, &rest]);
+                    }
+                }
+                let blank = if rest.is_empty() && value.is_empty() { None } else { Some(Blank { after: rest, path: copy(&path), value: copy(value) }) };
+                add_node(&mut p.nodes, id, before, blank);
+            }
+            from = if end > from { end } else { from + 1 };
+        }
+    }
+    /// Stores the values of blank nodes, once for each place that refers to them.
+    fn found_nodes(&mut self, p: &mut Parser, t: u32, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let nodes = std::mem::take(&mut p.nodes);
+        'nodes: for node in &nodes {
+            let mut used = false;
+            'places: for before in &node.before {
+                // Nothing describes what is only named.
+                if !has(before, b"/rdf:Description/") {
+                    continue;
+                }
+                used = true;
+                'values: for v in &node.values {
+                    self.found_blank(p, t, &cat(&[before, &v.after]), &v.value, depth);
+                }
+            }
+            if !used {
+                'unused: for v in &node.values {
+                    self.found_blank(p, t, &v.path, &v.value, depth);
+                }
+            }
+        }
+    }
+    fn found_blank(&mut self, p: &mut Parser, t: u32, path: &[u8], value: &[u8], depth: usize) {
+        if depth == 0 || !self.work(path.len().saturating_add(value.len()).saturating_add(100), depth - 1) {
+            return;
+        }
+        let depth = depth - 1;
+        p.props.clear();
+        let mut rest = Some(path);
+        'names: for _i in 0..path.len().saturating_add(1) {
+            let Some(d) = rest else { break };
+            let (name, next) = cut(d, b'/');
+            let name = self.s.keep(name);
+            let own = self.prop(p, name);
+            p.props.push(own);
+            rest = next;
+        }
+        self.found_xmp(p, t, value, None, depth);
+        p.props.clear();
+    }
+    /// Whether one of the elements around this place has this name. The items of a list have their number after it.
+    fn is_inside(&self, p: &Parser, name: &[u8]) -> bool {
+        for &x in &p.props {
+            if cut(self.s.bytes(x.full), b' ').0 == name {
+                return true;
+            }
+        }
+        false
+    }
+}
+/// Adds a path to a node, and a value if there is one. All are kept in order, as ExifTool handles them.
+fn add_node(nodes: &mut Vec<Node>, id: &[u8], before: Vec<u8>, blank: Option<Blank>) {
+    let mut at = 0;
+    // size: length .nodes - .at
+    'nodes: while at < nodes.len() {
+        match order(&nodes[at].id, id) {
+            Ordering::Less => at += 1,
+            Ordering::Equal => break,
+            Ordering::Greater => {
+                nodes.insert(at, Node { id: copy(id), before: Vec::new(), values: Vec::new() });
+                break;
+            }
+        }
+    }
+    if at >= nodes.len() {
+        nodes.push(Node { id: copy(id), before: Vec::new(), values: Vec::new() });
+    }
+    let Some(node) = nodes.get_mut(at) else { return };
+    let mut place = 0;
+    let mut is_known = false;
+    // size: length .node.before - .place
+    'places: while place < node.before.len() {
+        match order(&node.before[place], &before) {
+            Ordering::Less => place += 1,
+            Ordering::Equal => {
+                is_known = true;
+                break;
+            }
+            Ordering::Greater => break,
+        }
+    }
+    if !is_known && place <= node.before.len() {
+        node.before.insert(place, before);
+    }
+    let Some(blank) = blank else { return };
+    let mut i = 0;
+    // size: length .node.values - .i
+    'values: while i < node.values.len() {
+        match order(&node.values[i].after, &blank.after) {
+            Ordering::Less => i += 1,
+            Ordering::Equal => {
+                node.values[i] = blank;
+                return;
+            }
+            Ordering::Greater => break,
+        }
+    }
+    if i <= node.values.len() {
+        node.values.insert(i, blank);
+    }
+}
+/// Whether there is nothing in it but spaces, and zeros after them.
+fn is_blank(d: &[u8]) -> bool {
+    let mut zeros = false;
+    for &b in d {
+        if b == 0 {
+            zeros = true;
+        } else if b != b' ' || zeros {
+            return false;
+        }
+    }
+    true
+}
+/// Whether the outer element of XMP starts here.
+fn is_meta(d: &[u8], from: usize) -> bool {
+    let names: [&[u8]; 4] = [b"<x:xmpmeta", b"<x:xapmeta", b"<xmp:xmpmeta", b"<xmp:xapmeta"];
+    for &name in &names {
+        if starts_at(d, from, name) {
+            return true;
+        }
+    }
+    false
+}
+fn has_meta(d: &[u8]) -> bool {
+    has(d, b"<x:xmpmeta") || has(d, b"<x:xapmeta") || has(d, b"<xmp:xmpmeta") || has(d, b"<xmp:xapmeta")
+}
+
+// ---- Encodings
+
+/// The first bytes of a file, without zeros and without comments at the start. It is as much as ExifTool looks at to tell
+/// what the file is. None if it starts with a very long comment.
+fn head_of(file: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    // size: length .file - .at
+    'pieces: while at < file.len() {
+        for &b in part(file, at, 256) {
+            if b != 0 {
+                out.push(b);
+            }
+        }
+        at = at.saturating_add(256);
+        // size: length .out
+        'comments: while trim_start(&out).starts_with(b"<!--") {
+            let start = out.len().saturating_sub(trim_start(&out).len());
+            let mut left = 0;
+            let mut from = start.saturating_add(4);
+            // There has to be a space after it, or it goes on until the next one that has.
+            // size: length .out - .from
+            'ends: while from < out.len() {
+                let Some(end) = find_from(&out, from, b"-->") else { break };
+                let rest = tail(&out, end.saturating_add(3));
+                left = trim_start(rest).len();
+                if left < rest.len() {
+                    break;
+                }
+                left = 0;
+                from = if end >= from { end.saturating_add(1) } else { from.saturating_add(1) };
+            }
+            if left == 0 || left >= out.len() {
+                break;
+            }
+            out = copy(tail(&out, out.len() - left));
+            if left <= 128 {
+                continue 'pieces;
+            }
+        }
+        if !trim_start(&out).starts_with(b"<!--") {
+            break;
+        }
+        if out.len() > 10_000 {
+            return None;
+        }
+    }
+    Some(out)
+}
+/// The units of a file that is XML but no packet. `mark` is the length of its byte order mark.
+fn units_of_file(file: &[u8], mark: usize) -> Option<Units> {
+    let (a, b, c, d) = (at(file, 0), at(file, 1), at(file, 2), at(file, 3));
+    if file.len() < 4 {
+        return None;
+    }
+    if a == 0 && b == 0 {
+        return Some(Units { size: 4, big: true });
+    }
+    if c == 0 && d == 0 {
+        return Some(Units { size: 4, big: false });
+    }
+    if mark > 0 {
+        return Some(Units { size: 2, big: a == 0xfe });
+    }
+    if a == 0 || b == 0 { Some(Units { size: 2, big: a == 0 }) } else { None }
+}
+/// Whether this starts with these characters, each followed by some zeros. Returns the position after them.
+fn spaced(d: &[u8], from: usize, text: &[u8], zeros: usize) -> Option<usize> {
+    let mut i = from;
+    for &c in text {
+        if at(d, i) != c {
+            return None;
+        }
+        i = i.saturating_add(1);
+        for _k in 0..zeros {
+            if base::bytes::byte(d, i) != Some(0) {
+                return None;
+            }
+            i = i.saturating_add(1);
+        }
+    }
+    Some(i)
+}
+/// The units of a packet, by its start: `<?xpacket begin="` and a byte order mark. Also whether that mark is right.
+fn units_of_packet(d: &[u8]) -> (Option<Units>, bool) {
+    let start: &[u8] = b"<?xpacket begin=";
+    let sizes: [(usize, usize); 2] = [(2, 1), (4, 3)];
+    for &(size, zeros) in &sizes {
+        for big in [true, false] {
+            let lead = if big { zeros } else { 0 };
+            let mut is_led = true;
+            for i in 0..lead {
+                if base::bytes::byte(d, i) != Some(0) {
+                    is_led = false;
+                }
+            }
+            if !is_led {
+                continue;
+            }
+            // Each character is followed by the zeros of the next one, or by its own.
+            let Some(end) = spaced(d, lead, start, zeros) else { continue };
+            if end >= d.len() {
+                continue;
+            }
+            // After the quote.
+            let rest = tail(d, end.saturating_add(1));
+            let mark: &[u8] = match (size, big) {
+                (2, true) => b"\xfe\xff",
+                (2, false) => b"\0\xff\xfe",
+                (_, true) => b"\0\0\xfe\xff",
+                _ => b"\0\0\0\xff\xfe\0\0",
+            };
+            return (Some(Units { size, big }), rest.starts_with(mark));
+        }
+    }
+    (None, true)
+}
+/// How to read a packet that is part of a file.
+fn source_of(d: &[u8]) -> Source {
+    let mut source = Source { units: None, mark: 0, plain: false, drawing: false };
+    let mark: usize = if d.starts_with(b"\0\0\xfe\xff") || d.starts_with(b"\xff\xfe\0\0") {
+        4
+    } else if d.starts_with(b"\xfe\xff") || d.starts_with(b"\xff\xfe") {
+        2
+    } else if d.starts_with(b"\xef\xbb\xbf") {
+        3
+    } else {
+        return source;
+    };
+    if starts_loosely(tail(d, mark), b"<?xpacket") {
+        source.mark = mark;
+    } else if starts_loosely(tail(d, mark), b"<?xml ") {
+        source.plain = true;
+        // ExifTool takes text with a mark for UTF-8 as that of two bytes. Nothing can be read then.
+        source.units = Some(Units { size: if mark == 4 { 4 } else { 2 }, big: at(d, 0) == 0xfe || at(d, 0) == 0 });
+    }
+    source
+}
+/// The same as `starts_with`, but there may be zeros before each letter.
+fn starts_loosely(d: &[u8], start: &[u8]) -> bool {
+    let mut rest = d;
+    for &c in start {
+        let mut i = 0;
+        // size: length .rest - .i
+        'zeros: while i < rest.len() && rest[i] == 0 {
+            i += 1;
+        }
+        if base::bytes::byte(rest, i) != Some(c) {
+            return false;
+        }
+        rest = tail(rest, i.saturating_add(1));
+    }
+    true
+}
+/// The characters of text in units of 2 or 4 bytes, one for each.
+fn characters(d: &[u8], units: Units) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    // size: length .d - .from
+    'units: while from < d.len() {
+        if units.size == 4 {
+            let Some(n) = u32_at(d, from, units.big) else { break };
+            out.push(n);
+            from = from.saturating_add(4);
+        } else {
+            let Some(n) = u16_at(d, from, units.big) else { break };
+            out.push(n as u32);
+            from = from.saturating_add(2);
+        }
+    }
+    out
+}
+/// A packet that was encoded twice, after its byte order mark: with its characters as bytes. None if it wasn't.
+fn encoded_once(d: &[u8], mark: usize) -> Option<Vec<u8>> {
+    let rest = tail(d, mark);
+    let all = if mark == 3 {
+        if !base::utf8::is_valid(rest) {
+            return None;
+        }
+        base::utf8::chars(rest)
+    } else {
+        characters(rest, Units { size: mark, big: at(d, 0) == 0xfe || at(d, 0) == 0 })
+    };
+    let mut out = Vec::with_capacity(all.len());
+    for &c in &all {
+        if c > 255 {
+            return None;
+        }
+        out.push(c as u8);
+    }
+    Some(out)
+}
+/// Text in units of 2 or 4 bytes as UTF-8.
+fn narrowed(d: &[u8], units: Units) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &c in &characters(d, units) {
+        base::utf8::push(&mut out, c);
+    }
+    out
+}

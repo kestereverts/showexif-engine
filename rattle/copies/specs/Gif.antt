@@ -1,0 +1,85 @@
+-- What a clean copy of a GIF file is. Read `IsSound`, and then `write`.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, length, ltb, take, true, ℕ, ⊤, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌^◌
+from Rattle.base.specs use little16
+from Rattle.copies.specs.Numbers use IsColoured
+from Rattle.copies.types use
+    about-About as About, gif-Colours as Colours, gif-Frame as Frame, gif-Gif as Gif, gif-TRAILER as TRAILER, gif-Time as Time
+use Rattle.copies.specs.Xmp as xmp
+use Rattle.profile.specs as profile
+use Rattle.profile.types as profile_types
+from text.TextBytes use bytes
+
+-- ---------------------------------------------------------------- what a sound picture is
+
+abbrev pub AreColours : Colours → Type 0
+AreColours it = (it.size ≤ 8) × (length it.list ≡ cond (eqb it.size 0) 0 (3 * 2 ^ it.size))
+
+abbrev pub IsTime : Option Time → Type 0
+IsTime None = ⊤
+IsTime (Some it) = (it.after ≤ 7) × (it.delay ≤ 8191) × ((it.clear ≡ true) ⊎ (it.colour ≡ 0))
+
+abbrev pub IsFrame : Frame → Type 0
+IsFrame it =
+    IsTime it.time × (it.x ≤ 16383) × (it.y ≤ 16383)
+    × (1 ≤ it.width) × (it.width ≤ 16383) × (1 ≤ it.height) × (it.height ≤ 16383)
+    × AreColours it.colours × (1 ≤ it.bits) × (it.bits ≤ 8)
+
+abbrev pub AreFrames : List Frame → Type 0
+AreFrames [] = ⊤
+AreFrames (it ∷ rest) = IsFrame it × AreFrames rest
+
+abbrev pub IsSound : Gif → Type 0
+IsSound it =
+    (it.width ≤ 16383) × (it.height ≤ 16383) × AreColours it.colours × IsColoured it.profile × AreFrames it.frames
+
+-- ---------------------------------------------------------------- the bytes of a copy
+
+-- Data in blocks of up to 255 bytes, each with its length, and an empty one after them.
+abbrev pub block : List ℕ → List ℕ
+block d = [ length d ] ++ d
+
+abbrev pub some_blocks : (count : ℕ) → List ℕ → List ℕ
+some_blocks zero d = []
+some_blocks (suc count) d = block (take 255 d) ++ some_blocks count (drop 255 d)
+
+abbrev pub blocks : List ℕ → List ℕ
+blocks d = some_blocks (length d / 255 + cond (ltb 0 (length d % 255)) 1 0) d ++ [ 0 ]
+
+abbrev pub flags : Colours → ℕ
+flags it = cond (eqb it.size 0) 0 (127 + it.size)
+
+abbrev pub head : Gif → List ℕ
+head it =
+    bytes "GIF89a" ++ (little16 it.width ++ (little16 it.height
+      ++ ([ flags it.colours + 112, 0, 0 ] ++ it.colours.list)))
+
+abbrev pub repeats : Option ℕ → List ℕ
+repeats None = []
+repeats (Some n) = [ 33, 255, 11 ] ++ (bytes "NETSCAPE2.0" ++ ([ 3, 1 ] ++ (little16 n ++ [ 0 ])))
+
+abbrev pub coloured : Option profile_types.Profile → List ℕ
+coloured None = []
+coloured (Some it) = [ 33, 255, 11 ] ++ (bytes "ICCRGBG1012" ++ blocks (profile.write it))
+
+abbrev pub statement : List ℕ → List ℕ
+statement [] = []
+statement (b ∷ rest) = [ 33, 255, 11 ] ++ (bytes "XMP DataXMP" ++ ((b ∷ rest) ++ TRAILER))
+
+abbrev pub time : Option Time → List ℕ
+time None = []
+time (Some it) = [ 33, 249, 4, it.after * 4 + cond it.clear 1 0 ] ++ (little16 it.delay ++ [ it.colour, 0 ])
+
+abbrev pub frame : Frame → List ℕ
+frame it =
+    time it.time ++ ([ 44 ] ++ (little16 it.x ++ (little16 it.y ++ (little16 it.width ++ (little16 it.height
+      ++ ([ flags it.colours + cond it.interlaced 64 0 ] ++ (it.colours.list ++ ([ it.bits ] ++ blocks it.pixels))))))))
+
+abbrev pub frames : List Frame → List ℕ
+frames [] = []
+frames (it ∷ rest) = frame it ++ frames rest
+
+abbrev pub write : Gif → About → List ℕ
+write it about =
+    head it ++ (repeats it.repeats ++ (coloured it.profile ++ (statement (xmp.statement about) ++ (frames it.frames ++ [ 59 ]))))

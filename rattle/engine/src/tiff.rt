@@ -1,0 +1,272 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! TIFF headers: the start of EXIF blocks, TIFF files and most RAW files.
+
+use crate::numbers::format_size;
+use crate::vm::length;
+use crate::{Dir, Et, Lookup};
+use base::bytes::{cat, copy, exact, find, part, starts_at, without_end};
+use base::numbers::{count_text, int_text};
+use store::names::table;
+use store::{EMPTY, V};
+
+impl<'f> Et<'f> {
+    /// Reads a TIFF structure inside another file, as described by `dir`.
+    pub(crate) fn tiff_in(&mut self, dir: &Dir<'_>, t: Option<u32>, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let kind = self.s.copy(dir.parent);
+        // Where there is a file, it is read from there, and its values may lie anywhere in it.
+        if let Some(raf) = dir.raf {
+            if dir.base < 0 {
+                return false;
+            }
+            let Some(head) = exact(raf, base::bytes::place(dir.base), 8) else { return false };
+            return self.tiff_nested(head, dir, t, &kind, dir.raf, depth - 1);
+        }
+        self.tiff_nested(dir.bytes(), dir, t, &kind, None, depth - 1)
+    }
+    /// Reads a TIFF structure that starts at a position in the file, and may use all of the file.
+    pub(crate) fn tiff_at(&mut self, file: &[u8], start: usize, t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let Some(head) = exact(file, start, 8) else { return false };
+        let mut dir = Dir::new(head);
+        dir.base = length(start);
+        self.tiff_nested(head, &dir, Some(t), b"", Some(file), depth - 1)
+    }
+    fn tiff_nested(&mut self, d: &[u8], dir: &Dir<'_>, t: Option<u32>, kind: &[u8], file: Option<&[u8]>, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        let previous = self.exif;
+        let position = self.get(b"EXIF_POS");
+        let order = self.big;
+        self.exif = self.s.keep(d);
+        self.set(b"EXIF_POS", V::Int(dir.base.wrapping_add(self.base)));
+        let ok = self.tiff_body(d, dir, t, kind, file, depth);
+        if position.is_def() {
+            self.exif = previous;
+            self.set(b"EXIF_POS", position);
+        }
+        self.big = order;
+        ok
+    }
+    /// Reads a file that is a TIFF structure. `kind` is what the file name suggests: TIFF, NEF, ARW, …
+    /// It starts at `from`, behind a header that isn't known.
+    pub(crate) fn process_tiff_file(&mut self, file: &[u8], from: usize, kind: &[u8], depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let Some(head) = exact(file, from, 8) else { return false };
+        self.exif = self.s.keep(head);
+        self.set(b"EXIF_POS", V::Int(length(from)));
+        let mut dir = Dir::new(head);
+        dir.base = length(from);
+        dir.raf = Some(file);
+        self.tiff_body(head, &dir, None, kind, Some(file), depth - 1)
+    }
+    fn tiff_body(&mut self, head: &[u8], dir: &Dir<'_>, t: Option<u32>, kind: &[u8], file: Option<&[u8]>, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        if !self.set_order(part(head, 0, 2)) {
+            return false;
+        }
+        let (Some(magic), Some(offset)) = (self.u16(head, 2), self.u32(head, 4)) else { return false };
+        if kind == b"APP1" && magic != 0x2a {
+            self.warn(b"Invalid magic number in EXIF TIFF header", depth);
+        }
+        if offset < 8 {
+            return false;
+        }
+        let mut t = t;
+        let mut kind = copy(kind);
+        let mut data = head;
+        if let Some(f) = file {
+            let start = base::bytes::size(dir.base);
+            if magic == 0x2a && offset >= 16 {
+                let Some(sign) = exact(f, start.saturating_add(8), 8) else { return false };
+                data = part(f, start, 16);
+                self.exif = self.s.keep(data);
+                if sign.starts_with(b"CR\x02\0") {
+                    kind = copy(b"CR2");
+                } else if sign.starts_with(b"\xba\xb0\xac\xbb") {
+                    kind = copy(b"Canon 1D RAW");
+                }
+            } else if magic == 0x55 && is_raw_name(&kind) {
+                if offset >= 0x18 && starts_at(f, start.saturating_add(8), b"\x88\xe7\x74\xd8\xf8\x25\x1d\x4d\x94\x7a\x6e\x77\x82\x2b\x5d\x6a") {
+                    if kind.as_slice() != b"RWL" {
+                        kind = copy(b"RW2");
+                    }
+                } else {
+                    kind = copy(b"RAW");
+                }
+                t = Some(table::PanasonicRaw_Main);
+            } else if kind.as_slice() == b"TIFF" {
+                if magic == 0x2b && self.process_big_tiff(base::bytes::tail(f, start), depth) {
+                    self.count_pages(depth);
+                    return true;
+                }
+                if magic == 0x4f52 || magic == 0x5352 {
+                    kind = copy(b"ORF");
+                    self.set_file_type(Some(b"ORF"), None, depth);
+                } else if magic == 0x4352 {
+                    kind = copy(b"DCP");
+                } else if !self.big && magic & 0xff == 0xbc {
+                    kind = copy(b"HDP");
+                    let version = base::bytes::at(head, 3);
+                    if version > 1 {
+                        self.fail(&cat(&[b"Windows HD Photo version ", &count_text(version as usize), b" files not yet supported"]), depth);
+                        return true;
+                    }
+                }
+            } else if kind.as_slice() == b"ARW" {
+                let name = self.s.keep(b"IFD1");
+                self.low_priority.push(name);
+            }
+            if !kind.is_empty() && !self.has_tag(b"FileType") {
+                let based = match self.base_types(&kind).first() {
+                    Some(b) => b.as_slice() == b"TIFF",
+                    None => false,
+                };
+                let ours = based || find(&kind, b"RAW").is_some();
+                self.set_file_type(if ours { Some(&kind) } else { None }, None, depth);
+            }
+        }
+        let mut name = self.s.keep(b"IFD0");
+        if self.s.is(dir.name, b"ExifIFD") || self.s.is(dir.name, b"GPS") {
+            name = dir.name;
+        }
+        let g0 = match t {
+            Some(t) => self.s.meta(t).g0,
+            None => EMPTY,
+        };
+        if let (Some(t), false) = (t, self.s.is(g0, b"EXIF")) {
+            name = if self.s.is(g0, b"MakerNotes") { g0 } else { self.s.meta(t).g1 };
+        } else {
+            let order = self.order();
+            self.found_text(b"ExifByteOrder", order, depth);
+            self.set_text(b"ExifByteOrder", order);
+        }
+        self.set_text(b"TIFF_TYPE", &kind);
+        let mut ifd = Dir::new(data);
+        ifd.base = dir.base;
+        ifd.start = offset as i64;
+        ifd.len = Some(length(data.len()) - offset as i64);
+        ifd.raf = file;
+        ifd.name = name;
+        ifd.parent = self.s.keep(&kind);
+        ifd.multi = dir.multi;
+        self.process(&mut ifd, t.unwrap_or(table::Exif_Main), None, depth);
+        if self.has_tag(b"GeoTiffDirectory") {
+            self.process_geotiff(depth);
+        }
+        if let Some(f) = file {
+            self.process_trailers(f, None, depth);
+        }
+        let file_type = self.text(b"FileType");
+        if self.s.truthy(self.get(b"DNGVersion"))
+            && self.is(b"FILE_TYPE", b"TIFF")
+            && file_type.as_slice() != b"DNG"
+            && file_type.as_slice() != b"GPR"
+        {
+            self.set_text(b"TIFF_TYPE", b"DNG");
+            self.override_type(b"DNG", None);
+        }
+        if self.is(b"TIFF_TYPE", b"TIFF") {
+            self.count_pages(depth);
+        } else if self.is(b"TIFF_TYPE", b"NRW") && self.has_tag(b"NEFLinearizationTable") {
+            self.set_text(b"TIFF_TYPE", b"NEF");
+            self.override_type(b"NEF", None);
+        }
+        true
+    }
+
+    fn count_pages(&mut self, depth: usize) {
+        if depth > 0 && self.s.truthy(self.get(b"MultiPage")) {
+            let n = self.get(b"PageCount");
+            self.found(b"PageCount", n, depth - 1);
+        }
+    }
+    /// The bytes of a tag that was read before.
+    fn raw_bytes(&mut self, name: &[u8], depth: usize) -> Vec<u8> {
+        if depth == 0 {
+            return Vec::new();
+        }
+        let v = self.value_of(name, depth - 1);
+        self.s.text_of(self.s.deref(v))
+    }
+    fn process_geotiff(&mut self, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let dir = self.raw_bytes(b"GeoTiffDirectory", depth);
+        let double = self.raw_bytes(b"GeoTiffDoubleParams", depth);
+        let ascii = self.raw_bytes(b"GeoTiffAsciiParams", depth);
+        if self.is(b"DidGeoTiff", &dir) {
+            return;
+        }
+        self.set_text(b"DidGeoTiff", &dir);
+        let t = table::GeoTiff_Main;
+        let count = self.n16(&dir, 6);
+        if length(dir.len()) < 8 * (count + 1) {
+            self.warn(b"Bad GeoTIFF directory", depth);
+        } else {
+            let (a, b, c) = (self.n16(&dir, 0), self.n16(&dir, 2), self.n16(&dir, 4));
+            self.handle_text(t, b"1", &cat(&[&int_text(a), b".", &int_text(b), b".", &int_text(c)]), depth);
+            for i in 0..base::bytes::size(count) {
+                let at = length(i).wrapping_add(1).wrapping_mul(8);
+                let id = int_text(self.n16(&dir, at));
+                let Lookup::Definition(info) = self.tag_info(t, &id, None, b"", 0, depth) else { continue };
+                let place = self.n16(&dir, at.wrapping_add(2));
+                let mut count = base::bytes::size(self.n16(&dir, at.wrapping_add(4)));
+                let mut offset = base::bytes::size(self.n16(&dir, at.wrapping_add(6)));
+                let name = self.s.copy(self.s.info(info).name);
+                let (format, d): (&[u8], &[u8]) = match place {
+                    0 => {
+                        // The value itself is in the directory.
+                        offset = base::bytes::size(at / 2).saturating_add(3);
+                        count = 1;
+                        (b"int16u", &dir)
+                    }
+                    0x87af => (b"int16u", &dir),
+                    0x87b0 => (b"double", &double),
+                    0x87b1 => (b"string", &ascii),
+                    _ => {
+                        self.warn(&cat(&[b"Unknown GeoTiff location (", &int_text(place), b") for ", &name]), depth);
+                        continue;
+                    }
+                };
+                let size = format_size(format);
+                if d.len() < size.saturating_mul(offset.saturating_add(count)) {
+                    self.warn(&cat(&[b"Missing ", format, b" data for ", &name]), depth);
+                    continue;
+                }
+                let from = offset.saturating_mul(size);
+                let mut v = self.read_value(d, from, format, Some(count), d.len().saturating_sub(from));
+                if format == b"string" {
+                    let t = self.s.text_of(v);
+                    let t = if t.ends_with(b"\0") { without_end(&t, b"\0") } else { without_end(&t, b"|") };
+                    v = self.s.text(t);
+                }
+                self.found_tag(info, v, depth);
+            }
+        }
+        // The raw blocks have been read into tags of their own.
+        self.delete(b"GeoTiffDirectory");
+        self.delete(b"GeoTiffDoubleParams");
+        self.delete(b"GeoTiffAsciiParams");
+    }
+}
+fn is_raw_name(kind: &[u8]) -> bool {
+    kind == b"RAW" || kind == b"RW2" || kind == b"RWL" || kind == b"TIFF"
+}
+pub(crate) fn data_note(what: &[u8], size: usize) -> Vec<u8> {
+    cat(&[what, b" data ", &count_text(size), b" bytes"])
+}

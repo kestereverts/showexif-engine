@@ -1,0 +1,281 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! The `mini` box: a small HEIF or AVIF picture whose description takes a few bytes, without the usual boxes.
+
+use crate::xmp_text::tag_name;
+use crate::{Dir, Et, vm::length};
+use base::bytes::{at, is_letter, is_upper, part};
+use store::names::field;
+use store::{Field, V};
+
+/// How the numbers at the start are read. Their first bit is the largest. After the end, all are 0.
+#[derive(Drop)]
+struct Header<'a> {
+    d: &'a [u8],
+    /// Position of the next bit.
+    at: usize,
+    ended: bool,
+}
+impl<'a> Header<'a> {
+    fn bits(&mut self, count: usize) -> Option<u64> {
+        if self.at.saturating_add(count) > self.d.len().saturating_mul(8) {
+            self.ended = true;
+            return None;
+        }
+        self.ended = false;
+        let mut n: u64 = 0;
+        for _i in 0..count {
+            let bit = at(self.d, self.at / 8) >> (7 - self.at % 8) & 1;
+            n = n.wrapping_shl(1) | bit as u64;
+            self.at = self.at.saturating_add(1);
+        }
+        Some(n)
+    }
+}
+/// The sizes of the parts after the header, in the order in which they are stored.
+#[derive(Drop)]
+struct Sizes {
+    codec: usize,
+    alpha_codec: usize,
+    map_codec: usize,
+    icc: usize,
+    map_icc: usize,
+    map_metadata: usize,
+    alpha: usize,
+    map: usize,
+    picture: usize,
+    exif: usize,
+    xmp: usize,
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn process_mini(&mut self, d: &[u8], t: u32, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        if self.is(b"FileType", b"MSF3") {
+            self.warn(b"Can't yet read msf3 mini metadata", depth);
+            return true;
+        }
+        let mut h = Header { d, at: 0, ended: false };
+        let Some((sizes, packed)) = self.mini_header(&mut h, t, depth) else { return false };
+        let mut from = h.at.saturating_add(7) / 8;
+        let first = [sizes.codec, sizes.alpha_codec, sizes.map_codec];
+        for &n in &first {
+            from = from.saturating_add(n);
+        }
+        let icc = from;
+        let middle = [sizes.icc, sizes.map_icc, sizes.map_metadata, sizes.alpha, sizes.map, sizes.picture];
+        for &n in &middle {
+            from = from.saturating_add(n);
+        }
+        let exif = from;
+        let xmp = exif.saturating_add(sizes.exif);
+        self.mini_part(d, t, b"icc", icc, sizes.icc, false, depth);
+        self.mini_part(d, t, b"exif", exif, sizes.exif, packed, depth);
+        self.mini_part(d, t, b"xmp", xmp, sizes.xmp, packed, depth);
+        if xmp.saturating_add(sizes.xmp) != d.len() {
+            self.warn(b"Unexpected mini box size", depth);
+        }
+        true
+    }
+    /// Reads a number of the header and stores it as a tag. 0 if the data ended before it.
+    fn mini_tag(&mut self, h: &mut Header<'_>, t: u32, count: usize, id: &[u8], depth: usize) -> u64 {
+        let Some(n) = h.bits(count) else { return 0 };
+        if depth == 0 {
+            return n;
+        }
+        let depth = depth - 1;
+        if self.s.infos(t, id).1 == 0 {
+            let name = self.s.keep(&tag_name(&joined(id)));
+            let own = self.s.keep(id);
+            let draft = self.s.draft(t, own, name);
+            let i = self.s.new_info(draft, &[(field::Unknown, Field::I(1))]);
+            self.s.add_info(t, i);
+        }
+        self.handle(t, id, V::unsigned(n), depth);
+        n
+    }
+    /// Reads the header. Returns the sizes of what follows, and whether EXIF and XMP are compressed. None if it is
+    /// too short.
+    fn mini_header(&mut self, h: &mut Header<'_>, t: u32, depth: usize) -> Option<(Sizes, bool)> {
+        if depth == 0 {
+            return None;
+        }
+        let depth = depth - 1;
+        self.mini_tag(h, t, 2, b"mini_version", depth);
+        let has_codecs = self.mini_tag(h, t, 1, b"explicit_codec_types_flag", depth) == 1;
+        let is_float = self.mini_tag(h, t, 1, b"float_flag", depth) == 1;
+        self.mini_tag(h, t, 1, b"full_range_flag", depth);
+        let has_alpha = self.mini_tag(h, t, 1, b"alpha_flag", depth) == 1;
+        let has_colors = self.mini_tag(h, t, 1, b"explicit_cicp_flag", depth) == 1;
+        let is_hdr = self.mini_tag(h, t, 1, b"hdr_flag", depth) == 1;
+        let has_icc = self.mini_tag(h, t, 1, b"icc_flag", depth) == 1;
+        let has_exif = self.mini_tag(h, t, 1, b"exif_flag", depth) == 1;
+        let has_xmp = self.mini_tag(h, t, 1, b"xmp_flag", depth) == 1;
+        let chroma = self.mini_tag(h, t, 2, b"chroma_subsampling", depth);
+        self.mini_tag(h, t, 3, b"orientation_minus1", depth);
+        let side = if self.mini_tag(h, t, 1, b"large_dimensions_flag", depth) == 1 { 15 } else { 7 };
+        if h.ended {
+            return None;
+        }
+        self.mini_tag(h, t, side, b"width_minus1", depth);
+        self.mini_tag(h, t, side, b"height_minus1", depth);
+        skip_centers(h, chroma);
+        if is_float {
+            self.mini_tag(h, t, 2, b"bit_depth_log2_minus4", depth);
+        } else if self.mini_tag(h, t, 1, b"high_bit_depth_flag", depth) == 1 {
+            self.mini_tag(h, t, 3, b"bit_depth_minus_9", depth);
+        }
+        if has_alpha {
+            self.mini_tag(h, t, 1, b"alpha_is_premultiplied", depth);
+        }
+        if has_colors {
+            self.mini_tag(h, t, 8, b"colour_primaries", depth);
+            self.mini_tag(h, t, 8, b"transfer_characteristics", depth);
+            if chroma != 0 {
+                self.mini_tag(h, t, 8, b"matrix_coefficients", depth);
+            }
+        }
+        if has_codecs {
+            self.mini_tag(h, t, 32, b"infe_type", depth);
+            self.mini_tag(h, t, 32, b"codec_config_type", depth);
+        }
+        let mut has_map = false;
+        let mut has_map_icc = false;
+        if is_hdr {
+            has_map = self.mini_tag(h, t, 1, b"gainmap_flag", depth) == 1;
+            if has_map {
+                has_map_icc = self.mini_gain_map(h, t, side, depth);
+            }
+        }
+        let is_large = (has_icc || has_exif || has_xmp || has_map) && self.mini_tag(h, t, 1, b"large_metadata_flag", depth) == 1;
+        let metadata = if is_large { 20 } else { 10 };
+        let codec = if self.mini_tag(h, t, 1, b"large_codec_config_flag", depth) == 1 { 12 } else { 3 };
+        let item = if self.mini_tag(h, t, 1, b"large_item_data_flag", depth) == 1 { 28 } else { 15 };
+        let mut s = Sizes { codec: 0, alpha_codec: 0, map_codec: 0, icc: 0, map_icc: 0, map_metadata: 0, alpha: 0, map: 0, picture: 0, exif: 0, xmp: 0 };
+        if has_icc {
+            s.icc = self.mini_size(h, t, metadata, b"icc_data_size_minus1", 1, depth);
+        }
+        if has_map_icc {
+            s.map_icc = self.mini_size(h, t, metadata, b"tmap_icc_data_size_minus1", 1, depth);
+        }
+        if has_map {
+            s.map_metadata = self.mini_size(h, t, metadata, b"gainmap_metadata_size", 0, depth);
+            s.map = self.mini_size(h, t, item, b"gainmap_item_data_size", 0, depth);
+            if s.map != 0 {
+                s.map_codec = self.mini_size(h, t, codec, b"gainmap_item_codec_config_size", 0, depth);
+            }
+        }
+        s.codec = self.mini_size(h, t, codec, b"main_item_codec_config_size", 0, depth);
+        s.picture = self.mini_size(h, t, item, b"main_item_data_size_minus1", 1, depth);
+        if h.ended {
+            return None;
+        }
+        if has_alpha {
+            s.alpha = self.mini_size(h, t, item, b"alpha_item_data_size", 0, depth);
+            if s.alpha != 0 {
+                s.alpha_codec = self.mini_size(h, t, codec, b"alpha_item_codec_config_size", 0, depth);
+            }
+        }
+        let packed = (has_exif || has_xmp) && self.mini_tag(h, t, 1, b"exif_xmp_compressed_flag", depth) == 1;
+        if has_exif {
+            s.exif = self.mini_size(h, t, metadata, b"exif_data_size_minus1", 1, depth);
+        }
+        if has_xmp {
+            s.xmp = self.mini_size(h, t, metadata, b"xmp_data_size_minus1", 1, depth);
+        }
+        Some((s, packed))
+    }
+    /// The same for a size, which may be stored as one less than it is. 0 if it isn't there.
+    fn mini_size(&mut self, h: &mut Header<'_>, t: u32, count: usize, id: &[u8], add: usize, depth: usize) -> usize {
+        if depth == 0 {
+            return 0;
+        }
+        let n = self.mini_tag(h, t, count, id, depth - 1);
+        if h.ended { 0 } else { ((n & 0xfff_ffff) as usize).saturating_add(add) }
+    }
+    /// Reads what the header says of the gain map. Returns whether it has a colour profile.
+    fn mini_gain_map(&mut self, h: &mut Header<'_>, t: u32, side: usize, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let depth = depth - 1;
+        self.mini_tag(h, t, side, b"gainmap_width_minus1", depth);
+        self.mini_tag(h, t, side, b"gainmap_height_minus1", depth);
+        self.mini_tag(h, t, 8, b"gainmap_matrix_coefficients", depth);
+        self.mini_tag(h, t, 1, b"gainmap_full_range_flag", depth);
+        let chroma = self.mini_tag(h, t, 2, b"gainmap_chroma_subsampling", depth);
+        skip_centers(h, chroma);
+        if self.mini_tag(h, t, 1, b"gainmap_float_flag", depth) == 1 {
+            self.mini_tag(h, t, 2, b"gainmap_bit_depth_log2_minus4", depth);
+        } else if self.mini_tag(h, t, 1, b"gainmap_high_bit_depth_flag", depth) == 1 {
+            self.mini_tag(h, t, 3, b"gainmap_bit_depth_minus9", depth);
+        }
+        let has_icc = self.mini_tag(h, t, 1, b"tmap_icc_flag", depth) == 1;
+        if self.mini_tag(h, t, 1, b"tmap_explicit_cicp_flag", depth) == 1 {
+            self.mini_tag(h, t, 8, b"tmap_colour_primaries", depth);
+            self.mini_tag(h, t, 8, b"tmap_transfer_characteristics", depth);
+            self.mini_tag(h, t, 8, b"tmap_matrix_coefficients", depth);
+            self.mini_tag(h, t, 1, b"tmap_full_range_flag", depth);
+        }
+        has_icc
+    }
+    /// Reads a colour profile, EXIF or XMP.
+    fn mini_part(&mut self, d: &[u8], t: u32, id: &[u8], from: usize, size: usize, packed: bool, depth: usize) {
+        if depth == 0 || size == 0 || from.saturating_add(size) > d.len() {
+            return;
+        }
+        let depth = depth - 1;
+        let mut data = part(d, from, size);
+        let plain;
+        if packed {
+            match base::inflate::zlib(data, self.allowance()) {
+                Some(p) => plain = p,
+                None => {
+                    let name: &[u8] = if id == b"exif" { b"EXIF" } else { b"XMP" };
+                    self.warn(&base::bytes::cat(&[b"Error inflating ", name]), depth);
+                    return;
+                }
+            }
+            self.spend(plain.len(), depth);
+            data = plain.as_slice();
+        }
+        let mut dir = Dir::new(data);
+        // These may start at the same place as others that were read.
+        self.processed.clear();
+        dir.len = Some(length(data.len()));
+        self.handle_data(t, id, dir, depth);
+    }
+}
+/// Passes over the bits that say where the colours of pixels are.
+fn skip_centers(h: &mut Header<'_>, chroma: u64) {
+    if chroma == 1 || chroma == 2 {
+        let _across = h.bits(1);
+    }
+    if chroma == 1 {
+        let _down = h.bits(1);
+    }
+}
+/// The words of an ID, each with a capital: `icc_data_size_minus1` is IccDataSizeMinus1.
+fn joined(id: &[u8]) -> Vec<u8> {
+    let mut words = Vec::with_capacity(id.len());
+    let mut up = false;
+    for &b in id {
+        words.push(if up { b.to_ascii_uppercase() } else { b });
+        up = !is_letter(b);
+    }
+    let mut out = Vec::with_capacity(words.len());
+    let mut i = 0;
+    // size: length .words - .i
+    'bytes: while i < words.len() {
+        let b = words[i];
+        i += 1;
+        if b == b'_' && base::bytes::is_lower(at(&words, i.saturating_sub(2))) && is_upper(at(&words, i)) {
+            continue;
+        }
+        out.push(b);
+    }
+    out
+}

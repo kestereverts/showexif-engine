@@ -1,0 +1,721 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! JPEG: a list of segments, and after some of them the coded data of a scan.
+//!
+//! `jpeg_read` takes the picture out of a file, with `jpeg_scan` for the coded data. Here is what a picture is, and how a
+//! new file is made from it. TIFF and HEIF files can have such pictures in them, for which `part` and `image` are.
+
+use crate::about::{self, About};
+use crate::fail::{Read, fail};
+pub(crate) use crate::jpeg_read::{Tables, tables};
+use crate::{exif, jpeg_read, xmp};
+use base::bytes::{exact, part as piece_of, tail};
+use base::write::{add, add8, add16};
+
+/// What a copy is made from.
+#[derive(Drop)]
+pub struct Jpeg {
+    pub frame: Frame,
+    /// What the note of Adobe says about the colours, which is there if this is: 0 if they are stored as they are, 1 if they
+    /// are stored as lightness and two colours, and 2 for the same with black.
+    pub transform: Option<u8>,
+    pub profile: Option<profile::Profile>,
+    /// How coarse each number of a block is, for the components.
+    pub steps: Vec<Steps>,
+    pub scans: Vec<Scan>,
+}
+/// The size of the picture and how it is stored.
+#[derive(Drop)]
+pub struct Frame {
+    /// The method, by the number of its marker: 0 and 1 for the usual ones, 2 for progressive ones, and 3 for one without loss.
+    pub kind: u8,
+    /// How many bits each number has.
+    pub precision: u8,
+    pub width: u16,
+    pub height: u16,
+    pub components: Vec<Component>,
+}
+/// How many blocks a component has in each unit, and which of `steps` it uses.
+#[derive(Clone, Copy)]
+pub struct Component {
+    pub across: u8,
+    pub down: u8,
+    pub steps: u8,
+}
+#[derive(Drop)]
+pub enum Steps {
+    Small(Vec<u8>),
+    /// For pictures with more than eight bits.
+    Large(Vec<u16>),
+}
+#[derive(Drop)]
+pub struct Scan {
+    /// After how many units decoding starts afresh. 0 for never.
+    pub interval: u16,
+    /// Codes that this scan uses and that are other than before.
+    pub codes: Vec<Codes>,
+    pub parts: Vec<Part>,
+    /// Which numbers of a block it has, and which bits of those.
+    pub from: u8,
+    pub to: u8,
+    pub high: u8,
+    pub low: u8,
+    /// The coded data, without the zeros that follow each byte of 255.
+    pub pixels: Vec<u8>,
+    /// The data after each mark where decoding starts afresh.
+    pub restarts: Vec<Vec<u8>>,
+}
+/// A component in a scan, and which codes it uses.
+#[derive(Clone, Copy)]
+pub struct Part {
+    pub component: u8,
+    pub dc: u8,
+    pub ac: u8,
+}
+/// A Huffman code: how many codes there are of each length, and what they stand for.
+#[derive(Drop)]
+pub struct Codes {
+    /// Whether it is for all numbers of a block but the first.
+    pub ac: bool,
+    pub slot: u8,
+    pub counts: Vec<u8>,
+    pub symbols: Vec<u8>,
+}
+
+// ---------------------------------------------------------------- whether it is sound
+
+/// More scans than any program makes. Each costs a decoder a look at the whole picture.
+pub(crate) const SCANS: usize = 100;
+
+fn are_components(list: &[Component]) -> bool
+    ensures { result ≡ true → specs.jpeg.AreComponents list.now }
+{
+    // inv: specs.jpeg.AreComponents .it-iterator → specs.jpeg.AreComponents .list.now
+    for &it in list {
+        if it.across > 4 || it.down > 4 || it.steps > 3 {
+            return false;
+        }
+    }
+    true
+}
+fn is_frame(it: &Frame) -> bool
+    ensures { result ≡ true → specs.jpeg.IsFrame it.now }
+{
+    it.kind <= 3
+        && it.precision <= 16
+        && it.components.len() <= 4
+        && are_components(&it.components)
+}
+fn is_steps(it: &Steps) -> bool
+    ensures { result ≡ true → specs.jpeg.IsSteps it.now }
+{
+    match it {
+        Steps::Small(list) => list.len() == 64,
+        Steps::Large(list) => list.len() == 64,
+    }
+}
+fn are_steps(list: &[Steps]) -> bool
+    ensures { result ≡ true → specs.jpeg.AreSteps list.now }
+{
+    // inv: specs.jpeg.AreSteps .it-iterator → specs.jpeg.AreSteps .list.now
+    for it in list {
+        if !is_steps(it) {
+            return false;
+        }
+    }
+    true
+}
+/// Whether there are bits enough for this many codes of each length. `left` is how many rows of bits have no meaning yet.
+fn do_fit(counts: &[u8]) -> bool
+    ensures { result ≡ true → specs.jpeg.DoFit 1 counts.now }
+{
+    let mut left: u32 = 1;
+    // inv: specs.jpeg.DoFit .left .n-iterator → specs.jpeg.DoFit 1 .counts.now
+    for &n in counts {
+        if left > 0x1_0000 || n as u32 > 2 * left {
+            return false;
+        }
+        left = 2 * left - n as u32;
+    }
+    true
+}
+fn sum(counts: &[u8]) -> usize
+    requires { length counts.now ≤ 16 }
+    ensures { result ≡ specs.jpeg.sum counts.now }
+{
+    let mut all: usize = 0;
+    // inv: (.all + specs.jpeg.sum .n-iterator ≡ specs.jpeg.sum .counts.now) × (.all + 255 * length .n-iterator ≤ 4080)
+    for &n in counts {
+        all += n as usize;
+    }
+    all
+}
+/// Whether no symbol is there twice, and none is above `most`.
+fn are_new(most: u8, symbols: &[u8]) -> bool
+    ensures { result ≡ true → specs.jpeg.AreNew most (specs.jpeg.none 256) symbols.now }
+{
+    let mut seen: Vec<bool> = none(256);
+    // inv: specs.jpeg.AreNew .most .seen .n-iterator → specs.jpeg.AreNew .most (specs.jpeg.none 256) .symbols.now
+    for &n in symbols {
+        let n = n as usize;
+        if n > most as usize || n >= seen.len() || seen[n] {
+            return false;
+        }
+        seen[n] = true;
+    }
+    true
+}
+pub(crate) fn none(count: usize) -> Vec<bool>
+    ensures { result ≡ specs.jpeg.none count }
+{
+    let mut out: Vec<bool> = Vec::new();
+    // inv: .out ++ specs.jpeg.none (._i-end - ._i) ≡ specs.jpeg.none .count
+    for _i in 0..count {
+        out.push(false);
+    }
+    out
+}
+fn is_codes(it: &Codes) -> bool
+    ensures { result ≡ true → specs.jpeg.IsCodes it.now }
+{
+    it.slot <= 3
+        && it.counts.len() == 16
+        && it.symbols.len() == sum(&it.counts)
+        && do_fit(&it.counts)
+        && are_new(if it.ac { 255 } else { 16 }, &it.symbols)
+}
+/// Whether a part of a scan uses this code.
+fn is_used(ac: bool, slot: u8, parts: &[Part]) -> bool
+    ensures { result ≡ specs.jpeg.is_used ac slot parts.now }
+{
+    // inv: specs.jpeg.is_used .ac .slot .it-iterator ≡ specs.jpeg.is_used .ac .slot .parts.now
+    for &it in parts {
+        if slot == if ac { it.ac } else { it.dc } {
+            return true;
+        }
+    }
+    false
+}
+/// Whether all codes are sound, and the scan uses them.
+fn are_codes(list: &[Codes], scan: &Scan) -> bool
+    ensures { result ≡ true → specs.jpeg.AreCodes list.now scan.now }
+{
+    // inv: specs.jpeg.AreCodes .it-iterator .scan.now → specs.jpeg.AreCodes .list.now .scan.now
+    for it in list {
+        let has_kind = if it.ac { scan.to > 0 } else { scan.high == 0 && (scan.from == 0 || scan.to == 0) };
+        if !is_codes(it) || !is_used(it.ac, it.slot, &scan.parts) || !has_kind {
+            return false;
+        }
+    }
+    true
+}
+/// Whether each code comes after the one before it, so that none is there twice.
+fn are_in_order(list: &[Codes]) -> bool
+    ensures { result ≡ true → specs.jpeg.AreInOrder 0 list.now }
+{
+    let mut least: usize = 0;
+    // inv: specs.jpeg.AreInOrder .least .it-iterator → specs.jpeg.AreInOrder 0 .list.now
+    for it in list {
+        let number = if it.ac { 4 + it.slot as usize } else { it.slot as usize };
+        if number < least {
+            return false;
+        }
+        least = number + 1;
+    }
+    true
+}
+fn are_parts(list: &[Part]) -> bool
+    ensures { result ≡ true → specs.jpeg.AreParts list.now }
+{
+    // inv: specs.jpeg.AreParts .it-iterator → specs.jpeg.AreParts .list.now
+    for &it in list {
+        if it.component > 3 || it.dc > 3 || it.ac > 3 {
+            return false;
+        }
+    }
+    true
+}
+fn is_scan(it: &Scan) -> bool
+    ensures { result ≡ true → specs.jpeg.IsScan it.now }
+{
+    are_codes(&it.codes, it)
+        && are_in_order(&it.codes)
+        && it.parts.len() >= 1
+        && it.parts.len() <= 4
+        && are_parts(&it.parts)
+        && it.from <= 63
+        && it.to <= 63
+        && it.high <= 15
+        && it.low <= 15
+}
+/// Whether a scan of a picture of this kind has numbers and bits that belong together.
+fn is_shape(kind: u8, it: &Scan) -> bool
+    ensures { result ≡ true → specs.jpeg.IsShape kind it.now }
+{
+    if kind <= 1 {
+        return it.from == 0 && it.to == 63 && it.high == 0 && it.low == 0;
+    }
+    if kind == 2 {
+        let is_range = (it.from == 0 && it.to == 0) || (it.from >= 1 && it.from <= it.to && it.parts.len() <= 1);
+        return is_range && (it.high == 0 || it.high - 1 == it.low);
+    }
+    it.from <= 7 && it.to == 0 && it.high == 0
+}
+fn are_all(one: u8, list: &[u8]) -> bool
+    ensures { result ≡ true → specs.jpeg.AreAll one list.now }
+{
+    // inv: specs.jpeg.AreAll .one .n-iterator → specs.jpeg.AreAll .one .list.now
+    for &n in list {
+        if n != one {
+            return false;
+        }
+    }
+    true
+}
+/// Whether `count` numbers from `at` on all lack `was` bits.
+fn is_open(count: usize, at: usize, was: u8, known: &[u8]) -> bool
+    ensures { result ≡ true → specs.jpeg.IsOpen count at was known.now }
+{
+    match exact(known, at, count) {
+        Some(list) => are_all(was, list),
+        None => false,
+    }
+}
+/// The same with `low` for `count` numbers from `at` on.
+fn sent(count: usize, at: usize, low: u8, known: &[u8]) -> Vec<u8>
+    requires { at + count < 1000 }
+    ensures { result ≡ specs.jpeg.sent count at low known.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    add(&mut out, piece_of(known, 0, at));
+    add(&mut out, &copies(count, low));
+    add(&mut out, tail(known, at + count));
+    out
+}
+/// Notes what a scan has sent, or says that it isn't its turn: another one had sent it before, or it is one more bit of
+/// something else than what was sent.
+fn follow(kind: u8, it: &Scan, known: &mut Vec<u8>) -> bool
+    requires { specs.jpeg.AreParts it.now.parts }
+    ensures {
+        result ≡ true → specs.jpeg.IsTurn kind it.now it.now.parts known.old
+        × (known.new ≡ specs.jpeg.after kind it.now it.now.parts known.old)
+    }
+{
+    // In a picture that isn't progressive, a scan has all of a component.
+    let (start, end) = if kind == 2 { (it.from as usize, it.to as usize) } else { (0, 63) };
+    if start > end || end > 63 {
+        return false;
+    }
+    let was = if it.high == 0 { 16 } else { it.high };
+    // inv: (specs.jpeg.IsTurn .kind .it.now .p-iterator .known.old → specs.jpeg.IsTurn .kind .it.now .it.now.parts .args.known.old)
+    //      × (specs.jpeg.after .kind .it.now .p-iterator .known.old ≡ specs.jpeg.after .kind .it.now .it.now.parts .args.known.old)
+    //      × specs.jpeg.AreParts .p-iterator
+    for &p in &it.parts {
+        let place = 64 * p.component as usize;
+        // The first number comes before all others.
+        if start > 0 && (place >= known.len() || known[place] == 16) {
+            return false;
+        }
+        if !is_open(end + 1 - start, place + start, was, known) {
+            return false;
+        }
+        *known = sent(end + 1 - start, place + start, it.low, known);
+    }
+    true
+}
+fn are_scans(list: &[Scan], kind: u8) -> bool
+    ensures { result ≡ true → specs.jpeg.AreScans list.now kind }
+{
+    // inv: specs.jpeg.AreScans .it-iterator .kind → specs.jpeg.AreScans .list.now .kind
+    for it in list {
+        if !is_scan(it) || !is_shape(kind, it) {
+            return false;
+        }
+    }
+    true
+}
+/// Whether each scan sends something that none before it did, for `count` components.
+fn are_turns(list: &[Scan], kind: u8, count: usize) -> bool
+    requires { (count ≤ 4) × specs.jpeg.AreScans list.now kind }
+    ensures { result ≡ true → specs.jpeg.AreTurns list.now kind (specs.jpeg.nothing (64 * count)) }
+{
+    let mut known = nothing(64 * count);
+    // inv: (specs.jpeg.AreTurns .it-iterator .kind .known → specs.jpeg.AreTurns .list.now .kind (specs.jpeg.nothing (64 * .count)))
+    //      × specs.jpeg.AreScans .it-iterator .kind
+    for it in list {
+        if !follow(kind, it, &mut known) {
+            return false;
+        }
+    }
+    true
+}
+fn copies(count: usize, n: u8) -> Vec<u8>
+    ensures { result ≡ specs.jpeg.copies count n }
+{
+    let mut out: Vec<u8> = Vec::new();
+    // inv: .out ++ specs.jpeg.copies (._i-end - ._i) .n ≡ specs.jpeg.copies .count .n
+    for _i in 0..count {
+        out.push(n);
+    }
+    out
+}
+/// What a decoder knows before the first scan.
+pub(crate) fn nothing(count: usize) -> Vec<u8>
+    ensures { result ≡ specs.jpeg.nothing count }
+{
+    copies(count, 16)
+}
+/// Notes which of a list the components use.
+fn chosen(list: &[Component], shown: Vec<bool>) -> Vec<bool>
+    ensures { result ≡ specs.jpeg.chosen list.now shown }
+{
+    let mut shown = shown;
+    // inv: specs.jpeg.chosen .it-iterator .shown ≡ specs.jpeg.chosen .list.now .args.shown
+    for &it in list {
+        let n = it.steps as usize;
+        if n < shown.len() {
+            shown[n] = true;
+        }
+    }
+    shown
+}
+pub(crate) fn are_true(list: &[bool]) -> bool
+    ensures { result ≡ true → specs.jpeg.AreTrue list.now }
+{
+    // inv: specs.jpeg.AreTrue .b-iterator → specs.jpeg.AreTrue .list.now
+    for &b in list {
+        if !b {
+            return false;
+        }
+    }
+    true
+}
+/// Whether the components use all of the steps. A picture without loss has none.
+fn are_steps_used(it: &Jpeg) -> bool
+    ensures { result ≡ true → specs.jpeg.AreTrue (specs.jpeg.chosen it.now.frame.components (specs.jpeg.none (length it.now.steps))) }
+{
+    are_true(&chosen(&it.frame.components, none(it.steps.len())))
+}
+fn is_transform(it: Option<u8>) -> bool
+    ensures { result ≡ true → specs.jpeg.IsTransform it }
+{
+    match it {
+        Some(n) => n <= 2,
+        None => true,
+    }
+}
+fn is_profile(it: &Option<profile::Profile>) -> bool
+    ensures { result ≡ true → specs.jpeg.IsProfile it.now }
+{
+    match it {
+        Some(it) => profile::is_sound(it),
+        None => true,
+    }
+}
+/// Whether all of it is in its range.
+pub(crate) fn is_sound(it: &Jpeg) -> bool
+    ensures { result ≡ true → specs.jpeg.IsSound it.now }
+{
+    is_frame(&it.frame)
+        && is_transform(it.transform)
+        && is_profile(&it.profile)
+        && it.steps.len() <= 4
+        && are_steps(&it.steps)
+        && are_steps_used(it)
+        && it.scans.len() <= SCANS
+        && are_scans(&it.scans, it.frame.kind)
+        && are_turns(&it.scans, it.frame.kind, it.frame.components.len())
+}
+
+// ---------------------------------------------------------------- writing
+
+/// Appends a segment: its marker, its length and what is in it.
+fn segment(out: &mut Vec<u8>, marker: u8, body: &[u8])
+    ensures { out.new ≡ out.old ++ specs.jpeg.segment marker body.now }
+{
+    let len = body.len() + 2;
+    add(out, &[0xff, marker, (len / 256 % 256) as u8, (len % 256) as u8]);
+    add(out, body);
+}
+/// The same with two pieces, unless there is nothing in the second one.
+fn some(out: &mut Vec<u8>, marker: u8, start: &[u8], body: &[u8])
+    ensures { out.new ≡ out.old ++ specs.jpeg.some marker start.now body.now }
+{
+    if body.is_empty() {
+        return;
+    }
+    let mut v: Vec<u8> = Vec::new();
+    add(&mut v, start);
+    add(&mut v, body);
+    segment(out, marker, &v);
+}
+/// The most bytes of a profile that a segment has room for.
+const PIECE: usize = 65_519;
+/// How many segments a profile of this size takes.
+fn count_of(size: usize) -> usize
+    ensures { result ≡ specs.jpeg.count size }
+{
+    size / PIECE + if size % PIECE > 0 { 1 } else { 0 }
+}
+fn piece(out: &mut Vec<u8>, number: usize, count: usize, d: &[u8])
+    ensures { out.new ≡ out.old ++ specs.jpeg.piece number count d.now }
+{
+    let mut v: Vec<u8> = Vec::new();
+    add(&mut v, b"ICC_PROFILE\0");
+    add(&mut v, &[(number % 256) as u8, (count % 256) as u8]);
+    add(&mut v, d);
+    segment(out, 0xe2, &v);
+}
+/// Appends the profile in `count` pieces.
+fn pieces(out: &mut Vec<u8>, d: &[u8], count: usize)
+    ensures { out.new ≡ out.old ++ specs.jpeg.pieces count count d.now }
+{
+    let mut left = d;
+    let mut more = count;
+    // inv: (.out.old ++ specs.jpeg.pieces .more .count .left.now ≡ .args.out.old ++ specs.jpeg.pieces .count .count .d.now)
+    //      × (.more ≤ .count)
+    // size: .more
+    'pieces: while more > 0 {
+        more -= 1;
+        piece(out, count - more, count, piece_of(left, 0, PIECE));
+        left = tail(left, PIECE);
+    }
+}
+fn profile(out: &mut Vec<u8>, it: &Option<profile::Profile>)
+    requires { specs.jpeg.IsProfile it.now }
+    ensures { out.new ≡ out.old ++ specs.jpeg.profile it.now }
+{
+    let Some(it) = it else { return };
+    let d = profile::write(it);
+    pieces(out, &d, count_of(d.len()));
+}
+/// The note of Adobe, with nothing in it but what it says about the colours.
+fn adobe(out: &mut Vec<u8>, transform: Option<u8>)
+    ensures { out.new ≡ out.old ++ specs.jpeg.adobe transform }
+{
+    let Some(n) = transform else { return };
+    segment(out, 0xee, &[b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0, n]);
+}
+fn steps(out: &mut Vec<u8>, list: &[Steps])
+    requires { length list.now ≤ 4 }
+    ensures { out.new ≡ out.old ++ specs.jpeg.steps list.now 0 }
+{
+    let mut n: u8 = 0;
+    // inv: (.out.old ++ specs.jpeg.steps .it-iterator .n ≡ .args.out.old ++ specs.jpeg.steps .list.now 0)
+    //      × (.n + length .it-iterator ≤ 4)
+    for it in list {
+        let mut v: Vec<u8> = Vec::new();
+        match it {
+            Steps::Small(list) => {
+                add8(&mut v, n);
+                add(&mut v, list);
+            }
+            Steps::Large(list) => {
+                add8(&mut v, 16 + n);
+                numbers16(&mut v, list);
+            }
+        }
+        segment(out, 0xdb, &v);
+        n += 1;
+    }
+}
+fn numbers16(out: &mut Vec<u8>, list: &[u16])
+    ensures { out.new ≡ out.old ++ specs.numbers16 list.now }
+{
+    // inv: .out.old ++ specs.numbers16 .n-iterator ≡ .args.out.old ++ specs.numbers16 .list.now
+    for &n in list {
+        add16(out, n);
+    }
+}
+/// Whether the colours are red, green and blue as they are.
+fn is_rgb(it: &Jpeg) -> bool
+    ensures { result ≡ specs.jpeg.is_rgb it.now }
+{
+    match it.transform {
+        Some(n) => n == 0 && it.frame.components.len() == 3,
+        None => false,
+    }
+}
+/// The name of a component. These letters are what other programs use for red, green and blue.
+fn id(n: u8, rgb: bool) -> u8
+    requires { n ≤ 3 }
+    ensures { result ≡ specs.jpeg.id n rgb }
+{
+    if !rgb {
+        return n + 1;
+    }
+    match n {
+        0 => b'R',
+        1 => b'G',
+        2 => b'B',
+        _ => 0,
+    }
+}
+fn components(out: &mut Vec<u8>, list: &[Component], rgb: bool)
+    requires { (length list.now ≤ 4) × specs.jpeg.AreComponents list.now }
+    ensures { out.new ≡ out.old ++ specs.jpeg.components list.now 0 rgb }
+{
+    let mut n: u8 = 0;
+    // inv: (.out.old ++ specs.jpeg.components .it-iterator .n .rgb ≡ .args.out.old ++ specs.jpeg.components .list.now 0 .rgb)
+    //      × (.n + length .it-iterator ≤ 4) × specs.jpeg.AreComponents .it-iterator
+    for &it in list {
+        add(out, &[id(n, rgb), it.across * 16 + it.down, it.steps]);
+        n += 1;
+    }
+}
+fn frame(out: &mut Vec<u8>, it: &Frame, rgb: bool)
+    requires { specs.jpeg.IsFrame it.now }
+    ensures { out.new ≡ out.old ++ specs.jpeg.frame it.now rgb }
+{
+    let mut v: Vec<u8> = Vec::new();
+    add8(&mut v, it.precision);
+    add16(&mut v, it.height);
+    add16(&mut v, it.width);
+    add8(&mut v, it.components.len() as u8);
+    components(&mut v, &it.components, rgb);
+    segment(out, 0xc0 + it.kind, &v);
+}
+fn codes(out: &mut Vec<u8>, list: &[Codes], scan: &Scan)
+    requires { specs.jpeg.AreCodes list.now scan.now }
+    ensures { out.new ≡ out.old ++ specs.jpeg.codes list.now }
+{
+    // inv: (.out.old ++ specs.jpeg.codes .it-iterator ≡ .args.out.old ++ specs.jpeg.codes .list.now)
+    //      × specs.jpeg.AreCodes .it-iterator .scan.now
+    for it in list {
+        let mut v: Vec<u8> = Vec::new();
+        add8(&mut v, if it.ac { 16 + it.slot } else { it.slot });
+        add(&mut v, &it.counts);
+        add(&mut v, &it.symbols);
+        segment(out, 0xc4, &v);
+    }
+}
+fn parts(out: &mut Vec<u8>, list: &[Part], rgb: bool)
+    requires { specs.jpeg.AreParts list.now }
+    ensures { out.new ≡ out.old ++ specs.jpeg.parts list.now rgb }
+{
+    // inv: (.out.old ++ specs.jpeg.parts .it-iterator .rgb ≡ .args.out.old ++ specs.jpeg.parts .list.now .rgb)
+    //      × specs.jpeg.AreParts .it-iterator
+    for &it in list {
+        add(out, &[id(it.component, rgb), it.dc * 16 + it.ac]);
+    }
+}
+/// Appends coded data. A zero goes after each byte of 255, so that a decoder doesn't take it for a marker.
+fn stuffed(out: &mut Vec<u8>, d: &[u8])
+    ensures { out.new ≡ out.old ++ specs.jpeg.stuffed d.now }
+{
+    // inv: .out.old ++ specs.jpeg.stuffed .b-iterator ≡ .args.out.old ++ specs.jpeg.stuffed .d.now
+    for &b in d {
+        add8(out, b);
+        if b == 255 {
+            add8(out, 0);
+        }
+    }
+}
+fn restarts(out: &mut Vec<u8>, list: &[Vec<u8>])
+    ensures { out.new ≡ out.old ++ specs.jpeg.restarts list.now 0 }
+{
+    let mut mark: u8 = 0;
+    // inv: (.out.old ++ specs.jpeg.restarts .it-iterator .mark ≡ .args.out.old ++ specs.jpeg.restarts .list.now 0) × (.mark ≤ 7)
+    for it in list {
+        add(out, &[0xff, 0xd0 + mark]);
+        stuffed(out, it);
+        mark = (mark + 1) % 8;
+    }
+}
+/// The interval, if it isn't what it was for the last scan.
+fn interval(out: &mut Vec<u8>, now: u16, last: u16)
+    ensures { out.new ≡ out.old ++ specs.jpeg.interval now last }
+{
+    if now == last {
+        return;
+    }
+    segment(out, 0xdd, &[(now / 256) as u8, (now % 256) as u8]);
+}
+/// The segment that starts a scan.
+fn start(out: &mut Vec<u8>, it: &Scan, rgb: bool)
+    requires { specs.jpeg.IsScan it.now }
+    ensures { out.new ≡ out.old ++ specs.jpeg.start it.now rgb }
+{
+    let mut v: Vec<u8> = Vec::new();
+    add8(&mut v, it.parts.len() as u8);
+    parts(&mut v, &it.parts, rgb);
+    add(&mut v, &[it.from, it.to, it.high * 16 + it.low]);
+    segment(out, 0xda, &v);
+}
+fn scan(out: &mut Vec<u8>, it: &Scan, last: u16, rgb: bool)
+    requires { specs.jpeg.IsScan it.now }
+    ensures { out.new ≡ out.old ++ specs.jpeg.scan it.now last rgb }
+{
+    interval(out, it.interval, last);
+    codes(out, &it.codes, it);
+    start(out, it, rgb);
+    stuffed(out, &it.pixels);
+    restarts(out, &it.restarts);
+}
+fn scans(out: &mut Vec<u8>, list: &[Scan], kind: u8, rgb: bool)
+    requires { specs.jpeg.AreScans list.now kind }
+    ensures { out.new ≡ out.old ++ specs.jpeg.scans list.now 0 rgb }
+{
+    let mut last = 0;
+    // inv: (.out.old ++ specs.jpeg.scans .it-iterator .last .rgb ≡ .args.out.old ++ specs.jpeg.scans .list.now 0 .rgb)
+    //      × specs.jpeg.AreScans .it-iterator .kind
+    for it in list {
+        scan(out, it, last, rgb);
+        last = it.interval;
+    }
+}
+/// Everything that a decoder needs, up to the end of the file.
+fn picture(out: &mut Vec<u8>, it: &Jpeg)
+    requires { specs.jpeg.IsSound it.now }
+    ensures { out.new ≡ out.old ++ specs.jpeg.picture it.now }
+{
+    let rgb = is_rgb(it);
+    adobe(out, it.transform);
+    steps(out, &it.steps);
+    frame(out, &it.frame, rgb);
+    scans(out, &it.scans, it.frame.kind, rgb);
+    add(out, b"\xff\xd9");
+}
+/// The picture alone, for a file that has it as a part. That file says how it is shown, and has the profile.
+pub(crate) fn image(it: &Jpeg) -> Vec<u8>
+    requires { specs.jpeg.IsSound it.now }
+    ensures { result ≡ specs.jpeg.image it.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    add(&mut out, b"\xff\xd8");
+    picture(&mut out, it);
+    out
+}
+fn write(it: &Jpeg, about: &About) -> Vec<u8>
+    requires { specs.jpeg.IsSound it.now }
+    ensures { result ≡ specs.jpeg.write it.now about.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    add(&mut out, b"\xff\xd8");
+    some(&mut out, 0xe1, b"Exif\0\0", &exif::new(about));
+    some(&mut out, 0xe1, b"http://ns.adobe.com/xap/1.0/\0", &xmp::statement(about));
+    profile(&mut out, &it.profile);
+    picture(&mut out, it);
+    out
+}
+
+// ---------------------------------------------------------------- the copy
+
+/// The picture that is a part of another file, which has these tables for all of its pictures: a JPEG file with codes and
+/// steps but no picture, or nothing. What it gives has all that it needs, so a copy doesn't need those.
+pub(crate) fn part(tables: &[u8], d: &[u8]) -> Read<Jpeg> {
+    part_with(&jpeg_read::tables(tables)?, d)
+}
+/// The same for many parts with the same tables.
+pub(crate) fn part_with(tables: &Tables, d: &[u8]) -> Read<Jpeg> {
+    jpeg_read::read(Some(tables), d)
+}
+pub(crate) fn clean(d: &[u8], about: &About) -> Read<Vec<u8>>
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.IsCopy types.Jpeg out }
+{
+    let it = jpeg_read::read(None, d)?;
+    if !is_sound(&it) || !about::is_sound(about) {
+        return fail(b"The file has settings that are out of range");
+    }
+    Ok(write(&it, about))
+}

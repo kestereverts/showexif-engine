@@ -1,0 +1,308 @@
+// Part of showexif-engine, a port of parts of ExifTool 13.70, Copyright 2003-2026, Phil Harvey.
+// Changed in December 2026: rewritten from Perl in Rattle. This is not ExifTool itself. See LICENSE and NOTICE.md.
+//! Data that is spread over several segments of a JPEG file.
+
+use crate::jpeg::Walk;
+use crate::{Dir, Et};
+use base::bytes::{be32, cat, copy, is_digit, is_letter, part, tail};
+use store::names::table;
+
+/// A profile or thermal image that comes in numbered chunks.
+#[derive(Drop)]
+pub(crate) struct Chunks {
+    /// Sorted by number.
+    parts: Vec<(u8, Vec<u8>)>,
+    total: usize,
+    count: usize,
+    started: bool,
+    /// Whether more is expected.
+    open: bool,
+}
+impl Chunks {
+    pub fn new() -> Chunks {
+        Chunks { parts: Vec::new(), total: 0, count: 0, started: false, open: false }
+    }
+    pub fn is_started(&self) -> bool {
+        self.started
+    }
+    pub fn is_waiting(&self) -> bool {
+        self.open
+    }
+    /// Adds data under a number. True if there was some already.
+    fn add(&mut self, n: u8, d: &[u8]) -> bool {
+        let mut i = 0;
+        // size: length .self.parts - .i
+        'parts: while i < self.parts.len() {
+            if self.parts[i].0 == n {
+                if let Some(p) = self.parts.get_mut(i) {
+                    p.1.extend_from_slice(d);
+                }
+                return true;
+            }
+            if self.parts[i].0 > n {
+                break;
+            }
+            i += 1;
+        }
+        if i <= self.parts.len() {
+            self.parts.insert(i, (n, copy(d)));
+        }
+        false
+    }
+}
+/// Adds a chunk. Returns the whole once there are as many as each chunk says.
+pub(crate) fn joined_chunks(et: &mut Et<'_>, c: &mut Chunks, what: &[u8], n: u8, total: usize, d: &[u8], depth: usize) -> Option<Vec<u8>> {
+    if depth == 0 {
+        return None;
+    }
+    let depth = depth - 1;
+    if !c.started {
+        c.started = true;
+        c.open = true;
+        c.total = total;
+    } else if total != c.total {
+        c.open = false;
+    }
+    if !c.open {
+        et.warn(&cat(&[b"Invalid or extraneous ", what, b" chunk(s)"]), depth);
+        return None;
+    }
+    if c.add(n, d) {
+        et.warn(&cat(&[b"Duplicate ", what, b" chunk number(s)"]), depth);
+    }
+    c.count = c.count.saturating_add(1);
+    if c.count < total {
+        return None;
+    }
+    c.open = false;
+    let mut all = Vec::new();
+    for p in &c.parts {
+        all.extend_from_slice(&p.1);
+    }
+    c.parts.clear();
+    Some(all)
+}
+
+/// XMP that is too large for one segment: the ID that the main part names, and pieces with their offsets.
+#[derive(Drop)]
+pub(crate) struct Extended {
+    guid: Vec<u8>,
+    size: usize,
+    parts: Vec<(usize, Vec<u8>)>,
+}
+/// Boxes for content credentials: their kind, and pieces with their numbers.
+#[derive(Drop)]
+pub(crate) struct Jumbf {
+    kind: Vec<u8>,
+    parts: Vec<(usize, Vec<u8>)>,
+}
+fn add_part(parts: &mut Vec<(usize, Vec<u8>)>, n: usize, d: &[u8]) {
+    let mut i = 0;
+    // size: length .parts - .i
+    'parts: while i < parts.len() {
+        if parts[i].0 == n {
+            if let Some(p) = parts.get_mut(i) {
+                p.1 = copy(d);
+            }
+            return;
+        }
+        if parts[i].0 > n {
+            break;
+        }
+        i += 1;
+    }
+    if i <= parts.len() {
+        parts.insert(i, (n, copy(d)));
+    }
+}
+
+impl<'f> Et<'f> {
+    pub(crate) fn add_extended_xmp(&mut self, w: &mut Walk, b: &[u8], depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        if b.len() <= 75 {
+            self.warn(b"Invalid extended XMP segment", depth);
+            return;
+        }
+        let guid = part(b, 35, 32);
+        for &c in guid {
+            if !is_letter(c) && !is_digit(c) {
+                self.warn(b"Invalid extended XMP GUID", depth);
+                return;
+            }
+        }
+        let (size, offset) = (be32(b, 67).unwrap_or(0), be32(b, 71).unwrap_or(0));
+        let mut known = false;
+        let mut i = 0;
+        // size: length .w.extended - .i
+        'known: while i < w.extended.len() {
+            if w.extended[i].guid.as_slice() == guid {
+                known = true;
+                break;
+            }
+            i += 1;
+        }
+        if !known {
+            i = w.extended.len();
+            w.extended.push(Extended { guid: copy(guid), size, parts: Vec::new() });
+        }
+        let mut changed = false;
+        if let Some(e) = w.extended.get_mut(i) {
+            changed = known && e.size != size;
+            e.size = size;
+            add_part(&mut e.parts, offset, tail(b, 75));
+        }
+        if changed {
+            self.warn(b"Inconsistent extended XMP size", depth);
+        }
+    }
+    pub(crate) fn finish_extended_xmp(&mut self, w: &mut Walk, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut all = std::mem::take(&mut w.extended);
+        // In the order of their IDs.
+        for _i in 0..all.len() {
+            let mut first = 0;
+            let mut k = 0;
+            // size: length .all - .k
+            'lowest: while k < all.len() && first < all.len() {
+                if base::bytes::order(&all[k].guid, &all[first].guid) == std::cmp::Ordering::Less {
+                    first = k;
+                }
+                k += 1;
+            }
+            if first >= all.len() {
+                break;
+            }
+            let e = all.remove(first);
+            self.read_extended_xmp(&e, depth);
+        }
+    }
+    fn read_extended_xmp(&mut self, e: &Extended, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let mut d = Vec::new();
+        for p in &e.parts {
+            // Each piece has to start where the one before ends. Others don't count.
+            if p.0 == d.len() && d.len() < e.size {
+                d.extend_from_slice(&p.1);
+            }
+        }
+        if d.len() != e.size {
+            self.warn(&cat(&[b"Incomplete extended XMP (GUID ", &e.guid, b")"]), depth);
+            return;
+        }
+        let wanted = self.value_of(b"HasExtendedXMP", depth);
+        if !self.s.equals(wanted, &e.guid) {
+            self.warn(&cat(&[b"Ignored non-standard extended XMP (GUID ", &e.guid, b")"]), depth);
+            return;
+        }
+        let name = self.s.keep(b"APP1");
+        self.path.push(name);
+        let mut dir = Dir::new(&d);
+        dir.parent = name;
+        dir.relative = true;
+        self.process(&mut dir, table::XMP_Main, None, depth);
+        let _name = self.path.pop();
+    }
+
+    pub(crate) fn add_jumbf(&mut self, w: &mut Walk, b: &[u8], from: i64, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let depth = depth - 1;
+        let number = be32(b, 4).unwrap_or(0);
+        let mut len = be32(b, 8).unwrap_or(0) as u64;
+        let mut kind = part(b, 12, 4);
+        if kind == b"bmuj" {
+            self.warn(b"Wrong byte order in C2PA APP11 JUMBF header", depth);
+            kind = b"jumb";
+            len = base::bytes::u32_at(b, 8, false).unwrap_or(0) as u64;
+        }
+        let mut head = 8;
+        if len == 1 && b.len() >= 24 {
+            len = base::bytes::u64_at(b, 16, true).unwrap_or(0);
+            head = 16;
+        }
+        if len < head as u64 {
+            self.warn(b"Invalid JUMBF segment", depth);
+            note_kind(&mut w.jumbf, kind);
+            return;
+        }
+        let i = note_kind(&mut w.jumbf, kind);
+        let mut twice = false;
+        if let Some(j) = w.jumbf.get(i) {
+            for p in &j.parts {
+                if p.0 == number && !p.1.is_empty() {
+                    twice = true;
+                }
+            }
+        }
+        if twice {
+            self.warn(b"Duplicate JUMBF sequence number", depth);
+            return;
+        }
+        if number > 10000 {
+            self.warn(b"Invalid JUMBF sequence number", depth);
+            return;
+        }
+        if number == 0 {
+            self.warn(b"Incorrect JUMBF sequence numbering (should start from 1, not 0)", depth);
+        }
+        // Once all parts are there, they are a box with the head that each of them repeats.
+        let mut d = Vec::new();
+        if head == 8 {
+            d.extend_from_slice(&((len & 0xffff_ffff) as u32).to_be_bytes());
+        } else {
+            d.extend_from_slice(&[0, 0, 0, 1]);
+        }
+        d.extend_from_slice(kind);
+        d.extend_from_slice(part(b, 16, head - 8));
+        let mut whole = true;
+        if let Some(j) = w.jumbf.get_mut(i) {
+            add_part(&mut j.parts, number, tail(b, 8 + head));
+            let mut expected = None;
+            'parts: for p in &j.parts {
+                match expected {
+                    None => if p.0 > 1 {
+                        whole = false;
+                    },
+                    Some(n) => if p.0 != n {
+                        whole = false;
+                    },
+                }
+                expected = Some(p.0.saturating_add(1));
+                d.extend_from_slice(&p.1);
+            }
+        }
+        if !whole || d.len() as u64 != len {
+            return;
+        }
+        if i < w.jumbf.len() {
+            let _done = w.jumbf.remove(i);
+        }
+        let mut dir = Dir::new(&d);
+        dir.data_pos = from.wrapping_add(8);
+        dir.parent = self.s.keep(b"APP11");
+        dir.name = self.s.keep(b"JUMBF");
+        self.process(&mut dir, table::Jpeg2000_Main, None, depth);
+    }
+}
+/// The place of the boxes of this kind in the list, where they are added if they are the first.
+fn note_kind(list: &mut Vec<Jumbf>, kind: &[u8]) -> usize {
+    let mut i = 0;
+    for j in list.iter() {
+        if j.kind.as_slice() == kind {
+            return i;
+        }
+        i = i.saturating_add(1);
+    }
+    list.push(Jumbf { kind: copy(kind), parts: Vec::new() });
+    i
+}

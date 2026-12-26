@@ -1,0 +1,57 @@
+-- A new EXIF block, in either order of numbers. `field` starts a field: its tag, type and count. Then comes its value.
+from RattleGenerated.Prelude use Bool, List, [], cond, eqb, false, true, ℕ, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌∷◌, ◌||◌
+from Rattle.copies.specs.Numbers use n16, n32
+from Rattle.copies.types use about-About as About
+from text.TextBytes use bytes
+
+abbrev pub field : (big : Bool) (tag kind count : ℕ) → List ℕ
+field big tag kind count = n16 big tag ++ (n16 big kind ++ n32 big count)
+
+abbrev pub short : (big : Bool) (tag v : ℕ) → List ℕ
+short big tag v = field big tag 3 1 ++ (n16 big v ++ n16 big 0)
+
+abbrev pub place : (big : Bool) (tag kind at : ℕ) → List ℕ
+place big tag kind at = field big tag kind 1 ++ n32 big at
+
+abbrev pub is_some : ℕ → Bool
+is_some n = cond (eqb n 0) false true
+
+abbrev pub one_if : Bool → ℕ
+one_if it = cond it 1 0
+
+abbrev pub rules : ℕ → List ℕ
+rules n = cond (eqb n 1) (bytes "R98") (cond (eqb n 2) (bytes "R03") (bytes "THM")) ++ [ 0 ]
+
+-- The directories for colours, for the place `at`: the first one, the gamma behind it, and one for the rules.
+abbrev pub colour : (it : About) (at : ℕ) (big : Bool) → List ℕ
+colour it at big =
+    let has_rules = is_some it.rules in
+    let has_gamma = is_some it.gamma.0 in
+    let count = 3 + one_if has_rules + one_if has_gamma in
+    let after = at + 6 + 12 * count in
+    n16 big count
+      ++ (field big 36864 7 4 ++ (bytes "0232"
+      ++ (field big 37121 7 4 ++ ([ 1, 2, 3, 0 ]
+      ++ (short big 40961 it.space
+      ++ (cond has_rules (place big 40965 4 (after + cond has_gamma 8 0)) []
+      ++ (cond has_gamma (place big 42240 5 after) []
+      ++ ([ 0, 0, 0, 0 ]
+      ++ (cond has_gamma (n32 big it.gamma.0 ++ n32 big it.gamma.1) []
+      ++ cond has_rules
+        (n16 big 2 ++ (field big 1 2 4 ++ (rules it.rules ++ (field big 2 7 4 ++ (bytes "0100" ++ [ 0, 0, 0, 0 ])))))
+        [])))))))))
+
+abbrev pub block : About → List ℕ
+block it =
+    let turned = is_some it.orientation in
+    let count = 1 + one_if turned + one_if it.coloured in
+    bytes "MM" ++ ([ 0, 42, 0, 0, 0, 8 ]
+      ++ (n16 true count
+      ++ (cond turned (short true 274 it.orientation) []
+      ++ (short true 531 1
+      ++ (cond it.coloured (place true 34665 4 (14 + 12 * count)) []
+      ++ ([ 0, 0, 0, 0 ]
+      ++ cond it.coloured (colour it (14 + 12 * count) true) []))))))
+
+abbrev pub new : About → List ℕ
+new it = cond (is_some it.orientation || it.coloured) (block it) []
